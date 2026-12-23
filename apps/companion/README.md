@@ -1,5 +1,8 @@
 # FujiMod Companion
 
+> In Kaizen, set `export MISE_ENV=tools` in this shell before using the
+> optional toolchain and tasks below.
+
 The iPhone, iPad and Mac app listens for PC AUTO SAVE on the same Wi-Fi network as
 the camera. The initial targets are X70 1.10 and X100T 1.11. Stock cameras
 start each import from playback. Paired iPhones can also receive
@@ -79,19 +82,8 @@ Run each suite from the repository root after the [Apple](#build) or
 | `mise run companion-test-apple`   | Regenerate bindings, run XCTest and XCUITest on an iPhone simulator, then build the Mac app. Set `UDID` to choose a simulator. |
 | `mise run companion-test-android` | Host JNI tests, release AAR and Compose tests on a running arm64 or x86_64 emulator                                            |
 
-The [CI planner](../../scripts/ci/companion.ts) compares the tested merge to
-its base. It uses Cargo metadata from both revisions to find local dependencies,
-including transitive and removed crates. A change to the core, one of those
-crates or shared build configuration runs all three suites. Shell changes
-select that platform. Shared illustrations and playback photos select both
-platforms. Documentation and unrelated changes skip the companion suites.
-
-Run `mise exec -- node scripts/ci/companion.ts origin/main` to inspect the
-selection for committed changes on a branch rebased on main. Missing base
-or dependency information runs all suites. The required check fails if a
-selected job fails, is canceled or is skipped. UI tests exercise behavior
-without comparing screenshots. See [platform checks](BRIDGE.md#verification)
-for details.
+Run only the checks for the platforms you changed. See
+[platform checks](BRIDGE.md#verification) for details.
 
 ## Build
 
@@ -111,7 +103,7 @@ Use Companion for iOS 18 or later and CompanionMac for macOS 15 or later.
 Both schemes share the SwiftUI sources and build the Crux core for their target.
 Each renders the website’s [camera SVGs](../web/src/ui/camera-illustrations)
 into the app bundle and builds the Rust static library before linking Swift.
-The build script uses the Rust toolchain pinned in the repository’s mise.toml.
+The build script uses the Rust toolchain pinned in the repository’s mise.tools.toml.
 Run the Companion tests for the app bridge, navigation, clock parsing and location matching. For a device,
 select a signing team and bundle identifier. Stock broadcast discovery also
 requires an approved multicast capability on the identifier, a profile that

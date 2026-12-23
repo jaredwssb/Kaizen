@@ -1,5 +1,8 @@
 # Fujimod
 
+> In Kaizen, set `export MISE_ENV=tools` in this shell before using the
+> optional toolchain and tasks below.
+
 See [browser boot profiling](../../crates/emulator/BROWSER_PERFORMANCE.md) for
 worker CPU captures, Wasm symbols, instruction rates and repeatable timing.
 
@@ -220,7 +223,7 @@ Every advertised camera requires a prepared graph and a passing browser workflow
 
 ### Develop
 
-Use the Node version in the repository's `mise.toml` (`mise install`),
+Use the Node version in the repository's `mise.tools.toml` (`mise install`),
 `git lfs install --local`, `git lfs pull`, then:
 
 ```sh

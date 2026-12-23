@@ -7,8 +7,9 @@ fresh storage and a cold camera.
 
 ## Build with function names
 
-From the repository root, install the pinned Mise tools and JavaScript package
-dependencies, then build the optimized emulator with its Wasm name section:
+From the repository root, set `export MISE_ENV=tools` and install the pinned
+Mise tools and JavaScript dependencies. Then build the optimized emulator
+with its Wasm name section.
 
 ```sh
 mise exec -- node bindings/javascript/emulator/build.mts \

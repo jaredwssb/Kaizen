@@ -19,7 +19,7 @@ import {
   unicornCacheMatches,
 } from '../../emulator/build.mts';
 
-await test('builder reads the pinned public toolchains from the package root configuration', () => {
+await test('builder reads the nightly and Emscripten pins from the tools profile', () => {
   assert.deepEqual(pinnedToolchain(), { nightly: 'nightly-2026-10-10', emsdk: '6.0.13' });
 });
 

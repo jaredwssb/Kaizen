@@ -1,5 +1,8 @@
 # USB sharing Worker
 
+> Upstream infrastructure reference. Kaizen has no sharing deployment.
+> Do not submit Kaizen data to these services.
+
 Production rendezvous and temporary Cloudflare TURN credentials for the static
 [web application](../web/README.md). The sharing Worker serves `https://share.fujimod.com` for `https://fujimod.com`.
 See the [hosting configuration](../web/DEPLOYMENT.md).
@@ -60,7 +63,7 @@ origin, at most 16 KiB, 30 per minute per IP) and writes it to Workers Logs with
 `console.log`; nothing is stored elsewhere. Observability is enabled in
 `wrangler.jsonc`.
 
-Read them with `mise run error-logs` (`--hours N`, `--grep REGEX`, `--json`). It
+The upstream log reader is `node scripts/cloudflare/error-logs.ts` (`--hours N`, `--grep REGEX`, `--json`). It
 reports every error from both Workers' logs (these browser records, and Worker
 exceptions and error-level lines), Worker invocations that failed and HTTP 5xx
 answers to visitors, for up to the last seven days. Errors are grouped by message

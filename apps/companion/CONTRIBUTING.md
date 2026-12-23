@@ -1,5 +1,8 @@
 # Contributing to Companion
 
+> In Kaizen, set `export MISE_ENV=tools` in this shell before using the
+> optional toolchain and tasks below.
+
 Start with the [Developer Preview](README.md#developer-preview). From the
 repository root, run `mise run companion-test`, then choose a shell with
 `mise run companion-ios`, `mise run companion-mac` or

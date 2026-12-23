@@ -1,5 +1,5 @@
 [project]
-name = "fujimod-development"
+name = "kaizen-development"
 version = "0.0.0"
 requires-python = ">=3.14"
 license = "GPL-2.0-only"
@@ -35,7 +35,6 @@ extra-paths = [
   "bindings/python",
   "bindings/python/tests",
   "scripts/ci",
-  "scripts/git",
 ]
 
 [tool.ty.src]

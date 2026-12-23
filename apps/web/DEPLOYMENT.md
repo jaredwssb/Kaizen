@@ -1,4 +1,7 @@
-# Production hosting
+# Upstream hosting reference
+
+Kaizen has no web deployment workflow. The names and accounts below belong
+to the upstream project. Keep Kaizen builds and test data local.
 
 `fujimod.com` and `www.fujimod.com` serve the static website through the
 `fujimod-web` Cloudflare Worker. The separate [USB sharing Worker](../usb-sharing/README.md)
@@ -58,34 +61,9 @@ Use `--prepare-only` to stage assets without building or deploying. The generate
 Every deploy also publishes `deployment.json` with the deployed commit and whether
 the checkout had uncommitted changes to tracked files.
 
-### Nightly deploy
+### Release assets
 
-The [Web deploy](../../.github/workflows/web-deploy.yml) workflow runs nightly and
-when started by hand. It deploys `main` unless `fujimod.com/deployment.json`
-already names `main`'s commit from a clean checkout; the manual run's `force`
-input deploys anyway. It runs the Web checks workflow first, then:
-
-```sh
-pnpm run deploy -- --carry-from https://fujimod.com/
-```
-
-CI cannot rebuild emulator runtimes, feature media, or SDK docs because their inputs stay
-outside Git. `--carry-from` downloads the assets the site already serves instead:
-it reads the site's `site-assets.json`, downloads every file it lists, and checks
-each file's size and SHA-256 and each runtime loader against this checkout's
-Camera API before running the same checks, tests, build and upload as a manual
-deploy. A size or hash mismatch, or a runtime missing a Camera method, stops the
-deploy. A runtime SBOM without linker provenance also requires a fresh runtime
-build. A maintainer deploys fresh inputs with `--runtime`, `--media`, and
-`--sdk-docs`. The nightly deploy carries the SDK bundle forward after the first
-deploy that publishes it.
-
-The workflow needs the repository secret `CLOUDFLARE_API_TOKEN`: a Cloudflare API
-token from the "Edit Cloudflare Workers" template, limited to the account in
-`wrangler.jsonc` and the `fujimod.com` zone. Its `deploy` job runs in the
-`production` environment, where required reviewers or a branch rule can gate it.
-A mod release never triggers or supplies a website deployment. The Worker
-selects the newest published GitHub release with `patches.json`, including
+The Worker selects the newest published GitHub release with `patches.json`, including
 prereleases, through GitHub API requests. `/releases/current` returns
 `{tag, name, published_at, prerelease}` with a five-minute edge cache. The
 `RELEASES` KV namespace (`fujimod-releases`) holds the current release, every

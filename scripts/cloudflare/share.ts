@@ -92,13 +92,13 @@ export async function main(args: string[]): Promise<void> {
   });
   if (values.help) {
     process.stdout.write(
-      'mise run share -- FILE [--content-type MIME] [--key R2/PATH] [--poster PNG] [--direct]\n',
+      'node scripts/cloudflare/share.ts FILE [--content-type MIME] [--key R2/PATH] [--poster PNG] [--direct]\n',
     );
     return;
   }
   if (positionals.length !== 1)
     throw Error(
-      'Usage: mise run share -- FILE [--content-type MIME] [--key R2/PATH] [--poster PNG] [--direct]',
+      'Usage: node scripts/cloudflare/share.ts FILE [--content-type MIME] [--key R2/PATH] [--poster PNG] [--direct]',
     );
   const plan = await publication(positionals[0], {
     contentType: values['content-type'],

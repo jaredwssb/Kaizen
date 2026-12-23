@@ -67,9 +67,10 @@ fn node(script: &Path, args: &[&str], what: &str) {
         "{what} requires {}; run pnpm install --frozen-lockfile at the repository root",
         script.display()
     );
-    let status =
-        Command::new("node").arg(script).args(args).status().expect(
-            "USB browser assets require Node.js; install the toolchain declared in mise.toml",
-        );
+    let status = Command::new("node")
+        .arg(script)
+        .args(args)
+        .status()
+        .expect("USB browser assets require Node.js. See mise.tools.toml");
     assert!(status.success(), "{what} failed");
 }

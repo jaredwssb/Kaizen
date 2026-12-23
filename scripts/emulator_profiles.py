@@ -46,7 +46,9 @@ class Toolchain:
         ).strip()
         tool = Path(libdir).parent / "bin" / "llvm-profdata"
         if not tool.is_file():
-            raise ValueError("Install the Rust llvm-tools component with mise install")
+            raise ValueError(
+                "Install Rust with llvm-tools using MISE_ENV=tools mise install rust"
+            )
         return tool
 
     def bundle(self, directory: Path) -> Path:

@@ -28,14 +28,14 @@ upload a PNG poster at `<video key>.poster.png`. The page then includes
 `og:type=video.other`, a direct HTTPS `og:video` URL and the poster's `og:image`.
 The initial HTML contains all tags; no browser JavaScript is needed.
 
-## Publish a file
+## Upstream file publishing
 
-From the repository root, after signing in with `cf auth login`:
+These commands target public upstream storage. Keep Kaizen files local.
 
 ```sh
-mise run share -- /path/to/demo.mp4
-mise run share -- /path/to/image.png --direct
-mise run share -- /path/to/demo.mp4 --key clips/demo.mp4 --poster /path/to/poster.png
+node scripts/cloudflare/share.ts /path/to/demo.mp4
+node scripts/cloudflare/share.ts /path/to/image.png --direct
+node scripts/cloudflare/share.ts /path/to/demo.mp4 --key clips/demo.mp4 --poster /path/to/poster.png
 ```
 
 The command prints the public URL. It uses `file` to detect MIME types; override

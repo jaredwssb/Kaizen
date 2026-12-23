@@ -25,3 +25,12 @@ __pycache__/
 
 # Local build directories and scratch, at any depth.
 .tools/
+
+# Local camera inputs, dumps, and working files. Never ship a firmware image.
+/.local/
+/mise.local.toml
+/mise.*.local.toml
+*.[dD][aA][tT]
+*.[rR][aA][fF]
+*.[iI][mM][gG]
+*.[dD][mM][pP]

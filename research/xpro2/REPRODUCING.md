@@ -1,5 +1,8 @@
 # Reproducing the X-Pro2 laboratory
 
+> In Kaizen, set `export MISE_ENV=tools` in this shell before using the
+> optional toolchain and tasks below.
+
 ## 1. Obtain the three inputs locally
 
 Create an ignored input directory outside this source handoff. Obtain files from

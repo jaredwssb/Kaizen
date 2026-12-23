@@ -1,5 +1,8 @@
 # Native emulator
 
+> In Kaizen, set `export MISE_ENV=tools` in this shell before using the
+> optional toolchain and tasks below.
+
 `fujimod-emulator` runs catalog hardware models with caller-selected firmware
 and inputs. Native camera startup supports EXR II, X-Processor Pro, XP4, and
 XP5. Unsupported hardware stops execution and remains visible in the JSON

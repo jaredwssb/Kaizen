@@ -178,7 +178,7 @@ from these records, never from hand-copied constants.
 A new camera starts as two records and grows as research establishes facts.
 The X-T20 (`bodies/xt20`, firmware `2.11`) is a worked example.
 
-1. **Start the records.** `mise run catalog-format -- new-body ID --soc SOC
+1. **Start the records.** `MISE_ENV=tools mise run catalog-format -- new-body ID --soc SOC
    --manual-url URL --manual-title TITLE --manual-page N` writes
    `bodies/<id>/body.json` (the processor and one SD card slot to confirm)
    and `bodies/<id>/controls.json` (the manual and a shutter button whose

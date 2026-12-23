@@ -230,7 +230,7 @@ PATH="$PWD/target/tooling/bin:$PATH" cargo test -p fujimod-usb -p fujimod-usb-ap
   --target wasm32-unknown-unknown --lib --test wasm_core
 ```
 
-Run from the workspace root with Node on `PATH`, or use `mise run rust-wasm-test`
+Run from the workspace root with Node on `PATH`, or use `MISE_ENV=tools mise run rust-wasm-test`
 after installing the runner. The version match is required by wasm-bindgen's
 binary format. These tests execute lifecycle, tracing, cancellation and timeout
 code as Wasm without device discovery. They do not claim browser permission or

@@ -1,4 +1,7 @@
 [workspace]
+# Bare Cargo commands cover the camera controls and EXR II framebuffer.
+# Select other host tooling with -p, or opt into the full graph with --workspace.
+default-members = ["crates/catalog-controls", "crates/framebuffer-exr2"]
 members = [
   "crates/framebuffer-xp5",
   "crates/framebuffer-xp4",
@@ -166,7 +169,7 @@ exclude = ["crates/simulation"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-repository = "https://github.com/openfugaku/openfugaku-tools"
+repository = "https://github.com/jaredwssb/Kaizen"
 publish = false
 license = "GPL-2.0-only"
 
@@ -180,7 +183,6 @@ fujimod-framebuffer = { path = "crates/framebuffer", version = "0.1.0" }
 fujimod-remote = { path = "crates/remote", version = "0.1.0" }
 fujimod-sync-protocol = { path = "crates/sync-protocol", version = "0.1.0" }
 fujimod-recording = { path = "crates/recording", version = "0.1.0" }
-fujimod-release-manifest = { path = "crates/release-manifest", version = "0.1.0" }
 fujimod-catalog = { path = "crates/catalog", version = "0.1.0" }
 fujimod-catalog-bulk = { path = "crates/catalog-bulk", version = "0.1.0" }
 fujimod-catalog-restart = { path = "crates/catalog-restart", version = "0.1.0" }
@@ -198,7 +200,6 @@ fujimod-catalog-identity = { path = "crates/catalog-identity", version = "0.1.0"
 fujimod-catalog-controls = { path = "crates/catalog-controls", version = "0.1.0" }
 fujimod-catalog-remote = { path = "crates/catalog-remote", version = "0.1.0" }
 fujimod-catalog-run-inputs = { path = "crates/catalog-run-inputs", version = "0.1.0" }
-fujimod-catalog-schemas = { path = "crates/catalog-schemas", version = "0.1.0" }
 fujimod-catalog-service = { path = "crates/catalog-service", version = "0.1.0" }
 fujimod-catalog-settings = { path = "crates/catalog-settings", version = "0.1.0" }
 fujimod-emulator = { path = "crates/emulator", version = "0.1.0" }
@@ -334,28 +335,12 @@ serde-wasm-bindgen = "0.6"
 wasm-bindgen-futures = "0.4"
 futures-channel = "0.3"
 
-# Native emulator builds use release optimization for the runtime library.
-# Sixteen codegen units with incremental compilation boot the X70 firmware as
-# fast as one unit did and cut an emulator-device rebuild from about 1,040 to
-# 260 CPU seconds; ThinLTO keeps cross-crate inlining (without it the boot took
-# 7% more CPU). CI's rust-cache disables incremental compilation.
-# Fast optimized development builds: `cargo build --release`, the Python extension,
-# and the worker share this one set of artifacts. FujiMod crates use
-# opt-level 2 without LTO and with incremental compilation, dependencies
-# opt-level 3. A device edit rebuilds the X70 boot binary in about 9 CPU
-# seconds; ThinLTO would add about 40 seconds of linking to each build for a
-# boot about 5% faster.
-# CI test builds: no incremental state, line tables for backtraces in our
-# crates, no debug info in dependencies. Debug info dominates link time and the
-# size of the test binaries CI archives and hands to its test shards.
-[profile.ci]
-inherits = "dev"
+# Save link time and disk space on host iterations. Keep debug locations in
+# workspace code. The optimized emulator profile also supports incremental edits.
+[profile.dev]
 debug = "line-tables-only"
-incremental = false
-# The standard library ships its own debug info in every test binary.
-strip = "debuginfo"
 
-[profile.ci.package."*"]
+[profile.dev.package."*"]
 debug = false
 
 [profile.release]
@@ -378,7 +363,7 @@ lto = "thin"
 codegen-units = 16
 strip = "debuginfo"
 
-# The native `mise run emulator-build -- --pgo` uses ThinLTO and Rust PGO together.
+# The native `MISE_ENV=tools mise run emulator-build -- --pgo` uses ThinLTO and Rust PGO together.
 # Keep its slower builds separate from fast `release` development builds.
 [profile.release-emulator]
 inherits = "release"

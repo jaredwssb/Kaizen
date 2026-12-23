@@ -1,5 +1,8 @@
 # FujiMod JavaScript bindings
 
+> In Kaizen, set `export MISE_ENV=tools` in this shell before using the
+> optional toolchain and tasks below.
+
 This package provides `import { initialize, usb } from 'fujimod'` for browser
 service/debug tools. Its Rust binding crate belongs to the root Cargo workspace;
 commands, framing, range operations and transfer logging run in `crates/usb`.

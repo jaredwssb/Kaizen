@@ -356,11 +356,11 @@ export function buildPlan(selected: BuildOptions, source: NodeJS.ProcessEnv): Bu
 }
 
 export function pinnedToolchain(): { nightly: string; emsdk: string } {
-  const config = readFileSync(resolve(root, '../../mise.toml'), 'utf8');
+  const config = readFileSync(resolve(root, '../../mise.tools.toml'), 'utf8');
   const nightly = config.match(/version\s*=\s*"(nightly-[0-9-]+)"/)?.[1];
   const emsdk = config.match(/^emsdk\s*=\s*"([^"]+)"/m)?.[1];
   if (!nightly || !emsdk)
-    throw new Error('Public Mise config must pin nightly Rust and Emscripten.');
+    throw new Error('The tools profile must pin nightly Rust and Emscripten.');
   return { nightly, emsdk };
 }
 
@@ -374,7 +374,8 @@ function requireTool(tool: string): void {
       return false;
     }
   });
-  if (!available) throw new Error(`${tool} is required; install the pinned tools in mise.toml.`);
+  if (!available)
+    throw new Error(`${tool} is required; install the pinned tools in mise.tools.toml.`);
 }
 
 function capture(args: string[], cwd = root): string {
