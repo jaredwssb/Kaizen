@@ -1,5 +1,5 @@
 // The browser sends controls through the same catalog-backed adapter as the host.
-#include "menu.h"
+#include "strip.h"
 #include "xe2_keys.generated.h"
 
 static struct kz_menu menu;
@@ -29,4 +29,29 @@ EXPORT(request) uint32_t request(void) { return kz_menu_request(&menu); }
 EXPORT(complete) void complete(uint32_t token, int success)
 {
     kz_menu_complete(&menu, token, success != 0);
+}
+
+// WebAssembly memory is little endian. Expose the renderer's persistent RGBA
+// buffer and its geometry so the host needs no second copy of the layout.
+_Static_assert(sizeof(struct kz_rect) == 4 * sizeof(uint16_t), "Unexpected rectangle layout");
+static struct kz_strip strip;
+static struct kz_thumbnails thumbs;
+static uint32_t pixels[KZ_STRIP_W * KZ_STRIP_H];
+static const uint16_t geometry[] = {
+    KZ_STRIP_W, KZ_STRIP_H, KZ_THUMB_W, KZ_THUMB_H, KZ_TILE_X, KZ_TILE_Y, KZ_TILE_STEP
+};
+
+EXPORT(layout) const uint16_t *layout(void) { return geometry; }
+EXPORT(label) const char *label(unsigned slot) { return kz_recipe_name(slot); }
+EXPORT(thumbnails) struct kz_thumbnails *thumbnails(void) { return &thumbs; }
+EXPORT(frame) uint32_t *frame(void) { return pixels; }
+EXPORT(dirty) const struct kz_rect *dirty(void) { return strip.dirty; }
+EXPORT(draw) int draw(void)
+{
+    const struct kz_surface surface = {
+        pixels, KZ_STRIP_W * KZ_STRIP_H, KZ_STRIP_W, KZ_STRIP_H, KZ_STRIP_W
+    };
+    if (!kz_draw_strip(&strip, &surface, &menu, &thumbs))
+        __builtin_trap();
+    return strip.count;
 }

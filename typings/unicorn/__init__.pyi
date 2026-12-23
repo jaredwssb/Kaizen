@@ -4,9 +4,23 @@ from typing import overload
 UC_ARCH_ARM: int
 UC_HOOK_CODE: int
 UC_MODE_ARM: int
+UC_PROT_READ: int
+UC_PROT_WRITE: int
+UC_PROT_EXEC: int
 
 class Uc:
     def __init__(self, arch: int, mode: int, cpu: int | None = None) -> None: ...
+    def ctl_set_cpu_model(self, model: int) -> None: ...
+    def emu_stop(self) -> None: ...
+    def mmio_map(
+        self,
+        address: int,
+        size: int,
+        read_cb: Callable[[Uc, int, int, None], int],
+        read_ud: None,
+        write_cb: Callable[[Uc, int, int, int, None], None],
+        write_ud: None,
+    ) -> None: ...
     def mem_map(self, address: int, size: int, perms: int = ...) -> None: ...
     def mem_read(self, address: int, size: int) -> bytearray: ...
     def mem_write(self, address: int, data: bytes) -> None: ...

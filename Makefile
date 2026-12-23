@@ -4,14 +4,14 @@
 PYTHON ?= python3
 CLANG ?= clang
 OUT := build/kaizen
-SOURCES := camera/xe2/input.c camera/menu.c
-TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c
+SOURCES := camera/xe2/input.c camera/menu.c camera/strip.c
+TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c
 HEADER := $(OUT)/xe2_keys.generated.h
 COMMON := -std=c11 -Wall -Wextra -Werror -pedantic -Icamera -I$(OUT)
 HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS))
 ARM_OBJECTS := $(patsubst camera/%.c,$(OUT)/arm/%.o,$(SOURCES))
 
-.PHONY: check test arm demo verify-firmware clean help
+.PHONY: check test arm arm-run demo verify-firmware clean help
 check: test
 	@$(PYTHON) -m unittest discover -s camera/tests -p 'test_*.py'
 
@@ -28,16 +28,18 @@ $(OUT)/host/%.o: camera/%.c Makefile $(HEADER)
 arm: $(ARM_OBJECTS)
 	@echo "ARMv7-R objects ready in $(OUT)/arm (no firmware linked)"
 
+ARM_FLAGS := --target=armv7r-none-eabi -marm -mfloat-abi=soft
 $(OUT)/arm/%.o: camera/%.c Makefile $(HEADER)
 	@mkdir -p $(@D)
-	$(CLANG) $(COMMON) --target=armv7r-none-eabi -marm -mfloat-abi=soft \
+	$(CLANG) $(COMMON) $(ARM_FLAGS) \
 		-ffreestanding -Oz -MMD -MP -c $< -o $@
 
 # Optional single-file preview. Keep Node and the WebAssembly tools off the
 # default path. Prefer PATH, then the optional mise tools profile's linker.
 NODE ?= node
 MISE_DATA_DIR ?= $(HOME)/.local/share/mise
-WASM_LD ?= $(or $(shell command -v wasm-ld),$(wildcard $(MISE_DATA_DIR)/installs/conda-lld/latest/bin/wasm-ld),wasm-ld)
+LLD_BIN := $(MISE_DATA_DIR)/installs/conda-lld/latest/bin
+WASM_LD ?= $(or $(shell command -v wasm-ld),$(wildcard $(LLD_BIN)/wasm-ld),wasm-ld)
 WASM_OBJECTS := $(patsubst camera/%.c,$(OUT)/wasm/%.o,$(SOURCES) camera/host/bridge.c)
 PHOTO := apps/web/public/features/playback/img/85.webp
 
@@ -53,6 +55,25 @@ $(OUT)/menu.wasm: $(WASM_OBJECTS)
 $(OUT)/wasm/%.o: camera/%.c Makefile $(HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(COMMON) --target=wasm32 -ffreestanding -Oz -MMD -MP -c $< -o $@
+
+# CPU-only experiment. Firmware, submodules and the full emulator are optional.
+ARM_LD ?= $(or $(shell command -v ld.lld),$(wildcard $(LLD_BIN)/ld.lld),ld.lld)
+UV ?= uv
+GUEST := $(OUT)/arm/experiment/guest.o
+REFERENCE := $(OUT)/host/experiment/reference.o
+
+arm-run: $(OUT)/arm/kaizen.elf $(OUT)/host/reference
+	$(UV) run --no-project camera/experiment/run.py $^
+
+$(OUT)/arm/experiment/start.o: camera/experiment/start.S Makefile
+	@mkdir -p $(@D)
+	$(CLANG) $(ARM_FLAGS) -c $< -o $@
+
+$(OUT)/arm/kaizen.elf: $(OUT)/arm/experiment/start.o $(GUEST) $(ARM_OBJECTS) camera/experiment/image.ld
+	$(ARM_LD) --nmagic -T camera/experiment/image.ld $(filter %.o,$^) -o $@
+
+$(OUT)/host/reference: $(REFERENCE) $(OUT)/host/strip.o
+	$(CC) $(LDFLAGS) $^ -o $@
 
 $(HEADER): camera/xe2/target.py catalog/bodies/xe2/body.json \
 		catalog/firmware/xe2/4.11/firmware.json \
@@ -74,7 +95,8 @@ help:
 	@echo "make test             Compile and run only the camera tests"
 	@echo "make demo             Build the standalone interactive Q menu"
 	@echo "make arm              Cross-compile objects with Clang"
+	@echo "make arm-run          Link and verify the independent ARM experiment"
 	@echo "make verify-firmware  Check FIRMWARE=path against the catalog, read only"
 	@echo "make clean            Remove only build/kaizen"
 
--include $(HOST_OBJECTS:.o=.d) $(ARM_OBJECTS:.o=.d) $(WASM_OBJECTS:.o=.d)
+-include $(HOST_OBJECTS:.o=.d) $(ARM_OBJECTS:.o=.d) $(WASM_OBJECTS:.o=.d) $(GUEST:.o=.d) $(REFERENCE:.o=.d)

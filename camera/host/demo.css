@@ -100,9 +100,9 @@ button[data-key=right]::before { transform: rotate(180deg); }
 }
 #scene { position: absolute; bottom: 0; left: -4%; width: 120%; }
 .hud { position: absolute; inset: 0; background: linear-gradient(#0008, transparent 22%); }
-.bar, .title, .exposure { display: flex; gap: 1.25cqw; align-items: center; }
+.bar, .exposure { display: flex; gap: 1.25cqw; align-items: center; }
 .bar { padding: 1.9cqw 2cqw; text-shadow: 0 .18cqw .3cqw #000b; }
-#mode, #slot {
+#mode {
   background: var(--gold);
   color: #141414;
   text-align: center;
@@ -127,34 +127,9 @@ button[data-key=right]::before { transform: rotate(180deg); }
   filter: drop-shadow(0 .08cqw .18cqw #0008);
 }
 #menu, #shoot { position: absolute; bottom: 0; width: 100%; }
-#menu { background: #0c0e10ed; padding: 1.45cqw 1.8cqw 1.8cqw; }
-.title { margin-bottom: 1.35cqw; }
-#name { font-size: 3cqw; letter-spacing: -.06cqw; }
-#slot { font-size: 2.15cqw; line-height: 3.1cqw; padding: 0 .7cqw; }
-#detail { margin-left: auto; font-size: 1.85cqw; font-weight: 550; color: #dedfe0; }
-#strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: .9cqw; }
-.thumb {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 1.25;
-  border-radius: .24cqw;
-  overflow: hidden;
-  background: #343639;
-}
-.thumb img { width: 100%; height: 100%; object-fit: cover; object-position: left center; }
-.thumb span, .thumb::after {
-  font-size: 1.7cqw;
-  color: white;
-  background: #000c;
-  padding: .2cqw .45cqw;
-  position: absolute;
-  top: 0;
-  left: 0;
-  font-weight: 700;
-}
-.thumb[aria-current=true]::after { content: "✓"; right: 0; left: auto; }
-.thumb[aria-pressed=true] { box-shadow: 0 0 0 .4cqw var(--gold); }
-.thumb[aria-pressed=true] span, .thumb[aria-pressed=true]::after { background: var(--gold); color: #101010; }
+#overlay { display: block; width: 100%; }
+#strip { position: absolute; inset: 0; }
+.thumb { position: absolute; }
 .thumb:hover { outline: .18cqw solid #fff; }
 #shoot { background: linear-gradient(transparent, #000b); text-shadow: 0 .12cqw .25cqw #000; padding: 2cqw; }
 #look { font-size: 2.1cqw; font-weight: bold; margin-bottom: .9cqw; }
@@ -222,8 +197,7 @@ button[data-key=right]::before { transform: rotate(180deg); }
 kbd { font: 600 .94em/1.35 var(--font-mono, monospace); padding: .08em .4em; border-radius: .32em; border: 1px solid color-mix(in srgb,currentColor 32%,transparent); border-bottom-width: 2px; }
 #announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @container (max-width: 500px) {
-  .thumb span, .thumb::after { font-size: 2.3cqw; }
-  #detail, #look { font-size: 2.35cqw; }
+  #look { font-size: 2.35cqw; }
   #heading { font-size: 2.5cqw; }
   .key span { font-size: 1.6cqw; }
   .cancel { font-size: 1.65cqw; }

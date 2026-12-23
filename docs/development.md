@@ -8,47 +8,49 @@ OK keeps the selected look. A half-press must always give control back to
 shooting. Verify the saved result as well as the live preview.
 
 The [X-E2 adapter](../camera/xe2/input.c) identifies native events. The
-[menu](../camera/menu.c) owns selection and confirmation. The browser still
-owns the recipe labels, drawing, image effects and simulated focus. Keep
-Fuji-specific tasks and memory layout behind the X-E2 adapter.
+[menu](../camera/menu.c) owns selection and confirmation. The
+[renderer](../camera/strip.c) draws the Q strip. The browser supplies the
+camera shell, hit targets, sample picture, simulated focus and film effects.
+
+## Native strip
+
+The [surface contract](../camera/strip.h) uses a 720 × 160 logical overlay.
+Pixels are straight-alpha RGBA bytes on little-endian hosts. The caller
+provides a buffer, capacity, width, height and stride, all measured in pixels,
+and seven prepared 90 × 72 thumbnails. The packed strip takes 460,800 bytes
+and thumbnails take 181,440 bytes. These dimensions are prototype choices.
+The X-E2 graphics plane still needs verification.
+
+Zero-initialize one `kz_strip` per surface and reset it if the buffer or
+thumbnails change. Call `kz_draw_strip` after input and preview completions.
+On success, copy only the reported rectangles to the display. Closing clears
+the overlay to transparent. The renderer uses fixed glyphs and needs no heap,
+filesystem or image processing during a dial step.
+
+`make test` [checks the pixels](../camera/tests/strip.c) after wraparound,
+reversal, error, recovery and close. It compares the persistent surface and
+a reconstruction from just the dirty rectangles against fresh redraws.
+It checks row padding and guards and reports pixel writes including overdraw.
+This measures drawing work. Use physical measurements for camera latency.
 
 ## Next milestone
 
-**Render one Q interaction in C and prove which look a shot would use.**
-Start with C1 confirmed. Turn to C2, half-press before its preview completes,
-then fully press while C1 is being restored. The shooting display must return
-immediately and the simulated shot must use C1. On a second run, confirm C2
-with OK before touching the shutter. That shot must use C2.
+**Prove which look a shot would use.** Start with C1 confirmed. Turn to C2,
+half-press before its preview completes, then fully press while C1 is being
+restored. The shooting display must return immediately and the simulated shot
+must use C1. On a second run, confirm C2 with OK before touching the shutter.
+That shot must use C2.
 
-Work in three small changes. Each should leave `make demo` usable.
-
-1. **Draw the strip.** Give the seven slots stable IDs and short labels in C.
-   Keep browser filters on the host. Draw the name, selection and confirmed
-   marker into a caller-owned surface with explicit dimensions and row stride.
-   Use fixed glyphs and pass in prepared thumbnails. Keep image processing
-   off the dial path. Compare incremental results with a fresh redraw in
-   [host tests](../camera/tests/), including C7 to C1, reversal, BACK and
-   error recovery. Check guard bytes and padding. Count pixels written,
-   static bytes and peak scratch space. A dial step should touch only changed
-   regions and allocate nothing.
-2. **Use those pixels in the demo.** Present the C overlay over the existing
-   browser photo. Keep the camera shell and clickable controls in the browser.
-   Remove the duplicate browser layout for the strip once the C version works.
-   Verify that the highlight moves immediately, the checkmark follows a
-   successful OK, and closing clears the overlay completely. Keep the same
-   drawing sources in `make test`, `make arm` and `make demo`.
-3. **Test a shot during a preview.** Add a simulated full press and a capture
-   service with its own settings. Record the slot the service actually used
-   at shutter time. Reading the menu's committed slot would hide a mismatch.
-   Test both sequences above, a failed OK, a missing completion and a failed
-   restore. Keep provisional display effects separate from capture settings.
-   Report any unknown capture state explicitly. Keep the shutter path free
-   of waits.
+Add a simulated full press and a capture service with its own settings.
+Record the slot the service actually used at shutter time. Reading the
+menu's committed slot would hide a mismatch. Test both sequences above, a
+failed OK, a missing completion and a failed restore. Keep provisional
+display effects separate from capture settings. Report any unknown capture
+state explicitly. Keep the shutter path free of waits.
 
 ## X-E2 integration
 
-Start the [independent ARM experiment](#independent-boot) alongside the
-renderer. Use stock 4.11 as a reference for the following checks.
+Use stock 4.11 as a reference for the following checks.
 
 1. **Reproduce stock behavior.** Run the [X-E2 profile](../configurations/emulator/xe2-411/run.json)
    with verified local inputs. Require a visible shooting frame and a response
@@ -94,9 +96,11 @@ local file. No package install or server is needed.
 - For a failure case, append `?fail=1` to the file URL and turn the dial.
   The first preview fails. OK retries and confirms on success. BACK cancels.
 
-The [browser view](../camera/host/demo.ts) uses CSS filters and completes
-each request on a display frame. The names, color grades and exposure HUD
-are examples. No settings are written or photographs captured.
+The [browser view](../camera/host/demo.ts) prepares the thumbnails
+once with the same SVG filters used on the main photo. It presents the C
+pixels on a canvas and completes each request on a display frame. The names,
+color grades and exposure HUD are examples. No settings are written or
+photographs captured.
 
 ### Preview contract
 
@@ -118,24 +122,42 @@ whether to consume an input. A successful restore later says nothing about
 which look a camera would have captured. Test that distinction at the
 capture boundary before connecting any operation that changes a real shot.
 
-## Independent boot
+## Independent ARM execution
 
-Test independence early with a small, separately linked ARM program. Keep
-this experiment optional so it never slows down a menu edit.
+Run `make arm-run` with Clang, LLVM's `ld.lld` and `uv`. Override paths with
+`CLANG`, `ARM_LD` or `UV`. The [runner](../camera/experiment/run.py) pins
+Unicorn and pyelftools in its script metadata. The first run can download
+them. After caching, use `UV_OFFLINE=1 make arm-run`. This target works in
+the camera-only checkout without the SDK, browser photo or firmware.
 
-1. Verify a usable emulated memory range and entry conditions. Link a
-   freestanding image with its own stack and initialized data. Have it run
-   from an explicit emulator entry point and produce a repeatable result in
-   RAM without Fuji tasks. Record which initialization the host supplied.
-2. Add one timer, one modeled input and one visible region drawn by the
-   same C renderer. Demonstrate that a dial step changes the display with
-   no stock task running. Record the first unsupported device if it stops.
-3. Assess the remaining dependencies for sensor, lens, image processing,
-   calibration, storage, power and recovery before expanding the runtime.
+- **Host setup.** The runner checks the [EXR II core 0 mapping](../catalog/soc/exr2/soc.json)
+  against the [body RAM size](../catalog/bodies/xe2/body.json). It creates a
+  single emulated Cortex-R5F with a 64 KiB read-only executable region at
+  `0x00100000` and 1 MiB of writable RAM immediately after it. It fills RAM
+  with a nonzero pattern, loads only the ELF image bytes and starts at the
+  linked entry point. This layout is specific to the experiment.
+- **Guest startup.** The [entry code](../camera/experiment/start.S) sets its
+  own stack, copies initialized data and clears zero-initialized storage
+  according to the [linker script](../camera/experiment/image.ld). The
+  [guest](../camera/experiment/guest.c) checks initialization and prepares
+  synthetic landscape thumbnails. It runs the adapter, menu and incremental
+  renderer without Fuji tasks or a C runtime.
+- **Test devices.** A fictional peripheral page provides a timer, a queue
+  of scanner events and a display that accepts a guest framebuffer address.
+  One timer tick represents a 20,000-instruction slice. The first poll is
+  empty to exercise the delay between reads. Preview requests complete
+  synchronously in this experiment.
+- **Pass condition.** The host sends Q, right, OK, Q, left and BACK. All six
+  guest frames must match [native full redraws](../camera/experiment/reference.c)
+  for independently specified selections and confirmed slots. The runner
+  checks polling and reports the observed stack watermark, which is specific
+  to this sequence. Inspect `build/kaizen/arm/dial.png` for the actual guest
+  pixels after the first turn.
 
-An emulator entry point proves execution only. The X-E2 has a fixed
-[boot ROM and a separate flash layout](../catalog/firmware/xe2/4.11/firmware.json).
-A supported path from power-on to a persistent Kaizen image remains unproven.
+This proves CPU execution from an explicit entry point. It leaves reset,
+peripheral initialization, real input scanning, LCD presentation and camera
+services unverified. The [boot ROM and flash layout](../catalog/firmware/xe2/4.11/firmware.json)
+are separate. The experiment's ELF is for the simulator only.
 
 ## Build boundaries
 
@@ -152,8 +174,8 @@ in the C tests are independent expectations. Review a discrepancy against
 the [catalog](../catalog/README.md) before changing them.
 
 The ARM build uses Clang's ARMv7-R target in ARM state with the soft-float
-calling convention. This checks compilation only. Linking needs a verified
-memory map, startup code, service bindings and a loader. The emulator's
+calling convention. `make arm` stops at object files. `make arm-run` links
+only the [synthetic experiment](#independent-arm-execution). The emulator's
 [processor description](../catalog/soc/exr2/soc.json) includes stand-ins.
 Emulated timing cannot predict physical input latency.
 
@@ -163,6 +185,7 @@ Emulated timing cannot predict physical input latency.
 | --- | --- |
 | Camera behavior | `make test` for the immediate edit, then `make check` including negative catalog and update checks |
 | Target code or ABI | `make arm` plus the host case. Verify calling convention and memory ownership before integration. |
+| ARM startup or renderer integration | `make arm-run` for the CPU experiment and frame comparison |
 | One host crate | `cargo test --locked -p fujimod-framebuffer-exr2`, substituting the affected crate or adding a test filter |
 | Controls or scanout | `cargo test --locked` at the root selects controls and the EXR II framebuffer |
 | Boot, service calls or device timing | Reproduce on the exact [X-E2 run](../configurations/emulator/xe2-411/run.json). Record unsupported hardware and any substitutions. |

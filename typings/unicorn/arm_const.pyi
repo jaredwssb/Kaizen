@@ -1,3 +1,4 @@
+UC_CPU_ARM_CORTEX_R5F: int
 UC_ARM_REG_CPSR: int
 UC_ARM_REG_LR: int
 UC_ARM_REG_PC: int

@@ -4,11 +4,11 @@ Kaizen aims to build a small, hardware-native camera OS for the **Fujifilm
 X-E2**. We want fast startup, immediate dial feedback and a clear path from
 half-press to photograph. Firmware 4.11 is our reference for how the body works.
 
-**Current state** — The interactive Q menu previews seven film recipes. The
-same C input adapter and menu run in host tests and the browser prototype,
-and cross-compile for ARM. The picture, film effects and focus are simulated.
-There's no bootable Kaizen image yet. The [next milestone](docs/development.md#next-milestone)
-moves menu drawing into C and tests which recipe a shutter press would capture.
+**Current state** — The input adapter, menu logic and incremental recipe strip
+renderer are portable C. The browser runs them through WebAssembly. A separate
+[ARM experiment](docs/development.md#independent-arm-execution) runs the same
+code without Fuji tasks on an emulated CPU. Its devices are synthetic.
+Booting on the X-E2 and controlling a real photograph remain open.
 
 ## Start here
 
@@ -22,12 +22,17 @@ leaves the SDKs and applications out of your working tree.
 make                            # Compile changed C files and run focused checks
 make test                       # Run only the host C tests
 make arm                        # Optional Clang cross-compile for ARMv7-R
+make arm-run                    # Optional CPU experiment with Clang, ld.lld and uv
 make verify-firmware FIRMWARE=/path/to/FWUP0004.DAT
 ```
 
 The last command checks a local update's size and SHA-256. It never installs
 anything. Keep private inputs in `.local/` or outside the checkout.
 `make clean` removes only `build/kaizen/`.
+
+`make arm-run` compares six guest frames against native redraws and saves
+the dial frame in `build/kaizen/arm/dial.png`. The first run can download
+the Python dependencies. The experiment never needs camera firmware.
 
 ## Try the Q menu
 
@@ -42,9 +47,10 @@ confirmed recipe until you press **Enter** or **MENU/OK**. **Esc** cancels.
 **Space** or **AF** simulates a half-press and returns to shooting. Press
 **Q** to reopen. Reloading resets the session to C1.
 
-For a small first edit, open [the menu](camera/menu.c) beside
-[its tests](camera/tests/menu.c). Run `make test` while editing. Rebuild
-with `make demo` and reload to try the change.
+For a layout edit, open [the renderer](camera/strip.c) beside
+[its tests](camera/tests/strip.c). Run `make test` while editing. Rebuild
+with `make demo` and reload to try the change. The [next milestone](docs/development.md#next-milestone)
+checks which recipe a shutter press would capture.
 
 ## Where to work
 
