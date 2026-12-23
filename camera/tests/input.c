@@ -2,7 +2,7 @@
 
 #include <stdio.h>
 
-int main(void)
+int test_input(void)
 {
     // Independent fixtures pin the intended meaning even if a catalog row moves.
     static const struct {

@@ -4,14 +4,14 @@
 PYTHON ?= python3
 CLANG ?= clang
 OUT := build/kaizen
-SOURCES := camera/xe2/input.c
-TESTS := camera/tests/input.c
+SOURCES := camera/xe2/input.c camera/menu.c
+TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c
 HEADER := $(OUT)/xe2_keys.generated.h
 COMMON := -std=c11 -Wall -Wextra -Werror -pedantic -Icamera -I$(OUT)
 HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS))
 ARM_OBJECTS := $(patsubst camera/%.c,$(OUT)/arm/%.o,$(SOURCES))
 
-.PHONY: check test arm verify-firmware clean help
+.PHONY: check test arm demo verify-firmware clean help
 check: test
 	@$(PYTHON) -m unittest discover -s camera/tests -p 'test_*.py'
 
@@ -33,6 +33,27 @@ $(OUT)/arm/%.o: camera/%.c Makefile $(HEADER)
 	$(CLANG) $(COMMON) --target=armv7r-none-eabi -marm -mfloat-abi=soft \
 		-ffreestanding -Oz -MMD -MP -c $< -o $@
 
+# Optional single-file preview. Keep Node and the WebAssembly tools off the
+# default path. Prefer PATH, then the optional mise tools profile's linker.
+NODE ?= node
+MISE_DATA_DIR ?= $(HOME)/.local/share/mise
+WASM_LD ?= $(or $(shell command -v wasm-ld),$(wildcard $(MISE_DATA_DIR)/installs/conda-lld/latest/bin/wasm-ld),wasm-ld)
+WASM_OBJECTS := $(patsubst camera/%.c,$(OUT)/wasm/%.o,$(SOURCES) camera/host/bridge.c)
+PHOTO := apps/web/public/features/playback/img/85.webp
+
+demo: $(OUT)/q-menu.html
+	@echo "Open $< in your browser"
+
+$(OUT)/q-menu.html: $(OUT)/menu.wasm $(PHOTO) camera/host/build.ts camera/host/demo.ts camera/host/demo.html camera/host/demo.css
+	$(NODE) camera/host/build.ts $@ $< $(PHOTO)
+
+$(OUT)/menu.wasm: $(WASM_OBJECTS)
+	$(WASM_LD) --no-entry --strip-all $^ -o $@
+
+$(OUT)/wasm/%.o: camera/%.c Makefile $(HEADER)
+	@mkdir -p $(@D)
+	$(CLANG) $(COMMON) --target=wasm32 -ffreestanding -Oz -MMD -MP -c $< -o $@
+
 $(HEADER): camera/xe2/target.py catalog/bodies/xe2/body.json \
 		catalog/firmware/xe2/4.11/firmware.json \
 		catalog/firmware/xe2/4.11/control-ids.generated.json \
@@ -51,8 +72,9 @@ clean:
 help:
 	@echo "make check            Host tests and target checks (default, offline)"
 	@echo "make test             Compile and run only the camera tests"
+	@echo "make demo             Build the standalone interactive Q menu"
 	@echo "make arm              Cross-compile objects with Clang"
 	@echo "make verify-firmware  Check FIRMWARE=path against the catalog, read only"
 	@echo "make clean            Remove only build/kaizen"
 
--include $(HOST_OBJECTS:.o=.d) $(ARM_OBJECTS:.o=.d)
+-include $(HOST_OBJECTS:.o=.d) $(ARM_OBJECTS:.o=.d) $(WASM_OBJECTS:.o=.d)

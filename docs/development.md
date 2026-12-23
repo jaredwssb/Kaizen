@@ -18,11 +18,12 @@ each call needs. That list tells us what an independent runtime must replace.
    native event numbers for Q, OK, BACK, rear dial and the two shutter stages.
    It has no hooks, event consumption or hardware side effects. Its input is
    a native event number, separate from press, repeat and release information.
-2. **Model one interaction on the host.** Add the Q transaction as a small C
-   state machine. Keep the committed setting and preview distinct. Return
-   requested actions to the caller. Test rapid turns, reversal, cancel, failed
-   apply and half-press during a pending preview using explicit completions.
-3. **Draw only what changed.** Start with fixed geometry and precomputed
+2. **Model one interaction on the host.** The [Q menu](../camera/menu.c)
+   and [host tests](../camera/tests/menu.c) cover dial movement, preview,
+   confirmation, cancellation and shutter interruption. Try them in the
+   [browser prototype](#browser-prototype).
+3. **Draw only what changed.** The camera still needs a native renderer.
+   Start with fixed geometry and precomputed
    assets. Measure the pixels touched when a single digit changes. Avoid
    filesystem reads, allocation and full-screen layout for a dial step.
 4. **Connect one real service.** Establish where input arrives and which
@@ -33,6 +34,41 @@ each call needs. That list tells us what an independent runtime must replace.
    file integrity, playback and shutdown on the body. Expand only from a
    repeatable baseline. Stock menu parity, other bodies, networking and
    permanent installation are outside this first milestone.
+
+## Browser prototype
+
+Run `make demo` from the root, then open `build/kaizen/q-menu.html`. The
+[host adapter](../camera/host/bridge.c) feeds X-E2 events into the same C
+code as the host tests. Clang and LLVM's `wasm-ld` build a freestanding
+WebAssembly module. Node 22.18+ or 24+ bundles the module, presentation code
+and [sample photo](../apps/web/public/features/playback/img/85.webp) into one
+local file. No package install or server is needed.
+
+- In a sparse clone, first run `git sparse-checkout add apps/web/public/features/playback/img`.
+- Use `make demo CLANG=/path/to/clang WASM_LD=/path/to/wasm-ld NODE=/path/to/node`
+  to override tool discovery. The optional tools profile includes all three.
+- For a failure case, append `?fail=1` to the file URL and turn the dial.
+  The first preview fails. OK retries and confirms on success. BACK cancels.
+
+The [browser view](../camera/host/demo.ts) uses CSS filters and completes
+each request on a display frame. The names, color grades and exposure HUD
+are examples. No settings are written or photographs captured.
+
+### Preview contract
+
+The caller owns a [menu state](../camera/menu.h). Initialize committed,
+selected and applied to the current slot (zero-initialize for C1). Feed a
+press or dial step to `kz_menu_press`. Forward unhandled events to shooting.
+After each input or completion, call `kz_menu_request`. For a nonzero token,
+apply `target` and return the token and result to `kz_menu_complete`.
+
+Only one request can be outstanding. Dial turns update the selection while
+it runs. The next request goes straight to the latest selection. OK locks
+that choice until it applies. BACK, Q or a shutter press can still cancel.
+A late success after cancellation triggers restoration. A failed restore
+remains visible until Q retries it. Before hardware integration, verify that
+the service can report failure without partially changing settings and that
+a shutter event during restoration cannot capture the wrong look.
 
 ## Independent boot
 

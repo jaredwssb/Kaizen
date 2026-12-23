@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kaizen · X-E2 Q menu</title>
+  <style>/* STYLE */</style>
+</head>
+<body>
+<main aria-label="Kaizen X-E2 simulator">
+  <div class="camera">
+    <header>
+      <span class="brand">KAIZEN</span>
+      <span class="model">X-E2</span>
+      <div class="roller" title="Rear dial · Scroll, drag, or press">
+        <button data-key="left" aria-label="Previous recipe"></button>
+        <button class="wheel" data-key="push" aria-label="Press rear dial to set"></button>
+        <button data-key="right" aria-label="Next recipe"></button>
+      </div>
+    </header>
+    <div class="back">
+      <div class="bezel">
+        <section class="lcd" aria-label="Camera display">
+          <img id="scene" src="data:image/webp;base64,__PHOTO__" alt="Hay wagon and tractor under a blue sky" draggable="false">
+          <div class="hud">
+            <div class="bar">
+              <span id="mode">Q</span>
+              <span id="heading">FILM RECIPE</span>
+              <span class="battery" aria-hidden="true"></span>
+            </div>
+            <div id="focus" hidden></div>
+            <div id="menu">
+              <div class="title">
+                <span id="slot"></span>
+                <strong id="name"></strong>
+                <span id="detail"></span>
+              </div>
+              <div id="strip" role="group" aria-label="Recipe previews"></div>
+            </div>
+            <div id="shoot" hidden>
+              <div id="look"></div>
+              <div class="exposure"><b>1/500</b><b>F5.6</b><span class="meter"></span><b><small>ISO</small> 200</b></div>
+            </div>
+            <div id="message" hidden></div>
+          </div>
+        </section>
+      </div>
+      <div class="controls">
+        <button class="key q" data-key="quick" title="Open or close the Q menu (Q)" aria-label="Q menu">Q</button>
+        <div class="pad">
+          <button data-key="left" aria-label="Turn left"></button>
+          <button class="key ok" data-key="ok" title="Confirm recipe (Enter)" aria-label="Set recipe"><span>MENU</span>OK</button>
+          <button data-key="right" aria-label="Turn right"></button>
+        </div>
+        <div class="pair">
+          <button class="key cancel" data-key="back" title="Cancel (Escape)" aria-label="Cancel"><span>DISP</span>BACK</button>
+          <button class="key af" data-key="half" title="Half-press shutter (Space)" aria-label="Half-press shutter">AF</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="guide">
+    <span><kbd>Q</kbd>Menu</span>
+    <span><kbd>← →</kbd>Dial</span>
+    <span><kbd>Enter</kbd>Set</span>
+    <span><kbd>Esc</kbd>Back</span>
+    <span><kbd>Space</kbd>Half-press</span>
+  </div>
+  <div id="announce" role="status" aria-live="polite"></div>
+  <noscript>Enable scripting to try the Q menu.</noscript>
+</main>
+<!-- SCRIPT -->
+</body>
+</html>

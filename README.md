@@ -4,10 +4,10 @@ Kaizen aims to build a small, hardware-native camera OS for the **Fujifilm
 X-E2**. We want fast startup, immediate dial feedback and a clear path from
 half-press to photograph. Firmware 4.11 is our reference for how the body works.
 
-**Current state** — A C module translates eight native input events. It runs
-in host tests and compiles to a freestanding ARM object. There's no bootable
-Kaizen image yet. The [development guide](docs/development.md) separates the
-first shooting interaction from the work needed to boot independently.
+**Current state** — The interactive Q menu previews seven film recipes. The
+same C input adapter and menu run in host tests and the browser prototype,
+and cross-compile for ARM. The picture, film effects and focus are simulated.
+There's no bootable Kaizen image yet.
 
 ## Start here
 
@@ -28,9 +28,22 @@ The last command checks a local update's size and SHA-256. It never installs
 anything. Keep private inputs in `.local/` or outside the checkout.
 `make clean` removes only `build/kaizen/`.
 
-For a small first edit, open [the input adapter](camera/xe2/input.c) beside
-[its tests](camera/tests/input.c). Change one behavior and run `make test`.
-The host and ARM builds use the same [source list](Makefile).
+## Try the Q menu
+
+Run `make demo` and open `build/kaizen/q-menu.html` in a browser. The file works
+offline. Building it needs Clang with WebAssembly support, `wasm-ld` and
+Node 22.18+ or 24+. See the [setup notes](docs/development.md#browser-prototype)
+for sparse checkouts and tool paths.
+
+The demo starts with Q open. Click a thumbnail, drag the top dial or use
+**← →** to preview. Yellow marks the selection. The checkmark stays on the
+confirmed recipe until you press **Enter** or **MENU/OK**. **Esc** cancels.
+**Space** or **AF** simulates a half-press and returns to shooting. Press
+**Q** to reopen. Reloading resets the session to C1.
+
+For a small first edit, open [the menu](camera/menu.c) beside
+[its tests](camera/tests/menu.c). Run `make test` while editing. Rebuild
+with `make demo` and reload to try the change.
 
 ## Where to work
 
