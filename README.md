@@ -7,7 +7,8 @@ half-press to photograph. Firmware 4.11 is our reference for how the body works.
 **Current state** — The interactive Q menu previews seven film recipes. The
 same C input adapter and menu run in host tests and the browser prototype,
 and cross-compile for ARM. The picture, film effects and focus are simulated.
-There's no bootable Kaizen image yet.
+There's no bootable Kaizen image yet. The [next milestone](docs/development.md#next-milestone)
+moves menu drawing into C and tests which recipe a shutter press would capture.
 
 ## Start here
 

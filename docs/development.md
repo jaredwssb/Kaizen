@@ -7,33 +7,77 @@ cancel or confirm it, and take a photograph. BACK restores the starting look.
 OK keeps the selected look. A half-press must always give control back to
 shooting. Verify the saved result as well as the live preview.
 
-Keep the shooting logic portable. Start with simulated responses on the host.
-For an early camera trial we can use Fuji's imaging and power services behind
-the X-E2 adapter. Record which running tasks, messages and mode transitions
-each call needs. That list tells us what an independent runtime must replace.
+The [X-E2 adapter](../camera/xe2/input.c) identifies native events. The
+[menu](../camera/menu.c) owns selection and confirmation. The browser still
+owns the recipe labels, drawing, image effects and simulated focus. Keep
+Fuji-specific tasks and memory layout behind the X-E2 adapter.
 
-### Implementation order
+## Next milestone
 
-1. **Identify input.** The current [adapter](../camera/xe2/input.c) translates
-   native event numbers for Q, OK, BACK, rear dial and the two shutter stages.
-   It has no hooks, event consumption or hardware side effects. Its input is
-   a native event number, separate from press, repeat and release information.
-2. **Model one interaction on the host.** The [Q menu](../camera/menu.c)
-   and [host tests](../camera/tests/menu.c) cover dial movement, preview,
-   confirmation, cancellation and shutter interruption. Try them in the
-   [browser prototype](#browser-prototype).
-3. **Draw only what changed.** The camera still needs a native renderer.
-   Start with fixed geometry and precomputed
-   assets. Measure the pixels touched when a single digit changes. Avoid
-   filesystem reads, allocation and full-screen layout for a dial step.
-4. **Connect one real service.** Establish where input arrives and which
-   task can request a preview on 4.11. Record preconditions, busy and completion
-   signals, and the recovery path. Rehearse with the X-E2 emulator before an
-   authorized, reversible SD card trial. Preserve power and system events.
-5. **Prove the shooting path.** Verify live view, autofocus, shutter response,
-   file integrity, playback and shutdown on the body. Expand only from a
-   repeatable baseline. Stock menu parity, other bodies, networking and
-   permanent installation are outside this first milestone.
+**Render one Q interaction in C and prove which look a shot would use.**
+Start with C1 confirmed. Turn to C2, half-press before its preview completes,
+then fully press while C1 is being restored. The shooting display must return
+immediately and the simulated shot must use C1. On a second run, confirm C2
+with OK before touching the shutter. That shot must use C2.
+
+Work in three small changes. Each should leave `make demo` usable.
+
+1. **Draw the strip.** Give the seven slots stable IDs and short labels in C.
+   Keep browser filters on the host. Draw the name, selection and confirmed
+   marker into a caller-owned surface with explicit dimensions and row stride.
+   Use fixed glyphs and pass in prepared thumbnails. Keep image processing
+   off the dial path. Compare incremental results with a fresh redraw in
+   [host tests](../camera/tests/), including C7 to C1, reversal, BACK and
+   error recovery. Check guard bytes and padding. Count pixels written,
+   static bytes and peak scratch space. A dial step should touch only changed
+   regions and allocate nothing.
+2. **Use those pixels in the demo.** Present the C overlay over the existing
+   browser photo. Keep the camera shell and clickable controls in the browser.
+   Remove the duplicate browser layout for the strip once the C version works.
+   Verify that the highlight moves immediately, the checkmark follows a
+   successful OK, and closing clears the overlay completely. Keep the same
+   drawing sources in `make test`, `make arm` and `make demo`.
+3. **Test a shot during a preview.** Add a simulated full press and a capture
+   service with its own settings. Record the slot the service actually used
+   at shutter time. Reading the menu's committed slot would hide a mismatch.
+   Test both sequences above, a failed OK, a missing completion and a failed
+   restore. Keep provisional display effects separate from capture settings.
+   Report any unknown capture state explicitly. Keep the shutter path free
+   of waits.
+
+## X-E2 integration
+
+Start the [independent ARM experiment](#independent-boot) alongside the
+renderer. Use stock 4.11 as a reference for the following checks.
+
+1. **Reproduce stock behavior.** Run the [X-E2 profile](../configurations/emulator/xe2-411/run.json)
+   with verified local inputs. Require a visible shooting frame and a response
+   to Q, both dial directions, BACK, OK and shutter press and release. Record
+   any missing inputs or unsupported devices. The [existing REC test](../crates/emulator-camera/tests/integration/exr2_stock_rec.rs)
+   can skip missing firmware. Save a local checkpoint after a successful
+   cold start for quick repeats.
+2. **Verify the display path.** Record the active overlay dimensions, pitch,
+   pixel order, alpha, buffer ownership and presentation timing. The profile's
+   720 × 480 live image describes the video source. Verify the graphics plane
+   separately against the [EXR II compositor](../crates/framebuffer-exr2/src/lib.rs).
+   Show and clear the same C strip over a changing frame without disturbing
+   the rest of live view. Identify whether the host or guest drew each frame.
+3. **Prove one setting.** Start with two looks differing only in film
+   simulation, ideally color and monochrome. The [settings catalog](../catalog/firmware/xe2/4.11/settings.generated.json)
+   describes stored values. Identify the runtime operation, owning task,
+   completion signal and readback. Verify recovery from a partial change.
+   If preview changes the capture setting and cannot be isolated, keep the
+   preview local and apply only on OK. Use a known color scene to check the
+   saved JPEG. The default synthetic scene cannot establish color fidelity.
+4. **Qualify a reversible trial.** With explicit authorization and a stock
+   recovery path, use an expendable SD card. Check live view, autofocus,
+   interrupted previews, saved JPEG, playback, shutdown and restart. Compare
+   latency with stock on the same body. Treat simulated timing and borrowed
+   [board inputs](../catalog/bodies/xe2/body.json) as open hardware questions.
+
+Defer multi-setting recipes, editing and persistence, additional menus,
+other bodies, networking and internal installation until the shooting path
+is repeatable. Keep emulator and device checks opt-in.
 
 ## Browser prototype
 
@@ -66,23 +110,32 @@ Only one request can be outstanding. Dial turns update the selection while
 it runs. The next request goes straight to the latest selection. OK locks
 that choice until it applies. BACK, Q or a shutter press can still cancel.
 A late success after cancellation triggers restoration. A failed restore
-remains visible until Q retries it. Before hardware integration, verify that
-the service can report failure without partially changing settings and that
-a shutter event during restoration cannot capture the wrong look.
+remains visible until Q retries it.
+
+**Open capture risk.** The current host sequence can forward a full press
+with C1 committed, C2 applied and a restore pending. The menu only decides
+whether to consume an input. A successful restore later says nothing about
+which look a camera would have captured. Test that distinction at the
+capture boundary before connecting any operation that changes a real shot.
 
 ## Independent boot
 
-Booting from internal storage is a separate goal. The X-E2 catalog describes a
-[boot ROM and flash layout](../catalog/firmware/xe2/4.11/firmware.json).
-The boot ROM is fixed. A persistent Kaizen image would need a supported path
-from reset to code in writable storage. That path remains unproven.
+Test independence early with a small, separately linked ARM program. Keep
+this experiment optional so it never slows down a menu edit.
 
-The first independent target is a freestanding program that starts in the
-emulator, sets up its own stack and timer, and changes a display region in
-response to one input without a stock task running. Verify the memory map,
-interrupts and peripheral initialization before relying on them. A successful
-demo would still leave sensor, lens, exposure, storage, calibration, power and
-recovery work. Keep the same tested shooting logic on both paths.
+1. Verify a usable emulated memory range and entry conditions. Link a
+   freestanding image with its own stack and initialized data. Have it run
+   from an explicit emulator entry point and produce a repeatable result in
+   RAM without Fuji tasks. Record which initialization the host supplied.
+2. Add one timer, one modeled input and one visible region drawn by the
+   same C renderer. Demonstrate that a dial step changes the display with
+   no stock task running. Record the first unsupported device if it stops.
+3. Assess the remaining dependencies for sensor, lens, image processing,
+   calibration, storage, power and recovery before expanding the runtime.
+
+An emulator entry point proves execution only. The X-E2 has a fixed
+[boot ROM and a separate flash layout](../catalog/firmware/xe2/4.11/firmware.json).
+A supported path from power-on to a persistent Kaizen image remains unproven.
 
 ## Build boundaries
 
