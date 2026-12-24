@@ -147,7 +147,8 @@ beside this repository and ignored build products under `build/kaizen/`.
   unplugging or a silent host gives the camera back, and Fuji's software carries
   on. It changes no settings. `link.h` is its USB connection. The hardware
   keeps the live picture moving by itself; `exposure.h` holds its brightness with
-  the sensor's gain. Build it with
+  the sensor's gain at 1/100 s, then with a shorter time in bright light or a
+  longer one, up to the 1/55 s frame, in the dark. Build it with
   `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
 Only read hardware registers that Fuji's software reads itself, on the same

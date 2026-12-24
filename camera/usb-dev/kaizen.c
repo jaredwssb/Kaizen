@@ -19,7 +19,7 @@ struct kz_state {
     uint32_t usb_before[8], usb_after[8];
     struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
-    uint32_t luma, target, rest, changes;                   /* rest: the gain is 4095 / rest */
+    uint32_t luma, target, rest, changes, lines;            /* the gain is 4095 / rest, the time lines * 21.4 us */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -173,6 +173,7 @@ static void publish(void)
     STATE->target = exposure.target;
     STATE->rest = exposure.rest;
     STATE->changes = exposure.changes;
+    STATE->lines = exposure.lines;
 }
 
 static uint32_t since(uint32_t ms, uint32_t part)

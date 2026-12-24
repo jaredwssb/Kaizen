@@ -1,18 +1,22 @@
 /* Brightness of the live picture on an X-E2 4.11 that Kaizen holds. The hardware goes on writing
  * each frame to RAM and showing it, without software. Kaizen meters that picture and changes the
- * sensor's gain; the exposure time stays as Fuji left it. Fuji's gain goes back on leaving. */
+ * sensor's exposure time and gain. The frame rate stays, and Fuji's values go back on leaving. */
 #define SENSOR(o) REG(0xfff10000u + (o))        /* the image input, which also sends to the sensor */
 #define PICTURE_POINTER REG(0x40c7c180u)
-#define FUJI_LIST ((volatile uint8_t *)0x4199fcc0u)     /* the last commands Fuji sent */
-#define GAIN_LIST 0x3f8000u                     /* unused RAM between the stack and the menu */
+#define FUJI_SENSOR ((const volatile uint32_t *)0x162d26cu)     /* Fuji's copy: register, value, ... */
+#define SENSOR_LIST 0x3f8000u                   /* unused RAM between the stack and the menu */
 
-/* The sensor's gain is 4095 / rest. Fuji never goes past 259, about 16 times. */
-enum { REST_LEAST = 259, REST_MOST = 4095, GAIN_COMMANDS = 8, METER_EVERY = 110 /* ms, 6 frames */ };
+/* The gain is 4095 / rest. Fuji never goes past 259, about 16 times. A frame is 857 lines of
+ * 21.4 us, and the sensor is told the line to start on, so the time is 857 - start. */
+enum { REST_LEAST = 259, REST_MOST = 4095, FRAME = 857, LINES_LEAST = 1, LINES_MOST = FRAME - 1,
+       LINES_USUAL = 465 /* 1/100 s, as Fuji has it indoors */,
+       FRAME_MS = 19, METER_EVERY = 110 /* ms, 6 frames */ };
 struct exposure {
     const volatile uint8_t *picture;            /* 720x480, bytes Y Y Cb Cr */
-    uint32_t rest, fuji_rest, luma, target, changes;
+    uint32_t rest, lines, fuji_rest, fuji_lines, luma, target, changes;
+    uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
     uint32_t row, sum, next;
-    bool on, sending;
+    bool on, sending, waiting;
 };
 
 static uint32_t divide(uint32_t a, uint32_t b)
@@ -27,25 +31,55 @@ static uint32_t divide(uint32_t a, uint32_t b)
 }
 
 /* Fuji's order for a list of register writes. Poll exposure_sent until it is done. */
-static void exposure_send(struct exposure *e, uint32_t rest)
+static void exposure_send(struct exposure *e, const uint8_t (*writes)[2], uint32_t count)
 {
-    volatile uint8_t *list = (volatile uint8_t *)(GAIN_LIST | 0x40000000u);
-    uint32_t code = 4095 - rest;
-    for (int i = 0; i < GAIN_COMMANDS; i++) {   /* registers 0x32 to 0x39: four gains, low byte first */
-        *(volatile uint32_t *)(list + 8 * i) = 0x81 | (0x32u + i) << 8 | (code >> (i & 1 ? 8 : 0) & 255) << 16;
-        *(volatile uint32_t *)(list + 8 * i + 4) = 0;
+    volatile uint32_t *list = (volatile uint32_t *)(SENSOR_LIST | 0x40000000u);
+    for (uint32_t i = 0; i < count; i++) {
+        list[2 * i] = 0x81 | writes[i][0] << 8 | writes[i][1] << 16;
+        list[2 * i + 1] = 0;
     }
     barrier();
     SENSOR(0x98) = 0;
-    SENSOR(0x9c) = (GAIN_COMMANDS - 1) << 16 | 2;
+    SENSOR(0x9c) = (count - 1) << 16 | 2;
     SENSOR(0x140) = 0;
-    SENSOR(0x174) = GAIN_LIST;
+    SENSOR(0x174) = SENSOR_LIST;
     SENSOR(0x178) = 0;
     SENSOR(0x15c) = 7;
     SENSOR(0x154) = 0x10001;
     SENSOR(0x94) = 1;
-    e->rest = rest;
     e->sending = true;
+}
+
+static void exposure_gain(struct exposure *e, uint32_t rest)
+{
+    uint8_t low = 4095 - rest, high = (4095 - rest) >> 8;
+    const uint8_t writes[8][2] = { { 0x32, low }, { 0x33, high }, { 0x34, low }, { 0x35, high },
+                                   { 0x36, low }, { 0x37, high }, { 0x38, low }, { 0x39, high } };
+    exposure_send(e, writes, 8);
+    e->rest = rest;
+}
+
+static void exposure_time(struct exposure *e, uint32_t lines)
+{
+    uint32_t start = FRAME - lines;
+    const uint8_t writes[5][2] = { { 1, 0x80 }, { 2, 0 }, { 3, 0 }, { 5, start }, { 6, start >> 8 } };
+    exposure_send(e, writes, 5);
+    e->lines = lines;
+}
+
+/* The time shows a frame later than the gain, so it goes first and the gain a frame after it. */
+static void exposure_set(struct exposure *e, uint32_t lines, uint32_t rest, uint32_t ms)
+{
+    e->waiting = false;
+    if (lines == e->lines) {
+        if (rest != e->rest)
+            exposure_gain(e, rest);
+        return;
+    }
+    exposure_time(e, lines);
+    e->waiting = rest != e->rest;
+    e->next_rest = rest;
+    e->gain_at = ms + FRAME_MS;
 }
 
 static bool exposure_sent(struct exposure *e)
@@ -59,26 +93,58 @@ static bool exposure_sent(struct exposure *e)
     return !e->sending;
 }
 
+/* True once everything asked for has gone to the sensor. */
+static bool exposure_settled(struct exposure *e, uint32_t ms)
+{
+    if (!exposure_sent(e))
+        return false;
+    if (e->waiting && (int32_t)(ms - e->gain_at) >= 0) {
+        e->waiting = false;
+        exposure_gain(e, e->next_rest);
+    }
+    return !e->waiting && !e->sending;
+}
+
 /* With Fuji paused. Stays off if anything is not as expected. */
 static void exposure_start(struct exposure *e)
 {
-    uint32_t picture = PICTURE_POINTER & 0x3ffffff0, code = FUJI_LIST[2] | FUJI_LIST[10] << 8;
+    uint32_t picture = PICTURE_POINTER & 0x3ffffff0;
+    const volatile uint32_t *fuji = FUJI_SENSOR;
+#define FUJI(n) (fuji[2 * (n) + 1])
+    uint32_t code = FUJI(0x32) | FUJI(0x33) << 8, start = FUJI(5) | FUJI(6) << 8;
     *e = (struct exposure){ .picture = (const volatile uint8_t *)(picture | 0x40000000u) };
     if (picture < 0x2000000 || picture >= 0x10000000 || SENSOR(0x94) & 1 || SENSOR(0x170) != 0x101000 ||
-        code > 4095 - REST_LEAST)
+        code > 4095 - REST_LEAST || !start || start >= FRAME || FUJI(1) != 0x80 || FUJI(2) || FUJI(3))
         return;
-    for (int i = 0; i < GAIN_COMMANDS; i++)
-        if (FUJI_LIST[8 * i] != 0x81 || FUJI_LIST[8 * i + 1] != 0x32 + i || FUJI_LIST[8 * i + 2] != FUJI_LIST[i & 1 ? 10 : 2])
+    for (uint32_t n = 0; n < 0x3a; n++)
+        if (fuji[2 * n] != n || (n >= 0x32 && FUJI(n) != FUJI(n & 1 ? 0x33 : 0x32)))
             return;
+#undef FUJI
     e->rest = e->fuji_rest = 4095 - code;
+    e->lines = e->fuji_lines = FRAME - start;
     e->on = true;
 }
 
-/* A little at a time: one row of the picture per call, then at most one change of gain. */
+/* The light wanted, in sixteenths of a line at gain 1: first the usual time with more or less gain,
+ * then a shorter time once there is no gain left, or a longer one once there is no more. */
+static void exposure_choose(uint32_t light, uint32_t *lines, uint32_t *rest)
+{
+    enum { LIGHT_MOST = LINES_MOST * 16 * 16 };
+    light = light > LIGHT_MOST ? LIGHT_MOST : light < 16 * LINES_LEAST ? 16 * LINES_LEAST : light;
+    *lines = light / 16 > LINES_USUAL ? LINES_USUAL : light / 16;
+    *rest = divide(*lines * 16 * REST_MOST, light);
+    if (*rest < REST_LEAST) {
+        *rest = REST_LEAST;
+        *lines = divide(light * REST_LEAST, 16 * REST_MOST);
+        *lines = *lines > LINES_MOST ? LINES_MOST : *lines;
+    }
+}
+
+/* A little at a time: one row of the picture per call, then at most one change. */
 static void exposure_step(struct exposure *e, uint32_t ms)
 {
     enum { ROWS = 30, COLUMNS = 45 };
-    if (!e->on || !exposure_sent(e) || (int32_t)(ms - e->next) < 0)
+    if (!e->on || !exposure_settled(e, ms) || (int32_t)(ms - e->next) < 0)
         return;
     for (int x = 0; x < COLUMNS; x++)
         e->sum += e->picture[(8 + e->row * 16) * 1440 + 16 + x * 32];
@@ -90,27 +156,27 @@ static void exposure_step(struct exposure *e, uint32_t ms)
     if (!e->target)                             /* keep what Fuji aimed for, within reason */
         e->target = e->luma < 60 ? 60 : e->luma > 130 ? 130 : e->luma;
     if (e->luma * 16 < e->target * 15 || e->luma * 16 > e->target * 17) {
-        uint32_t rest = divide(e->rest * (e->luma + 1), e->target + 1);
-        rest = rest < REST_LEAST ? REST_LEAST : rest > REST_MOST ? REST_MOST : rest;
-        if (rest != e->rest) {
-            exposure_send(e, rest);
+        uint32_t lines, rest, light = divide(e->lines * 16 * REST_MOST, e->rest);
+        exposure_choose(divide(light * (e->target + 1), e->luma + 1), &lines, &rest);
+        if (rest != e->rest || lines != e->lines) {
+            exposure_set(e, lines, rest, ms);
             e->changes++;
         }
     }
 }
 
-/* False if Fuji's gain could not be put back. */
+/* False if Fuji's values could not be put back. */
 static bool exposure_stop(struct exposure *e, struct clock *c)
 {
     if (!e->on)
         return true;
-    e->on = false;
+    e->on = e->waiting = false;                 /* a gain still waiting is not wanted any more */
     for (int again = 0; again < 2; again++) {
-        for (uint32_t began = tick(c); !exposure_sent(e);)
-            if (tick(c) - began > 20)
+        for (uint32_t began = tick(c); !exposure_settled(e, tick(c));)
+            if (tick(c) - began > 20 + FRAME_MS)
                 return false;
-        if (!again && e->rest != e->fuji_rest)
-            exposure_send(e, e->fuji_rest);
+        if (!again)
+            exposure_set(e, e->fuji_lines, e->fuji_rest, tick(c));
     }
     return true;
 }
