@@ -4,6 +4,8 @@
 #define SENSOR(o) REG(0xfff10000u + (o))        /* the image input, which also sends to the sensor */
 #define PICTURE_POINTER REG(0x40c7c180u)
 #define FUJI_SENSOR ((const volatile uint32_t *)0x162d26cu)     /* Fuji's copy: register, value, ... */
+#define FUJI(n) (FUJI_SENSOR[2 * (n) + 1])
+#define FUJI_GAIN(i) (FUJI(0x32 + 2 * (i)) | FUJI(0x33 + 2 * (i)) << 8)
 #define SENSOR_LIST 0x3f8000u                   /* unused RAM between the stack and the menu */
 
 /* The gain is 4095 / rest. Fuji never goes past 259, about 16 times. A frame is 857 lines of
@@ -13,7 +15,7 @@ enum { REST_LEAST = 259, REST_MOST = 4095, FRAME = 857, LINES_LEAST = 1, LINES_M
        FRAME_MS = 19, METER_EVERY = 110 /* ms, 6 frames */ };
 struct exposure {
     const volatile uint8_t *picture;            /* 720x480, bytes Y Y Cb Cr */
-    uint32_t rest, lines, fuji_rest, fuji_lines, luma, target, changes;
+    uint32_t rest, lines, fuji_rest, fuji_lines, luma, target, changes, trouble;
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
     uint32_t row, sum, next;
     int thirds;                                 /* of a stop, from the compensation dial */
@@ -33,7 +35,7 @@ static uint32_t divide(uint32_t a, uint32_t b)
 }
 
 /* Fuji's order for a list of register writes. Poll exposure_sent until it is done. */
-static void exposure_send(struct exposure *e, const uint8_t (*writes)[2], uint32_t count)
+static void exposure_send(struct exposure *e, uint8_t (*writes)[2], uint32_t count)
 {
     volatile uint32_t *list = (volatile uint32_t *)(SENSOR_LIST | 0x40000000u);
     for (uint32_t i = 0; i < count; i++) {
@@ -54,9 +56,14 @@ static void exposure_send(struct exposure *e, const uint8_t (*writes)[2], uint32
 
 static void exposure_gain(struct exposure *e, uint32_t rest)
 {
-    uint8_t low = 4095 - rest, high = (4095 - rest) >> 8;
-    const uint8_t writes[8][2] = { { 0x32, low }, { 0x33, high }, { 0x34, low }, { 0x35, high },
-                                   { 0x36, low }, { 0x37, high }, { 0x38, low }, { 0x39, high } };
+    uint8_t writes[8][2];
+    for (int i = 0; i < 4; i++) {
+        uint32_t code = rest == e->fuji_rest ? FUJI_GAIN(i) : REST_MOST - rest;
+        for (int high = 0; high < 2; high++) {
+            writes[2 * i + high][0] = (uint8_t)(0x32 + 2 * i + high);
+            writes[2 * i + high][1] = (uint8_t)(code >> 8 * high);
+        }
+    }
     exposure_send(e, writes, 8);
     e->rest = rest;
 }
@@ -64,7 +71,7 @@ static void exposure_gain(struct exposure *e, uint32_t rest)
 static void exposure_time(struct exposure *e, uint32_t lines)
 {
     uint32_t start = FRAME - lines;
-    const uint8_t writes[5][2] = { { 1, 0x80 }, { 2, 0 }, { 3, 0 }, { 5, start }, { 6, start >> 8 } };
+    uint8_t writes[5][2] = { { 1, 0x80 }, { 2, 0 }, { 3, 0 }, { 5, (uint8_t)start }, { 6, (uint8_t)(start >> 8) } };
     exposure_send(e, writes, 5);
     e->lines = lines;
 }
@@ -107,23 +114,37 @@ static bool exposure_settled(struct exposure *e, uint32_t ms)
     return !e->waiting && !e->sending;
 }
 
+/* What keeps Kaizen from the exposure: 0 nothing, 1 no picture, 2 a list on its way to the sensor,
+ * 3 the image input is not running, 4 an unknown exposure time, 5 an unknown list, 6 unknown gains. */
+static uint32_t exposure_trouble(void)
+{
+    uint32_t picture = PICTURE_POINTER & 0x3ffffff0, start = FUJI(5) | FUJI(6) << 8, first = FUJI_GAIN(0);
+    if (picture < 0x2000000 || picture >= 0x10000000)
+        return 1;
+    if (SENSOR(0x94) & 1)
+        return 2;
+    if (SENSOR(0x170) != 0x101000)
+        return 3;
+    if (!start || start >= FRAME || FUJI(1) != 0x80 || FUJI(2) || FUJI(3))
+        return 4;
+    for (uint32_t n = 0; n < 0x3a; n++)
+        if (FUJI_SENSOR[2 * n] != n)
+            return 5;
+    for (int i = 0; i < 4; i++)                 /* one per color channel, at times a little apart */
+        if (FUJI_GAIN(i) > REST_MOST - REST_LEAST || FUJI_GAIN(i) + 64 < first || FUJI_GAIN(i) > first + 64)
+            return 6;
+    return 0;
+}
+
 /* With Fuji paused. Stays off if anything is not as expected. */
 static void exposure_start(struct exposure *e)
 {
-    uint32_t picture = PICTURE_POINTER & 0x3ffffff0;
-    const volatile uint32_t *fuji = FUJI_SENSOR;
-#define FUJI(n) (fuji[2 * (n) + 1])
-    uint32_t code = FUJI(0x32) | FUJI(0x33) << 8, start = FUJI(5) | FUJI(6) << 8;
-    *e = (struct exposure){ .picture = (const volatile uint8_t *)(picture | 0x40000000u) };
-    if (picture < 0x2000000 || picture >= 0x10000000 || SENSOR(0x94) & 1 || SENSOR(0x170) != 0x101000 ||
-        code > 4095 - REST_LEAST || !start || start >= FRAME || FUJI(1) != 0x80 || FUJI(2) || FUJI(3))
+    *e = (struct exposure){ .picture = (const volatile uint8_t *)((PICTURE_POINTER & 0x3ffffff0) | 0x40000000u),
+                            .trouble = exposure_trouble() };
+    if (e->trouble)
         return;
-    for (uint32_t n = 0; n < 0x3a; n++)
-        if (fuji[2 * n] != n || (n >= 0x32 && FUJI(n) != FUJI(n & 1 ? 0x33 : 0x32)))
-            return;
-#undef FUJI
-    e->rest = e->fuji_rest = 4095 - code;
-    e->lines = e->fuji_lines = FRAME - start;
+    e->rest = e->fuji_rest = REST_MOST - FUJI_GAIN(0);
+    e->lines = e->fuji_lines = FRAME - (FUJI(5) | FUJI(6) << 8);
     e->on = true;
 }
 

@@ -1,6 +1,9 @@
-/* Leaving ISO and the self-timer as they were chosen in Kaizen, so photos get them. This is what
- * Fuji's own menu does, and only its UI task may do it: that task's loop takes one detour through
- * fuji_detour between two events. The camera keeps the settings, like any made in its menu. */
+/* What Kaizen asks of Fuji's running software. Its own task there, which owns the camera while
+ * Kaizen runs. ISO and the self-timer, left as they were chosen in Kaizen the way Fuji's menu does,
+ * so photos get them and the camera keeps them: that needs Fuji's UI task, whose loop takes one
+ * detour through fuji_detour between two events. And whether a photo is done. */
+#define FUJI_KERNEL ((void *volatile *const *)0xcde880)         /* its calls, for each core */
+enum { FUJI_TASKS = 0x70, FUJI_TASKS_END = 0x79 };              /* Fuji uses the ones below */
 #define FUJI_LOOP_WORD 0xeaffff23u
 #define FUJI_LOOP REG(0x40f9ecf4u)                      /* "b 0xf9e988", after an event is handled */
 enum { FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2 };
@@ -10,7 +13,30 @@ static struct {
     volatile uint32_t state;
     uint32_t home, core;                                /* which core it was given on, and taken on */
     uint32_t count, setting[2], code[2];
+    uint32_t task;
 } fuji;
+#define FUJI_MODE REG(0xcd46dc)                         /* 3: shooting. Read as this task does, cached */
+#define FUJI_NEXT_MODE REG(0xcd46e8)
+#define FUJI_MENU REG(0xca7e28)
+#define FUJI_CHANGING REG(0xcd4b18)
+#define FUJI_ALERT REG(0xcd3f40)
+#define FUJI_STEP (*(volatile uint16_t *)0x1601ee8)     /* of the way through half-press and photo */
+#define FUJI_STAGE REG(0xcd5b90)                        /* of a photo; also while the self-timer runs */
+#define FUJI_REQUESTS ((volatile uint32_t *)0xcd3e70)   /* two sets of 64 bits; full press to live picture */
+#define FUJI_FILES ((volatile uint32_t *)0xc6ed6c)      /* 16: open files, from the request to the close */
+#define FUJI_CARD REG(0xc7d388)                         /* its task is at work */
+enum { FUJI_QUIET_MS = 300 };
+
+/* Is Fuji showing the live picture and doing nothing else? */
+static bool fuji_quiet(void)
+{
+    uint32_t busy = FUJI_NEXT_MODE | FUJI_MENU | FUJI_CHANGING | FUJI_ALERT | FUJI_STEP | FUJI_STAGE |
+                    FUJI_CARD;
+    for (int i = 0; i < 4; i++) busy |= FUJI_REQUESTS[i];
+    for (int i = 0; i < 16; i++) busy |= FUJI_FILES[i];
+    int trouble = exposure_trouble();                   /* what is only unknown to Kaizen does not pass */
+    return FUJI_MODE == 3 && !busy && !(ui_buttons() & 0x0c) && (!trouble || trouble > 3);
+}
 
 static uint32_t fuji_core(void)
 {
@@ -30,12 +56,12 @@ void fuji_detour(void);
 __asm__(".pushsection .text.fuji,\"ax\",%progbits\n.balign 4\n"
         "fuji_detour:\n"
         "   push {r0-r3, ip, lr}\n"
-        "   bl fuji_apply\n"
+        "   bl fuji_visit\n"
         "   pop {r0-r3, ip, lr}\n"
         "   ldr pc, =0xf9e988\n"
         ".ltorg\n.popsection\n");
 
-__attribute__((used)) void fuji_apply(void)
+static void fuji_apply(void)
 {
     uint32_t (*key)(uint32_t, uint32_t, uint32_t, uint32_t) =
         (uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8a1790;
@@ -43,12 +69,24 @@ __attribute__((used)) void fuji_apply(void)
     void (*use)(void) = (void (*)(void))0x105caf8;      /* tell the recorder */
 
     fuji.state = FUJI_WORKING;
-    fuji_loop(FUJI_LOOP_WORD);
     fuji.core = fuji_core();
     for (uint32_t i = 0; i < fuji.count; i++)
         apply(fuji.setting[i], key(fuji.setting[i], fuji.code[i], 3, 0));
     use();
     fuji.state = FUJI_GIVEN;
+}
+
+/* Send Fuji's UI task through the detour. On core 0, with nothing else running. */
+static void fuji_send(void)
+{
+    fuji_loop(0xea000000 | (((uint32_t)fuji_detour - 0xf9ecf4 - 8) >> 2 & 0xffffff));
+}
+
+__attribute__((used)) void fuji_visit(void)
+{
+    fuji_loop(FUJI_LOOP_WORD);
+    if (fuji.state == FUJI_WAITING)
+        fuji_apply();
 }
 
 /* With Fuji paused. Only what differs from Fuji's choice, which can be finer than Kaizen's. */
@@ -74,21 +112,68 @@ static void fuji_leave(const struct ui *u)
         return;
     }
     fuji.state = FUJI_WAITING;
-    fuji_loop(0xea000000 | (((uint32_t)fuji_detour - 0xf9ecf4 - 8) >> 2 & 0xffffff));
+    fuji_send();
+}
+
+static void fuji_delay(uint32_t ticks)                  /* of 10 ms */
+{
+    ((void (*)(uint32_t))0x9cf9e0)(ticks);
 }
 
 /* With Fuji running: until its UI task has been there, or without it after 2 s. The detour never
  * outlives this, so the next Kaizen can load over it. */
 static void fuji_wait(void)
 {
-    void (*delay)(uint32_t) = (void (*)(uint32_t))0x9cf9e0;     /* 10 ms ticks */
+    void (*event)(uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t))0x8fa2b0;
     uint32_t cpsr;
-    for (int i = 0; i < 200 && fuji.state == FUJI_WAITING; i++) delay(1);
+    if (fuji.state == FUJI_WAITING)
+        event(0, 0);                                    /* none: the task only goes round its loop */
+    for (int i = 0; i < 200 && fuji.state == FUJI_WAITING; i++) fuji_delay(1);
     __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(cpsr) :: "memory");
     if (fuji.state == FUJI_WAITING) {
         fuji_loop(FUJI_LOOP_WORD);
         fuji.state = FUJI_WITHDRAWN;
     }
     __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
-    while (fuji.state == FUJI_WORKING) delay(1);
+    while (fuji.state == FUJI_WORKING) fuji_delay(1);
+}
+
+/* The photo is done, for FUJI_QUIET_MS. False: the host wants Kaizen gone for good. */
+static bool fuji_wait_quiet(void)
+{
+    for (uint32_t busy_at = TICKS_CORE0; STATE->stay;) {
+        fuji_delay(2);
+        if (!fuji_quiet())
+            busy_at = TICKS_CORE0;
+        else if (TICKS_CORE0 - busy_at >= FUJI_QUIET_MS)
+            return true;
+    }
+    return false;
+}
+
+/* A task on core 0 in a slot Fuji leaves empty, at the priority of its workers. */
+static bool fuji_task(void (*run)(void), uint32_t *stack, uint32_t bytes)
+{
+    struct { uint32_t kind; uint32_t argument; void (*run)(void); uint32_t priority, bytes; uint32_t *stack; }
+        task = { 2, 0, run, 2, bytes, stack };
+    void *volatile *const *kernel = FUJI_KERNEL;
+    int (*create)(uint32_t, const void *) = (int (*)(uint32_t, const void *))kernel[0][0];
+    int (*here)(void) = (int (*)(void))kernel[0][0x1618 / 4];
+    for (uint32_t id = FUJI_TASKS; id < FUJI_TASKS_END; id++)
+        if (!create(0x10000 | id, &task)) {
+            fuji.task = 0x10000 | id;
+            return !((int (*)(uint32_t))kernel[here()][0xc / 4])(fuji.task);
+        }
+    return false;
+}
+
+/* The end of that task: its slot is empty again. The order is Fuji's own. */
+static void fuji_task_end(uint32_t phase)
+{
+    void *volatile *kernel = FUJI_KERNEL[0];
+    ((void (*)(uint32_t))kernel[0x84 / 4])(fuji.task);
+    ((void (*)(void))kernel[0x164 / 4])();              /* no other task from here */
+    STATE->phase = phase;
+    ((void (*)(uint32_t, uint32_t))kernel[4 / 4])(fuji.task, 0);
+    ((void (*)(void))kernel[0x14 / 4])();
 }

@@ -33,6 +33,7 @@ struct ui {
     int turned, clicks;                     /* quarter turns so far; whole clicks not yet handled */
     enum kz_control remote;                 /* one press from the host */
     bool redraw;
+    bool shutter;                           /* it was the shutter that ended this */
 };
 #define UI_DRAWN ROOM
 #define UI_SAVED (ROOM + STRIP)
@@ -111,7 +112,7 @@ static void ui_open(struct ui *u, uint32_t ms)
 }
 
 /* With Fuji paused. False if its screen is not where it should be. */
-static bool ui_start(struct ui *u, struct clock *c)
+static bool ui_start(struct ui *u, struct clock *c, unsigned look)
 {
     uint32_t frame = FRAME_POINTER & 0x3fffffff;
     if (frame < 0x2000000 || frame > 0x4000000)
@@ -127,6 +128,10 @@ static bool ui_start(struct ui *u, struct clock *c)
     u->iso = u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
     u->timer = u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
     look_start(&u->look);
+    if (u->look.on && look) {
+        u->menu.committed[KZ_LOOK] = u->menu.selected[KZ_LOOK] = u->menu.applied = u->menu.target = (uint8_t)look;
+        look_show(&u->look, look);
+    }
     for (int i = 0; i < SCREEN; i++) {
         UI_SAVED[i] = u->panel[i];
         if (i < STRIP_Y * W) u->panel[i] = 0;   /* only the picture */
@@ -200,7 +205,10 @@ static bool ui_step(struct ui *u, uint32_t ms)
         uint32_t pressed = now & ~u->held;
         u->held = now;
         if (pressed) u->presses++;
-        if (pressed & 0x1c) return true;
+        if (pressed & 0x1c) {
+            u->shutter = pressed & 0x0c;
+            return true;
+        }
         if (pressed & 1) ui_control(u, KZ_QUICK_MENU);
         else if (pressed & 2) ui_control(u, KZ_DIAL_PRESS);
         else if (pressed & 0x20) ui_control(u, KZ_MENU_OK);
@@ -220,7 +228,7 @@ static bool ui_step(struct ui *u, uint32_t ms)
     if (u->remote != KZ_UNMAPPED) {
         enum kz_control control = u->remote;
         u->remote = KZ_UNMAPPED;
-        if (control == KZ_SHUTTER_HALF) return true;
+        if (control == KZ_SHUTTER_HALF) return u->shutter = true;
         ui_control(u, control);
     }
     if (u->opening && (int32_t)(ms - u->opens) >= 0)

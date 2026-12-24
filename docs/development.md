@@ -144,9 +144,11 @@ beside this repository and ignored build products under `build/kaizen/`.
   kernel's own time to show that they stopped and went on. Also `--linked`.
 - `kaizen.py start|status|press|brightness|shot|read|stop`: `kaizen.c` takes both cores and
   USB from Fuji's running software and keeps them, with the shooting line and Q
-  (`ui.h`) on the camera's own dials and buttons. The shutter, the Fn2 button, `stop`,
+  (`ui.h`) on the camera's own dials and buttons. The Fn2 button, `stop`,
   unplugging or a silent host gives the camera back, and Fuji's software carries
-  on. `link.h` is its USB connection. The hardware
+  on. The shutter does too, until the photo is taken; then Kaizen comes back, unless
+  `stop` says otherwise meanwhile. Between photos it is one small task of its own
+  among Fuji's (`fuji.h`). `link.h` is its USB connection. The hardware
   keeps the live picture moving by itself; `exposure.h` holds its brightness with
   the sensor's gain at 1/100 s, then with a shorter time in bright light or a
   longer one, up to the 1/55 s frame, in the dark. `look.h` colors it: turning

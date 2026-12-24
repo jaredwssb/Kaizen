@@ -60,17 +60,22 @@ Timeless and functional, without belonging to a period or style.
 | Focus, battery and photos left | not known to Kaizen yet, so not shown |
 | Play, DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
-| Taking a photo | only Fuji's software can, after Kaizen hands the camera back |
+| Taking a photo | Fuji's software does it and Kaizen comes back; emulator only |
 | Review, Setup and the companion app | not started; need card reading and settings storage |
 
 ## Taking photos
 
 Fuji's software takes the photos for now. Kaizen's own pipeline replaces it later.
 
-1. A half-press hands the camera back. Kaizen leaves within about 15 ms once the
-   button is up, and has to learn to leave while it is held.
-2. Fuji focuses, exposes and saves.
-3. Kaizen takes the camera again when the photo is written.
+1. A half-press hands the camera back within about 20 ms, while it is held. A quick
+   full press works as well.
+2. Fuji counts down if the timer is on, exposes and saves.
+3. Kaizen takes the camera again once Fuji has shown the live picture and done
+   nothing else for 0.3 s: about 1.2 s after a JPEG, 0.3 s after a half-press alone.
+   Look, ISO and timer are as they were.
+
+This runs in the emulator, with single JPEGs. RAW, bursts, long exposures and the
+real camera are untested.
 
 ISO and timer reach the photo as Fuji's own settings. The look does not yet: the
 photo engine takes the same look values as the live picture in another block, but Fuji fills that block for
@@ -78,7 +83,7 @@ every shot, so this needs a way in.
 
 ## Order of work
 
-1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns.
+1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
 2. **Kaizen's look in that photo.**
 3. **Review**, with the grid. **Then Setup.**
 4. **The companion app**, over USB first.

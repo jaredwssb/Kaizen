@@ -32,7 +32,7 @@ static struct clock start_clock(uint32_t per_ms)
 {
     int falls = 0;
     uint32_t last = TIMER;
-    for (int i = 0; i < 64; i++) {      /* a reload can flip one of these, never most */
+    for (int i = 0; i < 100000 && falls < 16 && falls > -16; i++) {     /* a reload flips only one */
         uint32_t now = TIMER;
         falls += now < last ? 1 : now > last ? -1 : 0;
         last = now;

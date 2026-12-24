@@ -4,13 +4,12 @@
 #include "link.h"
 #include "exposure.h"
 #include "ui.h"
-#include "fuji.h"
 
 enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
        KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
        KZ_BRIGHTNESS = 0x4b5a0200 };                        /* + the picture's average, 1 to 255 */
-enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED };
-enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON };
+enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED, KZ_AWAY /* until the photo is taken */ };
+enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER };
 
 /* At a fixed place, uncached: the host reads it in every phase, through Fuji or Kaizen. */
 struct kz_state {
@@ -23,15 +22,19 @@ struct kz_state {
     uint32_t luma, target, rest, changes, lines, look;      /* the gain is 4095 / rest, the time lines * 21.4 us */
     uint32_t row, iso, iso_kept, timer, timer_kept, speed, compensation;
     uint32_t given, given_away;     /* enum fuji_give: ISO and timer to Fuji's settings; on another core */
+    uint32_t stay;                  /* in: come back after a photo */
+    uint32_t returns, trouble;              /* times it came back; exposure_trouble() */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
 #define STACK_TOP 0x3f0000
+#include "fuji.h"
 #define VECTOR(n) REG(0x20u + 4 * (n))      /* 1 undefined, 2 SVC, 3 prefetch abort, 4 data abort */
 
 static struct link usb;
 static struct ui ui;
 static struct exposure exposure;
+static uint8_t kept_look;           /* across a photo */
 extern uint32_t __bss_start[], __bss_end[];
 
 void *memcpy(void *to, const void *from, size_t n)
@@ -209,7 +212,7 @@ __attribute__((used)) void kz_loop(void)
         if (STATE->ui && !why) {
             uint32_t ms = tick(&now), from = now.part, took;
             if (ui_step(&ui, ms)) {
-                why = KZ_BUTTON;
+                why = ui.shutter ? KZ_SHUTTER : KZ_BUTTON;
                 since_ms = ms;
             }
             if ((took = since(ms, from)) > STATE->worst_draw)
@@ -222,7 +225,7 @@ __attribute__((used)) void kz_loop(void)
             ui_light(&ui, &exposure.least, &exposure.most);
         exposure_step(&exposure, now.ms);
         uint32_t waited = why ? now.ms - since_ms : 0;
-        if (why && ui.panel && (!ui_buttons() || waited >= 3000))
+        if (why && ui.panel && (why == KZ_SHUTTER || !ui_buttons() || waited >= 3000))
             STATE->unrestored = ui_stop(&ui);
         STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED :
                         why && !ui.panel && (link_idle(&usb) || waited >= 3500) ? why :
@@ -280,34 +283,28 @@ static void crash_stacks(uint32_t *to, const uint32_t *from)
     MODE_STACK(0x17, 1);
 }
 
-/* A job on Fuji's core 0 worker, so the call that asked for it can finish first. */
-static uint32_t resident(uint32_t payload, uint32_t size)
+/* Have the camera once. False: Fuji was busy and has kept it. */
+static bool session(bool again)
 {
-    void (*delay)(uint32_t) = (void (*)(uint32_t))0x9cf9e0;     /* 10 ms ticks */
     uint32_t cpsr, core1, saved[5], stacks[2], tries = 0;
 
-    (void)payload; (void)size;
-    while (!STATE->go)          /* the host has put everything back */
-        if (delay(1), ++tries > 300) {
-            STATE->phase = KZ_REFUSED;
-            return 0;
-        }
-    delay(10);                  /* and has its answer */
+    if (again) {
+        memset(&usb, 0, sizeof usb);
+        ((void (*)(uint32_t))0x4263c)(0);
+    }
     __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
-    for (tries = 0;; tries++) {
+    for (;; tries++) {
         STATE->second = stop_second(STATE->per_ms, 200);
-        if (STATE->second != SECOND_OK || tries > 50) {
-            if (STATE->second == SECOND_OK)
-                STATE->second = release_second(STATE->per_ms, 100);
-            STATE->phase = KZ_REFUSED;
-            return 0;
-        }
+        if (STATE->second != SECOND_OK)
+            return false;
         __asm__ volatile("cpsid i" ::: "memory");
-        if (link_quiet())
+        if (link_quiet() && (!again || fuji_quiet()))
             break;
         __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");     /* let Fuji finish first */
         STATE->second = release_second(STATE->per_ms, 100);
-        delay(1);
+        if (STATE->second != SECOND_OK || tries > 50)
+            return false;
+        fuji_delay(1);
     }
     core1 = TICKS_CORE1;
     for (int i = 1; i < 5; i++) saved[i] = VECTOR(i);
@@ -322,9 +319,11 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     now = start_clock(STATE->per_ms);
     heard = 0;
     STATE->phase = KZ_RUNNING;
+    STATE->returns += again;
     ui.panel = 0;
-    STATE->ui = ui_start(&ui, &now);
+    STATE->ui = ui_start(&ui, &now, kept_look);
     exposure_start(&exposure);
+    STATE->trouble = exposure.trouble;
     kz_on_own_stack();
     if (ui.panel)
         STATE->unrestored = ui_stop(&ui);
@@ -337,33 +336,48 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     crash_stacks(NULL, stacks);
     STATE->core1_ms = TICKS_CORE1 - core1;
     fuji.state = FUJI_NOTHING;
-    if (STATE->ui && !STATE->crashes)
+    if (STATE->ui && !STATE->crashes) {
+        kept_look = ui.menu.committed[KZ_LOOK];
         fuji_leave(&ui);
+    }
     STATE->second = release_second(STATE->per_ms, 100);
     barrier();
     __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
     fuji_wait();
     STATE->given = fuji.state;
     STATE->given_away = fuji.state == FUJI_GIVEN && fuji.core != fuji.home;
-    STATE->phase = KZ_GONE;
-    return 0;
+    return true;
+}
+
+/* Kaizen's task: the camera, and again after each photo. */
+static void kz_task(void)
+{
+    for (int i = 0; !STATE->go; i++) {      /* the host has put everything back */
+        if (i > 300)
+            fuji_task_end(KZ_REFUSED);
+        fuji_delay(1);
+    }
+    fuji_delay(10);                         /* and has its answer */
+    if (!session(false))
+        fuji_task_end(KZ_REFUSED);
+    while (STATE->stay && STATE->reason == KZ_SHUTTER && !STATE->crashes && !second_outstanding()) {
+        STATE->phase = KZ_AWAY;
+        if (!fuji_wait_quiet())
+            break;
+        session(true);                      /* or later, if Fuji was busy after all */
+    }
+    fuji_task_end(KZ_GONE);
 }
 
 /* Called once through run.py's callback. */
 __attribute__((section(".text.entry"))) unsigned char kaizen_main(uint32_t unused)
 {
-    enum { CORE0_FREE = 181 };
-    int (*take)(uint32_t) = (int (*)(uint32_t))0x9d07d0;
-    int (*give)(uint32_t) = (int (*)(uint32_t))0x9d08f8;
-    void (*submit)(uint32_t, uint32_t, uint32_t, const void *, uint32_t) =
-        (void (*)(uint32_t, uint32_t, uint32_t, const void *, uint32_t))0x950cb4;
-
-    if (STATE->magic != 0x4b5a4e52 || !STATE->per_ms || !PERIOD || take(CORE0_FREE))
+    static uint32_t stack[1024] __attribute__((aligned(8)));
+    (void)unused;
+    if (STATE->magic != 0x4b5a4e52 || !STATE->per_ms || !PERIOD)
         return 1;
-    give(CORE0_FREE);
     for (uint32_t *p = __bss_start; p < __bss_end; p++) *p = 0;
     ((void (*)(uint32_t))0x4263c)(0);       /* clean the data cache: `usb.out` is used past it */
     STATE->phase = KZ_WAITING;
-    submit(0, 1, (uint32_t)resident, &unused, sizeof unused);
-    return 0;
+    return !fuji_task(kz_task, stack, sizeof stack);
 }

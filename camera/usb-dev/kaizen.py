@@ -1,7 +1,8 @@
 """Give the running X-E2 (4.11) to Kaizen and work with it over the same USB connection.
 
 kaizen.py start [SILENCE_SECONDS]   load kaizen.c and take over; it lets go by itself when the host says
-                                    nothing for that long (default 30, 0: never)
+                                    nothing for that long (default 30, 0: never). The shutter lets Fuji take a
+                                    photo, then Kaizen comes back
 kaizen.py status                    is Kaizen there, and how is it doing
 kaizen.py read ADDRESS BYTES FILE   copy camera memory to a file
 kaizen.py shot FILE.png             the screen's overlay (menus and icons, without the live picture)
@@ -25,12 +26,12 @@ COUNTS = 3000
 HELLO, LEAVE, PRESS, BRIGHTNESS = 0x4B5A0000, 0x4B5A0001, 0x4B5A0100, 0x4B5A0200
 CONTROLS = {'q': 1, 'ok': 2, 'back': 3, 'left': 4, 'right': 5, 'dial': 6, 'shutter': 7,
             'up': 9, 'down': 10}     # enum kz_control
-PHASES = 'off', 'waiting', 'running', 'gone', 'refused'
-REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 'shutter or Fn2 button'}
+PHASES = 'off', 'waiting', 'running', 'gone', 'refused', 'away'
+REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 'Fn2 button', 5: 'shutter'}
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
 UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma target rest changes lines look '
-      'row iso iso_kept timer timer_kept speed compensation given given_away').split()
+      'row iso iso_kept timer timer_kept speed compensation given given_away stay returns trouble').split()
 STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
 
@@ -62,15 +63,19 @@ class Kaizen:
             raise
         return r.fields[1] if r.fields[0] == HELLO else None
 
-    async def start(self, code, silence=30.0, sleep=asyncio.sleep):
+    async def start(self, code, silence=30.0, sleep=asyncio.sleep, stay=False):
+        """With stay, Kaizen comes back by itself after a photo."""
         c = self.camera
         if await self.hello() is not None:
             raise RuntimeError('Kaizen is running already')
+        await self.dismiss(sleep)
         await c.write(HOME, code)
         await c.sync()
         if await c.read(HOME | ALIAS, len(code)) != code:
             raise RuntimeError('Kaizen did not reach RAM')
         state = struct.pack('<4I', 0x4B5A4E52, int(silence * 1000), COUNTS, 0) + bytes(STATE_BYTES - 16)
+        at = 0xC8 + 4 * UI.index('stay')
+        state = state[:at] + struct.pack('<I', stay) + state[at + 4:]
         await c.write(STATE | ALIAS, state)
         await c.call(HOME, 0)
         await self.s.write_memory((STATE | ALIAS) + 12, struct.pack('<I', 1))
@@ -79,6 +84,18 @@ class Kaizen:
         if ms is None:
             raise RuntimeError(f'Kaizen did not take over: {await self.state()}')
         return ms
+
+    async def dismiss(self, sleep=asyncio.sleep):
+        """Do not let Kaizen come back after the photo."""
+        s = await self.state()
+        if s['magic'] != 0x4B5A4E52 or s['phase'] != PHASES.index('away'):
+            return
+        await self.camera.write((STATE | ALIAS) + 0xC8 + 4 * UI.index('stay'), bytes(4))
+        for _ in range(30):
+            await sleep(0.1)
+            if (await self.state())['phase'] != PHASES.index('away'):
+                return
+        raise RuntimeError('Kaizen still waits for the end of a photo')
 
     async def ask(self, what):
         r = await self.s.diagnostic_query(self.usb.DiagnosticTag.research(what))
@@ -92,6 +109,9 @@ class Kaizen:
         await self.ask(BRIGHTNESS + average)
 
     async def stop(self, sleep=asyncio.sleep):
+        if await self.hello() is None:
+            await self.dismiss(sleep)
+            return await self.state()
         await self.s.diagnostic_query(self.usb.DiagnosticTag.research(LEAVE))
         for _ in range(30):     # a changed ISO or timer goes to Fuji's settings first
             await sleep(0.1)
@@ -152,13 +172,13 @@ async def main(what, *rest):
             if (product, version) != ('X-E2', '3.05'):
                 raise SystemExit(f'expected an X-E2 on 4.11, found {product} {version}')
             code = (ROOT / 'build/kaizen/kaizen.bin').read_bytes()
-            print(f'Kaizen has the camera, {await k.start(code, float(rest[0]) if rest else 30)} ms so far')
+            print(f'Kaizen has the camera, {await k.start(code, float(rest[0]) if rest else 30, stay=True)} ms so far')
             return
         ms = await k.hello()
         print('Fuji has the camera' if ms is None else f'Kaizen has had the camera for {ms / 1000:.1f} s')
-        if what == 'status' or ms is None:
+        if what == 'status' or ms is None and what != 'stop':
             s = await k.state()
-            print(dict(s, phase=PHASES[s['phase']] if s['phase'] < 5 else s['phase'], reason=REASONS.get(s['reason'])))
+            print(dict(s, phase=PHASES[s['phase']] if s['phase'] < len(PHASES) else s['phase'], reason=REASONS.get(s['reason'])))
         elif what == 'read':
             size, began = int(rest[1], 0), time.time()
             data = await k.read(int(rest[0], 0), size)
