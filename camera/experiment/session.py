@@ -33,7 +33,7 @@ FORMATS = ("jpeg", "raw", "both")
 
 
 class Camera:
-    def __init__(self, previous=None):
+    def __init__(self, previous=None, *, continuous=False):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
@@ -43,7 +43,10 @@ class Camera:
         self.b = asyncio.run(strict_rec.boot(
             doc, prepare(FID), {}, stock_card=True, card_present=True,
             cold_observer=restore if previous else None,
-            option_overlay_id=recipe.still_option_overlay_id, instruction_limit=1_200_000_000))
+            option_overlay_id=recipe.still_option_overlay_id, instruction_limit=1_200_000_000,
+            # Continuous drive waits for a face result on every frame. A single
+            # electronic shot stalls if the virtual detector gives one early.
+            stock_face_results=continuous))
         self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
         connect_controls(self.b)
@@ -395,8 +398,22 @@ def native_burst():
     print("PASS  Native bursts, release and full-resolution JPEG on the same board")
 
 
-def burst(high):
+def electronic():
     camera = Camera()
+    camera.launch(electronic=True)
+    for number, speed in enumerate(("125", "4000", "60"), 1):
+        camera.b.session.set_position("shutter_speed_dial", speed)
+        camera.advance(850)
+        assert camera.field("phase") == 2
+        camera.shutter(True)
+        assert camera.field("photos") == number and not camera.word(0xcd3e78)
+        shot = camera.jpeg(number).getexif().get_ifd(34665)[33434]
+        assert abs(float(shot) * int(speed) - 1) < 0.04, shot
+    print("PASS  Electronic shutter saves single shots at 1/125, 1/4000 and 1/60")
+
+
+def burst(high):
+    camera = Camera(continuous=True)
     # Navigate stock DRIVE before starting the resident. Both rows use the
     # same continuous drive, with the faster rate one step to the right.
     camera.b.session.press("drive_button")
@@ -581,6 +598,8 @@ if __name__ == "__main__":
             native_burst()
         elif mode in ("burst-low", "burst-high"):
             burst(mode == "burst-high")
+        elif mode == "electronic":
+            electronic()
         elif mode == "long":
             long_exposure()
         elif mode == "restart":

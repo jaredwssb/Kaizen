@@ -268,8 +268,8 @@ and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `brightness`, `restart`, `long`, `preview`, `handoff`, `timers`,
-`native-burst`, `burst-low` and `burst-high`. Each starts with a fresh
-virtual board.
+`native-burst`, `electronic`, `burst-low` and `burst-high`. Each starts with a
+fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -377,6 +377,9 @@ result, so the reference tools must pass the still profile's empty (zero
 faces) result to the board. Without it, bit 3 at `0xcd3e78` stays set after
 release and Kaizen keeps waiting. That was a fault in the emulator setup, not
 in Fuji or Kaizen. The 18.6 ms detector latency was measured on an X-E2S.
+Only the burst tests ask for the result. The virtual X-E2 delivers it before
+the RAW frame, and a single electronic shot then never develops. The
+`electronic` test covers single shots without it.
 Frame counts and return times on a physical X-E2 remain unmeasured.
 
 ## Independent ARM execution
