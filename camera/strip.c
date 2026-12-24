@@ -37,6 +37,7 @@ static const char *const speeds[KZ_SPEED_COUNT] = {
     "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
     "1/1000", "1/2000", "1/4000", "A"
 };
+static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved"};
 static const char *const stops[10] = {"", "0.3", "0.7", "1", "1.3", "1.7", "2", "2.3", "2.7", "3"};
 
 const char *kz_choice_name(unsigned row, unsigned choice)
@@ -105,6 +106,7 @@ static void shooting(struct brush b, const struct kz_menu *m, const struct kz_di
     for (int i = 0; i < FADE_H; i++)
         box(b, 0, FADE_Y + i, KZ_STRIP_W, 1, (uint32_t)(SHADE / FADE_H * i) << 24);
     box(b, 0, FADE_Y + FADE_H, KZ_STRIP_W, KZ_STRIP_H - FADE_Y - FADE_H, (uint32_t)SHADE << 24);
+    text(b, KZ_MARGIN, MIDDLE_LINE, notices[b.strip->notice], orange_on_picture);
     text(b, KZ_MARGIN, LAST_LINE, speeds[dials->speed], white_on_picture);
     if (thirds)
         x = text(b, x, LAST_LINE, thirds < 0 ? "-" : "+", white_on_picture);
@@ -164,7 +166,7 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
                    const struct kz_dials *dials, const struct kz_thumbnails *thumbs)
 {
     if (!s || !out || !out->pixels || !m || !dials || !thumbs || m->row >= KZ_ROWS ||
-        dials->speed >= KZ_SPEED_COUNT || dials->compensation < -9 || dials->compensation > 9 ||
+        s->notice >= KZ_NOTICE_COUNT || dials->speed >= KZ_SPEED_COUNT || dials->compensation < -9 || dials->compensation > 9 ||
         out->width < KZ_STRIP_W || out->height < KZ_STRIP_H || out->stride < out->width ||
         out->stride > (SIZE_MAX / sizeof(uint32_t) - KZ_STRIP_W) / (KZ_STRIP_H - 1) ||
         out->capacity < (KZ_STRIP_H - 1) * out->stride + KZ_STRIP_W)
@@ -181,7 +183,7 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
     s->writes = 0;
     if (!open) {
         full = full || differ(s->committed, m->committed) || s->status != status ||
-               s->dials.speed != dials->speed || s->dials.compensation != dials->compensation;
+               s->noticed != s->notice || s->dials.speed != dials->speed || s->dials.compensation != dials->compensation;
         if (full)
             shooting(b, m, dials, status);
     } else if (full || s->row != m->row) {
@@ -212,6 +214,7 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
     s->row = m->row;
     s->open = open;
     s->status = status;
+    s->noticed = s->notice;
     s->valid = true;
     return true;
 }

@@ -237,6 +237,9 @@ static bool ui_step(struct ui *u, uint32_t ms)
         uint32_t pressed = now & ~u->held;
         u->held = now;
         if (pressed) u->presses++;
+#ifdef KZ_XE2_EMULATOR
+        if (pressed) still_notice(u, KZ_NO_NOTICE);
+#endif
         if (pressed & 0x1c) {
             u->shutter = pressed & 0x0c;
             return true;
@@ -272,6 +275,9 @@ static bool ui_step(struct ui *u, uint32_t ms)
     if (u->redraw) {
         struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
         u->redraw = false;
+#ifdef KZ_XE2_EMULATOR
+        u->strip.notice = still.notice;
+#endif
         kz_draw_strip(&u->strip, &out, &u->menu, &u->dials, UI_PICTURES);
         for (int i = 0; i < u->strip.count; i++)
             ui_show(u, u->strip.dirty[i]);

@@ -16,7 +16,7 @@ static const struct kz_surface surface = {
 
 static void check_frame(const struct kz_menu *m)
 {
-    struct kz_strip fresh = {0};
+    struct kz_strip fresh = {.notice = strip.notice};
     struct kz_surface expected = {
         reference, KZ_STRIP_W * KZ_STRIP_H, KZ_STRIP_W, KZ_STRIP_H, KZ_STRIP_W
     };
@@ -103,6 +103,15 @@ static void shooting_line(void)
     assert(memcmp(before, reference, sizeof before));
     check_frame(&m);
     assert(!strip.count && !strip.writes);
+    memcpy(before, reference, sizeof before);
+    for (strip.notice = KZ_NOTICE_COUNT; strip.notice--;) {
+        check_frame(&m);
+        assert(strip.count == 1 && !memcmp(before, reference, sizeof before) == !strip.notice);
+        if (!strip.notice) break;
+    }
+    strip.notice = KZ_NOTICE_COUNT;
+    assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
+    strip.notice = KZ_NO_NOTICE;
     dials = (struct kz_dials){0};
 }
 

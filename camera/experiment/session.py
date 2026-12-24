@@ -665,6 +665,12 @@ def still_failure():
         assert camera.field("phase") == 2 and camera.field("returns") == returns
         assert not camera.field("crashes") and abs(camera.mean_y() - luma) < 2 and camera.live_frames(200) > 3
         print(f"Failure {failure}: live view after {camera.word(TRACE + 88)} ms", flush=True)
+        # Orange above the shooting line, until any press.
+        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        screen = Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR")
+        screen.save(OUT / f"still-failure-{failure}.png")
+        notice = screen.crop((24, 380, 400, 420)).getcolors(1 << 16)
+        assert any(color == (255, 106, 19, 255) for _, color in notice)
 
     camera.b.write_memory(at, struct.pack("<I", 0xe1a00000))
     failed(4, 0)

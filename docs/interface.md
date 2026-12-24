@@ -41,8 +41,8 @@ Timeless and functional, without belonging to a period or style.
   [`camera/type/type.py`](../camera/type/type.py).
 - One grid on the 720 by 480 screen: margins of 24, and seven columns of 72 from
   144, every 80. Small pictures keep the 3:2 of the photo.
-- Black, white and gray. Color only means something: **orange** is on trial and not
-  kept, **green** is focus confirmed.
+- Black, white and gray. Color only means something: **orange** is on trial or not
+  kept, also a photo that was lost, **green** is focus confirmed.
 - A white bar marks what is kept. No boxes, icons or decoration.
 - Only what is set is shown: no compensation of zero, no timer that is off, and
   nothing that Kaizen does not know.
@@ -97,4 +97,4 @@ expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out da
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
 3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
-5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame, stores it as DNG and shows it in Review. Next: a message when storing fails, then a full-size JPEG.
+5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame, stores it as DNG and shows it in Review. A line above the settings says when a photo was not taken or not saved, until the next press. Next: a full-size JPEG.

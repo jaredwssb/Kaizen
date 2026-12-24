@@ -38,7 +38,14 @@ static struct {
     struct kz_dng photo;
     uint16_t gains[3];
     bool held, ours /* this press, until it is over */;
+    uint8_t notice;                         /* enum kz_notice, until the next press of anything */
 } still;
+
+static void still_notice(struct ui *u, enum kz_notice notice)
+{
+    u->redraw |= still.notice != notice;
+    still.notice = notice;
+}
 
 static uint32_t still_was(uint32_t offset)
 {
@@ -273,6 +280,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         still.held = true;
         still.pressed = ms;
         still.state = STILL_COUNTING;
+        still_notice(u, KZ_NO_NOTICE);
     }
     enum still_failure failed = STILL_FINE;
     switch (still.state) {
@@ -285,6 +293,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         TRACE(21) = failed = still_begin(u, e);
         if (failed == STILL_BUSY || failed == STILL_UNKNOWN) {
             still.state = STILL_READY;      /* nothing has changed yet */
+            still_notice(u, KZ_NOT_TAKEN);
             return true;
         }
         still.state = STILL_SETTLING;
@@ -337,6 +346,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
     }
     if (failed) {
         TRACE(21) = failed;
+        still_notice(u, KZ_NOT_TAKEN);
         if (failed == STILL_COMMAND && still.state == STILL_SETTLING) {
             still_live(u, e);
             still.state = STILL_RETURNING;
@@ -392,6 +402,9 @@ static void still_store(void)
         }
     }
     if (written == KZ_DNG_BYTES) TRACE(20)++;
-    else TRACE(21) = STILL_CARD;
+    else {
+        TRACE(21) = STILL_CARD;
+        still.notice = KZ_NOT_SAVED;
+    }
     still.state = STILL_READY;
 }
