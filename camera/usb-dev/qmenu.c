@@ -1,9 +1,11 @@
-/* The Kaizen Q menu on a paused X-E2 4.11: reads the dial and buttons from their pins,
- * draws the strip over the frozen screen, then restores Fuji's pixels and lets it resume.
+/* The Kaizen Q menu on an X-E2 4.11 with both cores taken from Fuji: reads the dial and buttons
+ * from their pins, draws the strip over the frozen screen, then restores Fuji's pixels and lets
+ * it resume.
  * Q opens and closes, the dial selects, pressing the dial confirms. The shutter button,
  * the Fn2 (trash) button or `idle_ms` without input ends it. RAM only; no setting changes. */
 #include "../strip.c"
 #include "../menu.c"
+#include "machine.h"
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -12,16 +14,13 @@ enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H, LOG =
 struct job {
     u32 magic, idle_ms, total_ms, counts_per_ms;    /* in */
     u32 result, end, elapsed_ms, steps, presses;    /* out */
-    u32 selected, committed, open_ms, worst_step_us, unrestored, events;
+    u32 selected, committed, open_ms, worst_step_us, unrestored, events, second, core1_ms;
     u32 log[LOG];                                   /* time in ms << 8 | kind << 4 | value */
 };
 enum { END_IDLE = 1, END_LIMIT, END_SHUTTER, END_FN2 };
 enum { SEEN_DIAL, SEEN_STEP, SEEN_BUTTON };
 
-#define REG(a) (*(volatile u32 *)(a))
 #define PORT(n) REG(0xfff89014u + (n) * 0x40u)
-#define TIMER REG(0xfff91000u)
-#define PERIOD REG(0xfff91004u)
 #define FRAME_POINTER REG(0x40c7c1f4u)
 #define ROOM ((u32 *)0x400000)      /* RAM that stock never loads or touches */
 
@@ -40,36 +39,6 @@ void *memset(void *to, int v, size_t n)
 void __aeabi_memclr(void *to, size_t n) { memset(to, 0, n); }
 void __aeabi_memclr4(void *to, size_t n) { memset(to, 0, n); }
 void __aeabi_memclr8(void *to, size_t n) { memset(to, 0, n); }
-
-/* Milliseconds from Fuji's free-running tick timer. It counts up on the camera and down in
- * the emulator, so the direction is measured first.
- * Call at least once per period; a longer gap only makes the clock run slow. */
-struct clock { u32 last, part, ms, per_ms, period; bool down; };
-
-static u32 tick(struct clock *c)
-{
-    u32 now = TIMER;
-    u32 from = c->down ? now : c->last, to = c->down ? c->last : now;
-    c->part += to >= from ? to - from : to + c->period - from;
-    c->last = now;
-    while (c->part >= c->per_ms) {
-        c->part -= c->per_ms;
-        c->ms++;
-    }
-    return c->ms;
-}
-
-static struct clock start_clock(u32 per_ms)
-{
-    int falls = 0;
-    u32 last = TIMER;
-    for (int i = 0; i < 64; i++) {      /* a reload can flip one of these, never most */
-        u32 now = TIMER;
-        falls += now < last ? 1 : now > last ? -1 : 0;
-        last = now;
-    }
-    return (struct clock){ last, 0, 0, per_ms, PERIOD, falls > 0 };
-}
 
 struct screen { volatile u32 *panel; u32 *strip, *saved; };
 
@@ -194,7 +163,7 @@ static u32 session(struct job *j, struct screen *s, struct kz_thumbnails *pics)
 
 __attribute__((section(".text.entry"))) unsigned char kaizen_main(struct job *j)
 {
-    u32 cpsr, i, frame = FRAME_POINTER & 0x3fffffff;
+    u32 cpsr, core1, i, frame = FRAME_POINTER & 0x3fffffff;
     struct kz_thumbnails *pics = (struct kz_thumbnails *)(ROOM + 2 * STRIP);
     struct screen s = { (volatile u32 *)(frame | 0x40000000) + STRIP_Y * W, ROOM, ROOM + STRIP };
     _Static_assert(2 * STRIP * 4 + sizeof *pics <= 0x240000, "must fit the unused RAM");
@@ -203,8 +172,12 @@ __attribute__((section(".text.entry"))) unsigned char kaizen_main(struct job *j)
     if (j->magic != 0x4b5a514d || frame < 0x2000000 || frame > 0x4000000 || !j->counts_per_ms || !PERIOD)
         return 0;
     pictures(pics);
+    j->second = stop_second(j->counts_per_ms, 200);
+    if (j->second != SECOND_OK)
+        return 0;
     __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
     __asm__ volatile("cpsid i" ::: "memory");
+    core1 = TICKS_CORE1;
     for (i = 0; i < STRIP; i++)
         s.saved[i] = s.panel[i];
     j->end = session(j, &s, pics);
@@ -212,6 +185,8 @@ __attribute__((section(".text.entry"))) unsigned char kaizen_main(struct job *j)
         s.panel[i] = s.saved[i];
     for (i = 0; i < STRIP; i++)
         j->unrestored += s.panel[i] != s.saved[i];
+    j->core1_ms = TICKS_CORE1 - core1;
+    j->second = release_second(j->counts_per_ms, 100);
     if (!(cpsr & 0x80))
         __asm__ volatile("cpsie i" ::: "memory");
     j->result = 0;
