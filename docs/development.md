@@ -148,6 +148,10 @@ beside this repository and ignored build products under `build/kaizen/`.
   on. It changes no settings. `link.h` is its USB connection. Build it with
   `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
+Only read hardware registers that Fuji's software reads itself, on the same
+screen or port. A read of an unused block can stop the processor for good; no
+crash handler or timeout runs, and the battery has to come out.
+
 Taking the battery out is the only full restart. The power switch only sleeps
 the camera, so RAM contents survive it.
 
