@@ -5,7 +5,7 @@ kaizen.py start [SILENCE_SECONDS]   load kaizen.c and take over; it lets go by i
 kaizen.py status                    is Kaizen there, and how is it doing
 kaizen.py read ADDRESS BYTES FILE   copy camera memory to a file
 kaizen.py shot FILE.png             the screen's overlay (menus and icons, without the live picture)
-kaizen.py press CONTROL ...         as if by hand: q left right dial ok back
+kaizen.py press CONTROL ...         as if by hand: q left right dial ok back shutter
 kaizen.py stop                      give the camera back to Fuji's software
 """
 import asyncio
@@ -22,7 +22,7 @@ HOME, STATE, ALIAS = 0x398000, 0x395000, 0x40000000
 FRAME, WIDTH, HEIGHT = 0x40C7C1F4, 720, 480
 COUNTS = 3000
 HELLO, LEAVE, PRESS = 0x4B5A0000, 0x4B5A0001, 0x4B5A0100
-CONTROLS = {'q': 1, 'ok': 2, 'back': 3, 'left': 4, 'right': 5, 'dial': 6}     # enum kz_control
+CONTROLS = {'q': 1, 'ok': 2, 'back': 3, 'left': 4, 'right': 5, 'dial': 6, 'shutter': 7}     # enum kz_control
 PHASES = 'off', 'waiting', 'running', 'gone', 'refused'
 REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 'shutter or Fn2 button'}
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '

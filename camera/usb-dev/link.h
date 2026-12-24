@@ -274,7 +274,11 @@ static void link_reply(struct link *l, uint32_t bytes)
     link_match(l);
 }
 
-static bool link_idle(const struct link *l) { return !l->sending && !l->ready && !l->got; }
+/* Between two exchanges with the host: nothing announced, on its way or owed. */
+static bool link_idle(const struct link *l)
+{
+    return !l->sending && !l->ready && !l->asked && !l->want && !l->ep0_out;
+}
 
 /* Leave nothing behind that Fuji's interrupt handler would take for its own. */
 static void link_leave(bool lost)

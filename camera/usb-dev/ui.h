@@ -126,8 +126,10 @@ static bool ui_step(struct ui *u, uint32_t ms)
         else if (pressed & 0x40) ui_control(u, KZ_DISP_BACK);
     }
     if (u->remote != KZ_UNMAPPED) {
-        ui_control(u, u->remote);
+        enum kz_control control = u->remote;
         u->remote = KZ_UNMAPPED;
+        if (control == KZ_SHUTTER_HALF) return true;
+        ui_control(u, control);
     }
     if (u->redraw) {
         struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
@@ -139,12 +141,16 @@ static bool ui_step(struct ui *u, uint32_t ms)
     return false;
 }
 
-/* Put Fuji's pixels back and wait for the buttons to be let go. Returns pixels that differ. */
+/* Put Fuji's pixels back. Returns pixels that differ. */
 static uint32_t ui_stop(struct ui *u)
 {
-    uint32_t wrong = 0, began = tick(u->clock);
-    for (int i = 0; i < STRIP; i++) u->panel[i] = UI_SAVED[i];
+    uint32_t wrong = 0;
+    for (int i = 0; i < STRIP; i++) {
+        u->panel[i] = UI_SAVED[i];
+        if (i % W == 0) tick(u->clock);
+    }
     for (int i = 0; i < STRIP; i++) wrong += u->panel[i] != UI_SAVED[i];
-    while (ui_buttons() && tick(u->clock) - began < 3000) {}
+    tick(u->clock);
+    u->panel = 0;
     return wrong;
 }

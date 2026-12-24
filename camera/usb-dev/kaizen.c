@@ -172,22 +172,31 @@ static uint32_t since(uint32_t ms, uint32_t part)
 
 __attribute__((used)) void kz_loop(void)
 {
-    bool leaving = false, button = false;
+    enum kz_reason why = 0;     /* to leave, once the buttons are up and the host has its answer */
+    uint32_t since_ms = 0;
     for (;;) {
         uint32_t began = tick(&now), part = now.part;
         enum link_event event = link_poll(&usb);
         if (event != LINK_NOTHING)
             heard = began;
-        if (event == LINK_GOT_COMMAND)
-            leaving |= command(&usb);
-        if (STATE->ui) {
+        if (event == LINK_GOT_COMMAND && command(&usb) && !why) {
+            why = KZ_ASKED;
+            since_ms = began;
+        }
+        if (STATE->ui && !why) {
             uint32_t ms = tick(&now), from = now.part, took;
-            button = ui_step(&ui, ms);
+            if (ui_step(&ui, ms)) {
+                why = KZ_BUTTON;
+                since_ms = ms;
+            }
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
         }
-        STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED : leaving && link_idle(&usb) ? KZ_ASKED :
-                        button ? KZ_BUTTON :
+        uint32_t waited = why ? now.ms - since_ms : 0;
+        if (why && ui.panel && (!ui_buttons() || waited >= 3000))
+            STATE->unrestored = ui_stop(&ui);
+        STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED :
+                        why && !ui.panel && (link_idle(&usb) || waited >= 3500) ? why :
                         STATE->silence_ms && began - heard >= STATE->silence_ms ? KZ_SILENT : 0;
         STATE->loops++;
         publish();
