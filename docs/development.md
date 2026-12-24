@@ -293,8 +293,8 @@ between sectors so a shutter press can interrupt decoding.
 Physical DMA coherency, card removal and recovery on a real bus remain untested.
 
 Play shows a thumbnail first, then refines the image. In the emulator a
-4896 × 3264 JPEG of 5 MB shows its thumbnail after 0.1 s and is sharp after
-1.4 s, and its 1:1 crop takes 0.25 s. The camera's memory and card are slower
+4896 × 3264 JPEG shows its thumbnail after 0.1 s and is sharp after 1.4 s with
+3.6 MB or 1.7 s with 5.3 MB. Its 1:1 crop takes 0.25 s. The camera's memory and card are slower
 than the emulated ones, by how much is not known yet. RAW review
 uses the 1920 × 1280 JPEG embedded in the RAF, including for the 1:1 crop.
 A JPEG and RAF with the same folder and frame number share one slot, with
