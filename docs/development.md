@@ -122,6 +122,23 @@ whether to consume an input. A successful restore later says nothing about
 which look a camera would have captured. Test that distinction at the
 capture boundary before connecting any operation that changes a real shot.
 
+## Programs on the camera over USB
+
+[camera/usb-dev](../camera/usb-dev) loads small programs into the RAM of a
+connected X-E2 on 4.11. Rehearse in the emulator first, and only touch a
+camera with authorization for that action. The scripts expect a FujiMod checkout
+beside this repository and ignored build products under `build/kaizen/`.
+
+- `boot.S`: `FM_EXR2.BIN` for the SD card. It turns on debug USB in RAM.
+- `build.py SOURCE OUTPUT`: compiles one position-independent program.
+- `run.py CODE IMAGE`: uploads `hello.c`, runs it once and restores the RAM.
+- `startblock.py check|install|remove`: automatic SD boot in flash block 2.
+  Install and remove write internal flash.
+- `flashsum.c`: checksums of flash blocks, read with error correction.
+
+Taking the battery out is the only full restart. The power switch only sleeps
+the camera, so RAM contents survive it.
+
 ## Independent ARM execution
 
 Run `make arm-run` with Clang, LLVM's `ld.lld` and `uv`. Override paths with
