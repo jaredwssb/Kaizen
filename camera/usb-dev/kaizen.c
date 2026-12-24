@@ -360,7 +360,9 @@ static bool session(bool again)
     if (STATE->ui && !STATE->crashes) {
         kept_look = ui.menu.committed[KZ_LOOK];
         fuji_leave(&ui);
-        if (STATE->stay && STATE->reason == KZ_SHUTTER)
+        // The shutter can arrive while Fuji publishes a fresh preview or
+        // applies Setup. Keep the same photo look for that entire interval.
+        if (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED))
             photo_begin(kept_look);
     }
     STATE->second = release_second(STATE->per_ms, 100);

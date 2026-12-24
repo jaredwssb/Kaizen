@@ -83,7 +83,8 @@ to Shoot. Both continuous drive rates save JPEGs with electronic shutter,
 but Fuji can leave a request pending after release. The emulator can review
 those files on a fresh boot. Physical capture remains untested.
 
-ISO and timer reach the photo as Fuji's own settings. The look does too: the photo
+ISO and timer reach the photo as Fuji's own settings. The emulator adds
+about one extra second to both countdowns. The look does too: the photo
 engine takes the same values as the live picture, and Kaizen puts them in just before
 Fuji starts it. Only the JPEG gets the look; RAW data stays as it is. The looks
 expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out dark.
@@ -94,4 +95,4 @@ expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out da
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
 3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
-5. **Kaizen's own photo pipeline.**
+5. **Kaizen's own photo pipeline.** The independent ARM guest develops linear RGB into TIFF with all seven looks. Sensor acquisition and demosaicing remain open.

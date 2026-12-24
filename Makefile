@@ -99,6 +99,7 @@ help:
 	@echo "make demo             Build the standalone camera demo"
 	@echo "make arm              Cross-compile objects with Clang"
 	@echo "make arm-run          Link and verify the independent ARM experiment"
+	@echo "make capture-run      Develop seven TIFFs on ARM without Fuji firmware"
 	@echo "make review-run       Verify Review and Setup on the emulated ARM CPU"
 	@echo "make card-run         ARM FAT32, JPEG and preference checks with mtools"
 	@echo "make verify-firmware  Check FIRMWARE=path against the catalog, read only"
@@ -128,7 +129,7 @@ card-run: $(OUT)/arm/card.elf
 # Full 4.11 rehearsal requires the separate local reference checkout and its inputs.
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
-SESSION_MODES ?= jpeg raw both sequence brightness restart long preview
+SESSION_MODES ?= jpeg raw both sequence brightness restart long preview handoff timers
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)
@@ -137,3 +138,12 @@ session-build:
 
 session-run: session-build
 	cd "$(REFERENCE_ROOT)" && .venv/bin/python -B "$(CURDIR)/camera/experiment/session.py" $(SESSION_MODES)
+
+.PHONY: capture-run
+capture-run: $(OUT)/arm/capture.elf
+	$(UV) run --no-project camera/experiment/capture.py $<
+
+$(OUT)/arm/capture.elf: $(OUT)/arm/experiment/start.o $(OUT)/arm/experiment/capture.o $(OUT)/arm/xe2/input.o $(OUT)/arm/menu.o camera/experiment/image.ld
+	$(ARM_LD) --nmagic -T camera/experiment/image.ld $(filter %.o,$^) -o $@
+
+-include $(OUT)/arm/experiment/capture.d

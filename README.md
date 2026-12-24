@@ -11,6 +11,10 @@ code without Fuji tasks on an emulated CPU. Its devices are synthetic.
 On a real X-E2, [a program loaded over USB](docs/development.md) runs the same
 screens over the live picture. Controlling a real photograph remains open.
 
+The [capture experiment](docs/development.md#independent-arm-capture) develops
+a simulated scene on ARM and produces seven TIFF files without Fuji firmware.
+The input is already linear RGB. Sensor acquisition remains open.
+
 The [card experiment](docs/development.md#arm-card-experiment) runs Review
 on a sector image of a virtual SD card. Kaizen decodes JPEGs and embedded RAF previews
 on ARM. It can also restore Setup choices after a simulated CPU restart.
@@ -33,6 +37,7 @@ make                            # Compile changed C files and run focused checks
 make test                       # Run only the host C tests
 make arm                        # Optional Clang cross-compile for ARMv7-R
 make arm-run                    # Optional CPU experiment with Clang, ld.lld and uv
+make capture-run                # ARM color processing and TIFF output with Pillow
 make review-run                 # Review and Setup with the sample album and Pillow
 make card-run                   # ARM reads FAT32 and decodes JPEGs. Also needs mtools
 make session-run                # Optional full X-E2 test with private local 4.11 inputs
@@ -68,8 +73,8 @@ are session-only and do not change capture. Format and Connect are disabled.
 
 For a layout edit, open [the renderer](camera/strip.c) beside
 [its tests](camera/tests/strip.c). Run `make test` while editing. Rebuild
-with `make demo` and reload to try the change. The [next milestone](docs/development.md#next-milestone)
-checks which recipe a shutter press would capture.
+with `make demo` and reload to try the change. Run `make capture-run` to check which
+recipe reaches a simulated photograph when preview completion is delayed.
 
 ## Where to work
 

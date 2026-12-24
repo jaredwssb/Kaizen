@@ -34,20 +34,32 @@ a reconstruction from just the dirty rectangles against fresh redraws.
 It checks row padding and guards and reports pixel writes including overdraw.
 This measures drawing work. Use physical measurements for camera latency.
 
-## Next milestone
+## Independent ARM capture
 
-**Prove which look a shot would use.** Start with C1 confirmed. Turn to C2,
-half-press before its preview completes, then fully press while C1 is being
-restored. The shooting display must return immediately and the simulated shot
-must use C1. On a second run, confirm C2 with OK before touching the shutter.
-That shot must use C2.
+Run `make capture-run` with the ARM tools, uv and the demo's sample image.
+The [runner](../camera/experiment/capture.py) converts that image to a
+360 × 240 white-balanced linear RGB fixture with 12 bits per channel. It
+provides a synthetic sensor buffer, control events and preview replies.
+No Fuji code runs on this board.
 
-Add a simulated full press and a capture service with its own settings.
-Record the slot the service actually used at shutter time. Reading the
-menu's committed slot would hide a mismatch. Test both sequences above, a
-failed OK, a missing completion and a failed restore. Keep provisional
-display effects separate from capture settings. Report any unknown capture
-state explicitly. Keep the shutter path free of waits.
+The [guest](../camera/experiment/capture.c) keeps capture settings separate
+from the provisional preview. A full press latches the configured recipe
+before processing any completion arriving on the same poll. Development
+processes one row between input polls, using the [matrix, tone curve and
+chroma code](../camera/xe2/color.h) shared with the X-E2 thumbnails. A busy
+press is rejected. A missing or replaced input buffer never publishes a file.
+
+The guest creates a complete [RGB TIFF](../camera/experiment/tiff.h) in RAM.
+The host saves those bytes unchanged to `build/kaizen/arm/capture-*.tif`
+and uses Pillow to decode and check them. The seven recipes must give
+distinct results. A repeat with the same input must match byte for byte.
+Tests cover a mid-frame confirmation, shutter during restore, failed OK,
+failed restore, missing and stale replies, and simultaneous shutter and
+preview completion. Silver must have matching channels and visible contrast.
+
+This proves recipe selection and image development on a synthetic input.
+A real sensor driver, X-Trans demosaicing and a writable on-camera filesystem
+are still needed for independent capture on the body.
 
 ## X-E2 integration
 
@@ -249,7 +261,7 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `brightness`, `restart`, `long` and `preview`. Each starts with a fresh
+`both`, `brightness`, `restart`, `long`, `preview`, `handoff` and `timers`. Each starts with a fresh
 virtual board. Continuous drive has a separate diagnostic below.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
@@ -295,8 +307,16 @@ the modeled sensor kept reporting new exposure times and gain while the
 720 × 480 picture at Fuji's live pointer retained its old pixels. The
 emulator-only resident briefly returns control to Fuji when a shutter dial
 change settles for 350 ms or the user confirms a new ISO. This can make the
-stock overlay visible during the handoff. It also means a shutter press
-during that interval can reach Fuji before Kaizen applies its look.
+stock overlay visible during the handoff. The temporary photo hook stays
+active until Kaizen returns. The `handoff` test selects Silver and takes
+photos before, during and after a refresh. It checks the exposure metadata,
+channel equality and contrast in each saved JPEG.
+
+The `timers` test takes a picture at each timer setting, then subtracts
+the normal shooting time. In the reference run the two-second and ten-second
+choices added 3.03 and 11.01 seconds. Fuji stayed in countdown stage 14
+for about one extra second in both cases. The test checks the eight-second
+difference and reports both actual delays. Physical timing is unverified.
 
 The runner averages the Y samples in the live buffer, checks Kaizen's meter
 against that average and verifies that faster shutter speeds darken the

@@ -1,7 +1,7 @@
 /* The look of the live picture on an X-E2 4.11 that Kaizen holds. The hardware colors each frame by
  * the values in one block of registers, so a look is one set of writes. Fuji keeps a copy of all of
  * them in RAM; it goes back on leaving. The block is only written, as Fuji does. */
-#include "../xe2/looks.h"
+#include "../xe2/color.h"
 
 #define LOOK_REGISTER(o) REG(0xfff19000u + (o))
 #define FUJI_LOOK(o) (((const volatile uint32_t *)0x1545398u)[(o) / 4])
@@ -46,23 +46,6 @@ static void look_show(struct look_state *l, unsigned slot)
     l->shown = slot;
 }
 
-/* The 8-bit level for each of 1024 steps of light: Bezier segments, as the hardware does them. */
-static void look_curve(const struct look *k, uint8_t *out)
-{
-    static const uint8_t width[9] = { 4, 4, 5, 6, 7, 7, 7, 8, 8 };      /* powers of 2 */
-    const uint32_t *w = k->words + LOOK_MATRIX;
-#define POINT(i) ((int)(w[(i) / 2] >> ((i) & 1 ? 16 : 0) & 0x3fff))
-    for (int s = 0; s < 9; s++)
-        for (int i = 0; i < 1 << width[s]; i++) {
-            int p[4], t = i << (9 - width[s]);
-            for (int j = 0; j < 4; j++) p[j] = POINT(3 * s + j);
-            for (int n = 3; n; n--)
-                for (int j = 0; j < n; j++) p[j] += (p[j + 1] - p[j]) * t >> 9;
-            *out++ = p[0] >> 6;
-        }
-#undef POINT
-}
-
 /* With Fuji paused. Stays off if anything is not as expected. */
 static void look_start(struct look_state *l)
 {
@@ -87,13 +70,6 @@ static void look_stop(struct look_state *l)
             LOOK_REGISTER(look_places[p][0] + 4 * i) = FUJI_LOOK(look_places[p][1] + 4 * i);
     barrier();
 }
-
-static int look_part(const int16_t *m, const int *v)
-{
-    int x = (m[0] * v[0] + m[1] * v[1] + m[2] * v[2]) >> 10;
-    return x < 0 ? 0 : x > 4095 ? 4095 : x;
-}
-static uint32_t look_byte(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
 static bool look_reversible(const struct look_state *l) { return l->on && looks[l->shown].back[0]; }
 
@@ -129,15 +105,7 @@ static void look_row(const struct look_state *l, struct kz_thumbnails *t, int y)
         light[2] = level[look_byte(luma + blue)];
         for (int i = 0; i < 3; i++) scene[i] = look_part(then->back + 3 * i, light);
         for (int i = 0; i < LOOK_COUNT; i++) {
-            const struct look *k = &looks[i];
-            int r = LOOK_CURVES[i][look_part(k->light, scene) >> 2];
-            int g = LOOK_CURVES[i][look_part(k->light + 3, scene) >> 2];
-            int b = LOOK_CURVES[i][look_part(k->light + 6, scene) >> 2];
-            int gray = (306 * r + 601 * g + 117 * b) >> 10;
-            red = (r - gray) * (int)(k->words[LOOK_WORDS - 2] & 0x1fff) >> 10;
-            blue = (b - gray) * (int)(k->words[LOOK_WORDS - 1] & 0x1fff) >> 10;
-            t->slot[i][y * KZ_THUMB_W + x] = 0xff000000 | look_byte(gray + blue) << 16 |
-                look_byte(gray - ((521 * red + 199 * blue) >> 10)) << 8 | look_byte(gray + red);
+            t->slot[i][y * KZ_THUMB_W + x] = look_pixel(&looks[i], LOOK_CURVES[i], scene);
         }
     }
 }

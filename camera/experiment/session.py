@@ -118,6 +118,15 @@ class Camera:
         assert self.word(0x393004) == 100 and self.field("phase") == 2
         assert self.word(0xf9ecf4) == 0xeaffff23
 
+    def quick_menu(self, row):
+        self.pin(5, 0, 4)
+        self.advance(60)
+        self.pin(5, 1, 4)
+        self.advance(500)
+        for _ in range(row):
+            self.key(400, 8)
+        assert self.field("menu") == 1 and self.field("row") == row
+
     def setup(self, mode):
         old = self.word(0xcbf170)
         returned = self.field("returns")
@@ -215,6 +224,53 @@ def run(mode):
     print(f"PASS  {mode} capture, SD playback, grid and shutter return", flush=True)
 
 
+def handoff():
+    camera = Camera()
+    camera.launch()
+    camera.quick_menu(0)
+    camera.dial(-2)  # Silver
+    camera.key(100)
+    assert camera.field("committed") == 5
+    # During refresh, just before refresh, and after it has finished.
+    for number, (speed, delay, phase) in enumerate((("125", 450, 5), ("60", 300, 2),
+                                                   ("125", 850, 2)), 1):
+        camera.b.session.set_position("shutter_speed_dial", speed)
+        camera.advance(delay)
+        assert camera.field("phase") == phase
+        camera.shutter(True)
+        assert camera.field("photos") == number and camera.field("committed") == 5
+        picture = camera.jpeg(number)
+        assert abs(float(picture.getexif().get_ifd(34665)[33434]) * int(speed) - 1) < 0.04
+        red, green, blue = picture.split()
+        assert not ImageChops.difference(red, green).getbbox()
+        assert not ImageChops.difference(red, blue).getbbox()
+        assert ImageStat.Stat(green).stddev[0] > 5
+    print("PASS  Silver reaches every JPEG before, during and after preview handoff")
+
+
+def timers():
+    camera = Camera()
+    camera.launch()
+    durations = []
+    for number, seconds in enumerate((2, 10, 0), 1):
+        camera.quick_menu(2)
+        slot = (0, 2, 10).index(seconds)
+        camera.dial(slot - camera.field("timer"))
+        camera.key(100)
+        assert camera.field("timer_kept") == slot
+        start = camera.b.virtual_ticks
+        camera.shutter(True, timeout_ms=seconds * 1000 + 8000)
+        durations.append((camera.b.virtual_ticks - start) / 12_000_000)
+        assert camera.field("photos") == number and camera.field("timer_kept") == slot
+        camera.jpeg(number)
+    # Stock holds stage 14 for about one extra second on this board.
+    # Check the difference independently of that shared countdown overhead.
+    assert abs(durations[1] - durations[0] - 8) < 0.3, durations
+    added = [round(elapsed - durations[-1], 2) for elapsed in durations[:2]]
+    assert 1.8 <= added[0] <= 3.3 and 9.8 <= added[1] <= 11.3, added
+    print(f"PASS  Self-timer selection and return to normal shooting. Added seconds {added}")
+
+
 def preview():
     camera = Camera()
     camera.launch()
@@ -251,11 +307,7 @@ def preview():
     assert dark + 10 < mid < light - 10
 
     for confirm in (False, True):
-        camera.pin(5, 0, 4)
-        camera.advance(60)
-        camera.pin(5, 1, 4)
-        camera.advance(500)
-        camera.key(400, 8)
+        camera.quick_menu(1)
         camera.dial(2)
         assert camera.field("iso") == 3 and camera.field("iso_kept") == 1
         camera.key(100 if confirm else 650)
@@ -459,7 +511,11 @@ def sequence():
 
 if __name__ == "__main__":
     for mode in sys.argv[1:] or FORMATS:
-        if mode == "preview":
+        if mode == "handoff":
+            handoff()
+        elif mode == "timers":
+            timers()
+        elif mode == "preview":
             preview()
         elif mode in ("burst-low", "burst-high"):
             burst(mode == "burst-high")
