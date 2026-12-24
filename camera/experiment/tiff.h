@@ -1,4 +1,4 @@
-// Single-strip, little-endian RGB TIFF for the fixed synthetic capture board.
+// Single-strip, little-endian RGB TIFF for both ARM capture experiments.
 // The directory and pixel bytes share one buffer. Only publish complete files.
 enum {
     ENTRIES = 14, BITS = 8 + 2 + ENTRIES * 12 + 4,
@@ -44,4 +44,18 @@ static void tiff_header(uint8_t *file)
     put32(file + DPI, 72);
     put32(file + DPI + 4, 1);
     for (unsigned i = 0; i < 8; i++) file[SOFTWARE + i] = "Kaizen\0"[i];
+}
+
+// The first output pixel in each crop is on phase (0,2). The row
+// pointer skips the optical margin and includes two neighbors per side.
+static void develop_tiff_row(uint8_t *file, unsigned y, const uint16_t *row,
+                             const struct kz_sites plan[36][3], unsigned slot, const uint8_t *curve)
+{
+    uint8_t *out = file + PIXELS + y * WIDTH * 3;
+    for (unsigned x = 0; x < WIDTH; x++) {
+        int rgb[3];
+        kz_xtrans_rgb(plan[(y + 2) % 6 * 6 + x % 6], row + x, rgb);
+        uint32_t pixel = look_pixel(&looks[slot], curve, rgb);
+        for (unsigned j = 0; j < 3; j++) *out++ = (uint8_t)(pixel >> (8 * j));
+    }
 }

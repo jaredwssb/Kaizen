@@ -176,6 +176,7 @@ static void ui_show(struct ui *u, struct kz_rect r)
 
 #ifdef KZ_XE2_EMULATOR
 #include "../experiment/playback.h"
+#include "../experiment/raw.h"
 #endif
 
 static void ui_control(struct ui *u, enum kz_control control)
@@ -224,6 +225,9 @@ static void ui_opening(struct ui *u)
 static bool ui_step(struct ui *u, uint32_t ms)
 {
     uint32_t now = ui_buttons();
+#ifdef KZ_XE2_EMULATOR
+    if (raw_step(u, ms, now)) return false;
+#endif
     ui_dial(u);
     for (; u->clicks && !u->opening; u->clicks += u->clicks > 0 ? -1 : 1, u->steps++)
         ui_control(u, u->clicks > 0 ? KZ_DIAL_RIGHT : KZ_DIAL_LEFT);

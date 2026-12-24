@@ -13,7 +13,7 @@ screens over the live picture. Controlling a real photograph remains open.
 
 The [capture experiment](docs/development.md#independent-arm-capture) develops
 a simulated scene on ARM and produces seven TIFF files without Fuji firmware.
-The input is already linear RGB. Sensor acquisition remains open.
+The guest requests a simulated 14-bit X-Trans frame, demosaics it and applies the chosen look.
 
 The [card experiment](docs/development.md#arm-card-experiment) runs Review
 on a sector image of a virtual SD card. Kaizen decodes JPEGs and embedded RAF previews
@@ -22,7 +22,9 @@ on ARM. It can also restore Setup choices after a simulated CPU restart.
 The [X-E2 session](docs/development.md#full-x-e2-session) runs Kaizen alongside
 emulated 4.11 firmware. Choose JPEG, RAW or both, let Fuji take a photo, then
 review it through the emulated SD controller. The restart test carries the
-virtual NAND and card into a fresh boot. This build is emulator-only.
+virtual NAND and card into a fresh boot. In the emulator-only `native-burst`
+test, Kaizen reads a crop directly through the X-E2 RAW input controller
+and delivers TIFFs to the host at 3 or 7 fps.
 
 ## Start here
 

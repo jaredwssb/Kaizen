@@ -2,8 +2,9 @@
 # requires-python = ">=3.10"
 # dependencies = ["unicorn==2.1.4", "pyelftools==0.32", "pillow>=11"]
 # ///
-"""Drive the standalone ARM capture experiment with a fixed linear RGB input."""
+"""Drive the standalone ARM capture experiment with a simulated X-E2 mosaic sensor."""
 from io import BytesIO
+import json
 from pathlib import Path
 import struct
 import sys
@@ -19,15 +20,28 @@ FRAME, SENSOR = 0x220000, 0x400000
 Q, RIGHT, OK, HALF, FULL = 49, 44, 1, 7, 8
 
 
-def scene():
+def scene(flat=None):
     source = ROOT / "apps/web/public/features/playback/img/85.webp"
     rgb = ImageOps.fit(Image.open(source).convert("RGB"), SIZE)
+    catalog = json.loads((ROOT / "catalog/bodies/xe2/body.json").read_text())
+    imaging = catalog["hardware"]["board"]["imaging"]
+    color = imaging["capture_color"]
+    ox, oy = imaging["sensor_capture"]["cfa_origin"]
+    gains, cfa = color["reference_white"], color["sensor_cfa"]
+    assert color["black"] == 0 and color["full_scale"] == 16380
     linear = []
     for i in range(256):
         v = i / 255
         x = v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-        linear.append(struct.pack("<H", round(x * 4095)))
-    return b"".join(linear[v] for v in rgb.tobytes())
+        linear.append([round(x * color["full_scale"] * gains[1] / gain) for gain in gains])
+    width, height = SIZE
+    data = bytearray()
+    for y in range(-2, height + 2):
+        for x in range(-2, width + 2):
+            channel = cfa[((oy + y) % 6) * 6 + (ox + x) % 6]
+            pixel = flat or rgb.getpixel((min(max(x, 0), width - 1), min(max(y, 0), height - 1)))
+            data.extend(struct.pack("<H", linear[pixel[channel]][channel]))
+    return bytes(data)
 
 
 class Board:
@@ -36,7 +50,10 @@ class Board:
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_R5F)
         self.pc = load(self.cpu, path)
         self.cpu.mem_map(SENSOR, 0x80000, UC_PROT_READ)
-        self.cpu.mem_write(SENSOR, scene())
+        self.raw = scene()
+        self.pending = self.completed = self.transferred = 0
+        self.delay = 2
+        self.short = False
         self.cpu.mem_map(FRAME, 0x55000, UC_PROT_READ | UC_PROT_WRITE)
         self.cpu.mmio_map(DEVICES, 4096, self.read, None, self.write, None)
         self.shots, self.images, self.requests = [], [], []
@@ -45,6 +62,17 @@ class Board:
         self.files = []
 
     def read(self, cpu, offset, size, user):
+        if offset == 52 and size == 4:
+            if self.pending and self.countdown == 0:
+                data = self.raw[:-2] if self.short else self.raw
+                self.cpu.mem_write(self.destination, data)
+                self.transferred = len(data) // 2
+                self.completed, self.pending = self.pending, 0
+            if self.pending:
+                self.countdown -= 1
+            return self.completed
+        if offset == 56 and size == 4:
+            return self.transferred
         if offset == 36 and size == 4:
             return self.generation
         assert size == 4 and offset in (0, 4, 8)
@@ -55,7 +83,18 @@ class Board:
 
     def write(self, cpu, offset, size, value, user):
         assert size == 4
-        if offset == 12:
+        if offset == 40:
+            assert value == SENSOR
+            self.destination = value
+        elif offset == 44:
+            assert 2 * value == len(self.raw)
+        elif offset == 48:
+            assert value and not self.pending and value != self.completed
+            self.pending, self.countdown = value, self.delay
+        elif offset == 60:
+            assert value == self.pending
+            self.pending = 0
+        elif offset == 12:
             self.requests.append((value, self.target))
         elif offset == 16:
             self.target = value
@@ -87,8 +126,8 @@ class Board:
         return self.state
 
     def finish(self):
-        for _ in range(SIZE[1] + 1):
-            if len(self.images) == len(self.shots) - self.rejected.count(3):
+        for _ in range(SIZE[1] + 33):
+            if len(self.images) == len(self.shots) - sum(v in (3, 5, 6) for v in self.rejected):
                 return self.images[-1]
             self.step()
         raise AssertionError("frame did not finish")
@@ -187,7 +226,7 @@ def run(path):
     b.step(FULL)
     b.generation = 2
     b.step(FULL)
-    for _ in range(SIZE[1] - 2):
+    for _ in range(SIZE[1] - 2 + b.delay):
         b.step()
     b.generation = 3
     b.step()
@@ -197,6 +236,32 @@ def run(path):
     print("PASS  No partial files on missing or replaced sensor input, byte-identical recovery")
     print("PASS  Shutter priority, busy rejection, late, failed and missing previews")
 
+    b.delay = 40
+    b.step(FULL)
+    for _ in range(31):
+        b.step()
+    assert b.rejected[-1] == 5 and not b.pending
+    b.delay = 2
+    b.short = True
+    b.step(FULL)
+    b.step()
+    b.step()
+    assert b.rejected[-1] == 6 and len(b.files) == 10
+    b.short = False
+    # Verify every CFA phase, including the edges, under uniform illumination.
+    raw = b.raw
+    for color in ((0, 0, 0), (255, 255, 255), (200, 90, 30), (20, 90, 220)):
+        b.raw = scene(color)
+        b.step(FULL)
+        for _ in range(SIZE[1] + b.delay - 1):
+            b.step()
+        assert len(b.files) == len(b.shots) - 3
+        extrema = b.images[-1].getextrema()
+        assert all(high - low <= 1 for low, high in extrema), extrema
+        if color[0] != color[2]:
+            assert (extrema[0][0] > extrema[2][0]) == (color[0] > color[2])
+    b.raw = raw
+    print("PASS  X-Trans DMA timeout, short read, stale completion and all 36 filter phases")
     names = ("daylight", "chrome", "golden", "alpine", "pastel", "silver", "amber")
     outputs = []
     for slot, name in enumerate(names):

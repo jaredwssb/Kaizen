@@ -1,18 +1,21 @@
-// Independent ARM experiment. The board supplies a frozen 12-bit RGB frame
+// Independent ARM experiment. The board models an X-Trans DMA engine
 // and asynchronous preview completions. No Fuji task or peripheral is used.
 #include "menu.h"
 #include "xe2/color.h"
+#include "xe2/xtrans.h"
 
-enum { WIDTH = 360, HEIGHT = 240, SLOTS = sizeof looks / sizeof *looks };
+enum { WIDTH = 360, HEIGHT = 240, PITCH = WIDTH + 4, SLOTS = sizeof looks / sizeof *looks };
 _Static_assert((int)SLOTS == (int)KZ_RECIPE_COUNT, "each recipe has a color transform");
 #include "tiff.h"
 
 struct devices {
     uint32_t key, completion, success, token, target, state, started, finished, rejected;
     uint32_t generation; // Zero while unavailable. Changes if the input buffer is replaced.
+    uint32_t destination, samples, trigger, completed, transferred, cancel;
 };
 static volatile struct devices *const board = (volatile struct devices *)0x30000000;
-static const uint16_t (*const sensor)[3] = (const uint16_t (*)[3])0x400000;
+static const uint16_t *const sensor = (const uint16_t *)0x400000;
+static struct kz_sites plan[36][3];
 static uint8_t *const file = (uint8_t *)0x220000;
 static struct kz_menu menu;
 static uint8_t curves[SLOTS][1024];
@@ -21,7 +24,7 @@ static uint8_t curves[SLOTS][1024];
 // A frame already being developed owns its original recipe until the last row.
 static struct {
     unsigned configured, active, row;
-    uint32_t generation;
+    uint32_t generation, request, waiting;
 } camera;
 
 static void configure(void)
@@ -29,7 +32,7 @@ static void configure(void)
     camera.configured = menu.committed[KZ_LOOK];
 }
 
-enum { BUSY = 1, NO_FRAME, FRAME_CHANGED, UNKNOWN_LOOK };
+enum { BUSY = 1, NO_FRAME, FRAME_CHANGED, UNKNOWN_LOOK, TIMEOUT, SHORT_FRAME };
 
 static void shoot(void)
 {
@@ -49,20 +52,37 @@ static void shoot(void)
     camera.active = camera.configured;
     camera.row = 0;
     board->started = camera.active;
-    tiff_header(file);
+    if (!++camera.request) ++camera.request;
+    camera.waiting = 32;
+    board->destination = (uintptr_t)sensor;
+    board->samples = PITCH * (HEIGHT + 4);
+    board->trigger = camera.request;
 }
 
 static void develop_row(void)
 {
     if (camera.row == HEIGHT) return;
-    unsigned slot = camera.active;
-    for (unsigned x = 0; x < WIDTH; x++) {
-        unsigned i = camera.row * WIDTH + x;
-        int scene[3] = {sensor[i][0], sensor[i][1], sensor[i][2]};
-        uint32_t rgba = look_pixel(&looks[slot], curves[slot], scene);
-        for (unsigned j = 0; j < 3; j++)
-            file[PIXELS + 3 * i + j] = (uint8_t)(rgba >> (8 * j));
+    if (camera.waiting) {
+        if (board->completed != camera.request) {
+            if (!--camera.waiting) {
+                board->cancel = camera.request;
+                camera.row = HEIGHT;
+                board->rejected = TIMEOUT;
+            }
+            return;
+        }
+        camera.waiting = 0;
+        if (board->transferred != PITCH * (HEIGHT + 4)) {
+            camera.row = HEIGHT;
+            board->rejected = SHORT_FRAME;
+            return;
+        }
+        tiff_header(file);
     }
+    unsigned slot = camera.active;
+    // The catalog's active origin (0,62) starts on phase (0,2).
+    develop_tiff_row(file, camera.row, sensor + (camera.row + 2) * PITCH + 2,
+                     plan, slot, curves[slot]);
     __asm__ volatile("" ::: "memory");
     if (board->generation != camera.generation) {
         camera.row = HEIGHT;
@@ -75,6 +95,7 @@ static void develop_row(void)
 void run(void)
 {
     for (unsigned i = 0; i < SLOTS; i++) look_curve(&looks[i], curves[i]);
+    kz_xtrans_plan(plan, PITCH);
     camera.row = HEIGHT;
     configure();
     for (;;) {

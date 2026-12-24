@@ -159,8 +159,23 @@ static void fuji_wait(void)
 /* The photo is done, for FUJI_QUIET_MS. False: the host wants Kaizen gone for good. */
 static bool fuji_wait_quiet(void)
 {
+#ifdef KZ_XE2_EMULATOR
+    // 4.11 on the virtual board counts the initial display tick as a
+    // second. Correct only the observed initial value, once per handoff.
+    bool counted = false;
+#endif
     for (uint32_t busy_at = TICKS_CORE0; STATE->stay;) {
         fuji_delay(2);
+#ifdef KZ_XE2_EMULATOR
+        if (!counted && FUJI_STAGE == 14) {
+            uint32_t seconds = FUJI_TIMER == 1 ? 10 : FUJI_TIMER == 2 ? 2 : 0;
+            volatile uint32_t *remaining = (volatile uint32_t *)0xcd5b68;
+            if (seconds && *remaining == seconds + 1) {
+                *remaining = seconds;
+                counted = true;
+            }
+        }
+#endif
         if (!fuji_quiet())
             busy_at = TICKS_CORE0;
         else if (TICKS_CORE0 - busy_at >= FUJI_QUIET_MS)

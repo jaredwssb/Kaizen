@@ -106,7 +106,7 @@ class Camera:
         struct.pack_into("<4I", state, 0, 0x4b5a4e52, 0, 3000, 1)
         struct.pack_into("<I", state, 0xc8 + 4 * kaizen.UI.index("stay"), 1)
         self.b.write_memory(kaizen.STATE, bytes(state))
-        self.b.write_memory(TRACE, bytes(40))
+        self.b.write_memory(TRACE, bytes(76))
         self.b.write_memory(0x391000, (OUT / "launch.bin").read_bytes())
         self.b.write_memory(0x393000, struct.pack("<2I", electronic, 0))
         branch = 0xea000000 | (((0x391000 - 0xf9ecf4 - 8) >> 2) & 0xffffff)
@@ -263,11 +263,10 @@ def timers():
         durations.append((camera.b.virtual_ticks - start) / 12_000_000)
         assert camera.field("photos") == number and camera.field("timer_kept") == slot
         camera.jpeg(number)
-    # Stock holds stage 14 for about one extra second on this board.
-    # Check the difference independently of that shared countdown overhead.
+    # Compare with an untimed shot on the same board, including card writes.
     assert abs(durations[1] - durations[0] - 8) < 0.3, durations
     added = [round(elapsed - durations[-1], 2) for elapsed in durations[:2]]
-    assert 1.8 <= added[0] <= 3.3 and 9.8 <= added[1] <= 11.3, added
+    assert abs(added[0] - 2) < 0.25 and abs(added[1] - 10) < 0.25, added
     print(f"PASS  Self-timer selection and return to normal shooting. Added seconds {added}")
 
 
@@ -322,6 +321,79 @@ def preview():
     tags = camera.jpeg(1).getexif().get_ifd(34665)
     assert tags[34855] == 800 and abs(float(tags[33434]) - 1 / 60) < 0.001
     print("PASS  Live pixels follow shutter and confirmed ISO, cancel leaves ISO alone, capture agrees")
+
+
+def native_burst():
+    camera = Camera()
+    camera.launch()
+
+    def trace(index):
+        return camera.word(TRACE + index * 4)
+
+    def send(index, value):
+        camera.b.write_memory(TRACE + index * 4, struct.pack("<I", value))
+
+    def receive(name):
+        assert trace(13) == trace(14) + 1
+        assert trace(17) == 0x400000 + 384 * 244 * 2 and trace(18) == 259404
+        data = camera.b.read_memory(trace(17), trace(18))
+        image = Image.open(BytesIO(data))
+        assert image.format == "TIFF" and image.size == (360, 240)
+        image.load()
+        assert ImageStat.Stat(image.convert("L")).stddev[0] > 2
+        (OUT / f"native-{name}.tif").write_bytes(data)
+        send(14, trace(13))
+
+    for rate in (3, 7):
+        send(12, rate)
+        for cycle in range(2):
+            camera.pin(2, 0)
+            camera.advance(100)
+            camera.pin(3, 0)
+            start = camera.b.virtual_ticks
+            count = 0
+            # Use short CPU slices at the release edge. A 5 ms polling
+            # interval can overshoot the start of the next exposure.
+            end = start + 12_000_000
+            while camera.b.virtual_ticks < end:
+                camera.b.run(40000 if end - camera.b.virtual_ticks > 12000 else 1000)
+                assert not camera.b.failure, camera.b.failure
+                assert not trace(16), trace(16)
+                if trace(13) != trace(14):
+                    count += 1
+                    receive(f"{rate}-{cycle}-{count}")
+            camera.pin(3, 1)
+            camera.pin(2, 1)
+            camera.advance(400, lambda: not trace(15) or trace(13) != trace(14))
+            if trace(13) != trace(14):
+                count += 1
+                receive(f"{rate}-{cycle}-{count}")
+            camera.advance(200)
+            assert count == rate, (count, rate)
+            assert not trace(15) and not trace(16) and trace(13) == trace(14)
+            assert camera.field("phase") == 2 and not camera.field("crashes")
+            assert not camera.word(0xcd3e78) and not camera.field("returns")
+        print(f"PASS  Two one-second holds at {rate} fps", flush=True)
+
+    # Release with a transfer in flight. Lose the first acknowledgment,
+    # then verify that a fresh press publishes exactly one new frame.
+    for dropped in (True, False):
+        before = trace(13)
+        camera.pin(2, 0)
+        camera.pin(3, 0)
+        camera.advance(200, lambda: trace(15) == 1)
+        camera.pin(3, 1)
+        camera.pin(2, 1)
+        camera.advance(400, lambda: trace(13) != before)
+        if not dropped:
+            receive("release")
+        camera.advance(600)
+        assert trace(16) == (3 if dropped else 0)
+        assert not trace(15) and trace(14) == trace(13) == before + 1
+    send(12, 0)
+    camera.shutter(True)
+    camera.jpeg(1)
+    print("PASS  Native bursts, release and full-resolution JPEG on the same board")
 
 
 def burst(high):
@@ -517,6 +589,8 @@ if __name__ == "__main__":
             timers()
         elif mode == "preview":
             preview()
+        elif mode == "native-burst":
+            native_burst()
         elif mode in ("burst-low", "burst-high"):
             burst(mode == "burst-high")
         elif mode == "long":

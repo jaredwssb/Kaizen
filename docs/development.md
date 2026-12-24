@@ -38,8 +38,14 @@ This measures drawing work. Use physical measurements for camera latency.
 
 Run `make capture-run` with the ARM tools, uv and the demo's sample image.
 The [runner](../camera/experiment/capture.py) converts that image to a
-360 × 240 white-balanced linear RGB fixture with 12 bits per channel. It
-provides a synthetic sensor buffer, control events and preview replies.
+364 × 244 mosaic with a two-pixel border. Each site stores one 14-bit
+sample. The guest programs the destination, sample count and request ID.
+The simulated DMA engine returns a matching completion and transfer length.
+The guest rejects stale completions, cancels on timeout and discards short
+transfers. The [X-Trans routine](../camera/xe2/xtrans.h) reconstructs missing
+channels from the nearest sites of each color, applies the catalog white
+balance and feeds 12-bit linear RGB into the look. Flat fields exercise all
+36 phases through the edges of the 360 × 240 output.
 No Fuji code runs on this board.
 
 The [guest](../camera/experiment/capture.c) keeps capture settings separate
@@ -58,7 +64,7 @@ failed restore, missing and stale replies, and simultaneous shutter and
 preview completion. Silver must have matching channels and visible contrast.
 
 This proves recipe selection and image development on a synthetic input.
-A real sensor driver, X-Trans demosaicing and a writable on-camera filesystem
+Physical sensor control, color calibration and a writable on-camera filesystem
 are still needed for independent capture on the body.
 
 ## X-E2 integration
@@ -261,8 +267,9 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `brightness`, `restart`, `long`, `preview`, `handoff` and `timers`. Each starts with a fresh
-virtual board. Continuous drive has a separate diagnostic below.
+`both`, `brightness`, `restart`, `long`, `preview`, `handoff`, `timers` and
+`native-burst`. Each starts with a fresh virtual board. Fuji continuous
+drive has a separate diagnostic below.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -313,10 +320,12 @@ photos before, during and after a refresh. It checks the exposure metadata,
 channel equality and contrast in each saved JPEG.
 
 The `timers` test takes a picture at each timer setting, then subtracts
-the normal shooting time. In the reference run the two-second and ten-second
-choices added 3.03 and 11.01 seconds. Fuji stayed in countdown stage 14
-for about one extra second in both cases. The test checks the eight-second
-difference and reports both actual delays. Physical timing is unverified.
+the normal shooting time. On the virtual 4.11 board, Fuji initializes the
+stage 14 countdown one tick high. The emulator build adjusts the remaining
+count once per handoff, only when it sees the selected duration plus one.
+The reference run added 2.03 and 10.02 seconds. The test requires each
+delay within 250 ms and checks the eight-second difference. Physical timing
+is unverified and the physical build leaves the counter alone.
 
 The runner averages the Y samples in the live buffer, checks Kaizen's meter
 against that average and verifies that faster shutter speeds darken the
@@ -329,6 +338,29 @@ and checks its exposure time. With the reference settings, 4 gives 1/4 s
 and T gives 2 s. Bulb follows 2.5 s and 5 s holds. A final 1/125 s shot
 checks recovery. The runner verifies one return to Kaizen per shutter cycle
 and checks both temporary firmware branches after return.
+
+### Kaizen continuous shooting
+
+Run `make session-run SESSION_MODES=native-burst`. Fuji boots the virtual
+X-E2 and starts the sensor clock. With both Fuji cores parked, the
+[resident](../camera/experiment/raw.h) checks that the input window and RAW
+channel 3 are idle. It programs a 384 × 244 window at (2304, 1560) and
+transfers the mosaic into the strip's scratch RAM. It disables the channel
+and acknowledges completion before developing the central 360 × 240 pixels
+through the same X-Trans and TIFF code as the independent guest.
+
+The host selects 3 or 7 fps and drives the shutter contacts. Each completed
+TIFF stays in RAM until the host saves it under `build/kaizen/session/native-*.tif`
+and acknowledges it. Release stops new requests and lets the last frame
+finish. A 250 ms sensor timeout or 500 ms host timeout stops the burst.
+The test repeats both rates, releases during acquisition, drops one
+acknowledgment and checks the next shot. Finally it turns off native drive
+and takes a full-resolution Fuji JPEG without restarting the board.
+
+This tests a sensor crop with the virtual board's ordered DMA writes.
+Full-frame native storage, sensor cold start and physical timing remain open.
+
+### Fuji continuous drive
 
 Run `make session-run SESSION_MODES="burst-low burst-high"` separately.
 The runner selects continuous drive in Fuji's DRIVE menu before launching

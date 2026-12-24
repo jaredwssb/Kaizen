@@ -79,13 +79,13 @@ Fuji's software takes the photos for now. Kaizen's own pipeline replaces it late
 
 The emulator saves single shots in JPEG, RAW and RAW+JPEG and can switch
 formats between shots. Time and Bulb exposures through five seconds return
-to Shoot. Both continuous drive rates save JPEGs with electronic shutter,
+to Shoot. The native burst test delivers 360 × 240 TIFFs to the host at
+3 or 7 fps and returns to Shoot. Fuji continuous drive saves full-size JPEGs,
 but Fuji can leave a request pending after release. The emulator can review
 those files on a fresh boot. Physical capture remains untested.
 
-ISO and timer reach the photo as Fuji's own settings. The emulator adds
-about one extra second to both countdowns. The look does too: the photo
-engine takes the same values as the live picture, and Kaizen puts them in just before
+ISO and timer reach the photo as Fuji's own settings. The emulator build corrects
+the initial countdown tick for both delays. The photo engine takes the same values as the live picture, and Kaizen puts them in just before
 Fuji starts it. Only the JPEG gets the look; RAW data stays as it is. The looks
 expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out dark.
 
@@ -95,4 +95,4 @@ expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out da
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
 3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
-5. **Kaizen's own photo pipeline.** The independent ARM guest develops linear RGB into TIFF with all seven looks. Sensor acquisition and demosaicing remain open.
+5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks.
