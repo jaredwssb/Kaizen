@@ -3,9 +3,11 @@
  * silent, or the cable goes. Fuji then carries on. RAM only. Build: build.py --linked=0x398000 */
 #include "link.h"
 #include "ui.h"
+#include "exposure.h"
 
 enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
-       KZ_PRESS = 0x4b5a0100 };                             /* + enum kz_control: as if by hand */
+       KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
+       KZ_BRIGHTNESS = 0x4b5a0200 };                        /* + the picture's average, 1 to 255 */
 enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED };
 enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON };
 
@@ -17,6 +19,7 @@ struct kz_state {
     uint32_t usb_before[8], usb_after[8];
     struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
+    uint32_t luma, target, rest, changes;                   /* rest: the gain is 4095 / rest */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -25,6 +28,7 @@ struct kz_state {
 
 static struct link usb;
 static struct ui ui;
+static struct exposure exposure;
 extern uint32_t __bss_start[], __bss_end[];
 
 void *memcpy(void *to, const void *from, size_t n)
@@ -132,6 +136,9 @@ static bool command(struct link *l)
         if (function - KZ_PRESS < 0x100 && STATE->ui) {
             ui.remote = (enum kz_control)(function - KZ_PRESS);
             put(out + 4, 0);
+        } else if (function - KZ_BRIGHTNESS - 1 < 255 && exposure.on) {
+            exposure.target = function - KZ_BRIGHTNESS;
+            put(out + 4, 0);
         } else if (function == KZ_HELLO || function == KZ_LEAVE) {
             put(out + 4, 0);
             put(out + 16, KZ_HELLO);
@@ -162,6 +169,10 @@ static void publish(void)
     STATE->committed = ui.menu.committed;
     STATE->steps = ui.steps;
     STATE->presses = ui.presses;
+    STATE->luma = exposure.luma;
+    STATE->target = exposure.target;
+    STATE->rest = exposure.rest;
+    STATE->changes = exposure.changes;
 }
 
 static uint32_t since(uint32_t ms, uint32_t part)
@@ -192,6 +203,7 @@ __attribute__((used)) void kz_loop(void)
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
         }
+        exposure_step(&exposure, now.ms);
         uint32_t waited = why ? now.ms - since_ms : 0;
         if (why && ui.panel && (!ui_buttons() || waited >= 3000))
             STATE->unrestored = ui_stop(&ui);
@@ -263,14 +275,23 @@ static uint32_t resident(uint32_t payload, uint32_t size)
             STATE->phase = KZ_REFUSED;
             return 0;
         }
-    delay(5);                   /* and has its answer */
-    STATE->second = stop_second(STATE->per_ms, 200);
-    if (STATE->second != SECOND_OK) {
-        STATE->phase = KZ_REFUSED;
-        return 0;
-    }
+    delay(10);                  /* and has its answer */
     __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
-    __asm__ volatile("cpsid i" ::: "memory");
+    for (tries = 0;; tries++) {
+        STATE->second = stop_second(STATE->per_ms, 200);
+        if (STATE->second != SECOND_OK || tries > 50) {
+            if (STATE->second == SECOND_OK)
+                STATE->second = release_second(STATE->per_ms, 100);
+            STATE->phase = KZ_REFUSED;
+            return 0;
+        }
+        __asm__ volatile("cpsid i" ::: "memory");
+        if (link_quiet())
+            break;
+        __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");     /* let Fuji finish first */
+        STATE->second = release_second(STATE->per_ms, 100);
+        delay(1);
+    }
     core1 = TICKS_CORE1;
     for (int i = 1; i < 5; i++) saved[i] = VECTOR(i);
     crash_stacks(stacks, NULL);
@@ -286,9 +307,12 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     STATE->phase = KZ_RUNNING;
     ui.panel = 0;
     STATE->ui = ui_start(&ui, &now);
+    exposure_start(&exposure);
     kz_on_own_stack();
     if (ui.panel)
         STATE->unrestored = ui_stop(&ui);
+    if (!exposure_stop(&exposure, &now))
+        STATE->unrestored |= 0x80000000;
     link_leave(STATE->reason == KZ_UNPLUGGED);
     registers(STATE->usb_after);
     for (int i = 1; i < 5; i++) VECTOR(i) = saved[i];

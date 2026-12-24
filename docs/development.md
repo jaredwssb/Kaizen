@@ -141,11 +141,13 @@ beside this repository and ignored build products under `build/kaizen/`.
 - `machine.h`: the clock, and stopping core 1 (`stop_second`, `release_second`).
 - `second.py [HOLD_MS ...]`: runs `second.c`, which stops both cores and uses each
   kernel's own time to show that they stopped and went on. Also `--linked`.
-- `kaizen.py start|status|press|shot|read|stop`: `kaizen.c` takes both cores and
+- `kaizen.py start|status|press|brightness|shot|read|stop`: `kaizen.c` takes both cores and
   USB from Fuji's running software and keeps them, with the Q menu (`ui.h`) on
   the camera's own dial and buttons. The shutter, the Fn2 button, `stop`,
   unplugging or a silent host gives the camera back, and Fuji's software carries
-  on. It changes no settings. `link.h` is its USB connection. Build it with
+  on. It changes no settings. `link.h` is its USB connection. The hardware
+  keeps the live picture moving by itself; `exposure.h` holds its brightness with
+  the sensor's gain. Build it with
   `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
 Only read hardware registers that Fuji's software reads itself, on the same

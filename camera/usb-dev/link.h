@@ -41,6 +41,15 @@ static void link_irq(bool on)
     ((void (*)(uint32_t core, uint32_t line))(on ? 0x432a8 : 0x43308))(0, LINK_IRQ);
 }
 
+/* Is Fuji between two exchanges? Its interrupt handler masks everything until its task has seen to
+ * an event, and what the masks let through is still to be handled. Interrupts must be off. */
+static bool link_quiet(void)
+{
+    uint16_t low = USB16(0x40), middle = USB16(0x44), high = USB16(0x48);
+    return !(low == 0xffff && middle == 0xffff && high == 0xffff) &&
+           !((USB16(0x2c) & ~low) | (USB16(0x30) & ~middle) | (USB16(0x34) & ~high));
+}
+
 static void link_fetch(uint32_t fifo, uint8_t *to, uint32_t bytes)
 {
     while (bytes) {
