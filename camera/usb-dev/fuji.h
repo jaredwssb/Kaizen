@@ -156,6 +156,31 @@ static void fuji_wait(void)
     while (fuji.state == FUJI_WORKING) fuji_delay(1);
 }
 
+#ifdef KZ_XE2_EMULATOR
+/* Fuji's recorder ignores a new ISO that comes during a half-press, and nobody tells it again. So
+ * the shutter button's two interrupts wait until the ISO is there, 15 to 80 ms in the emulator. A
+ * press stays latched meanwhile. Only the emulator's interrupt controller has been tried. */
+#define SHUTTER_LINES (1u << 10 | 1u << 11)
+#define LINES_ON REG(0xfffb3080)
+#define LINES_OFF REG(0xfffb30a0)
+#define SETTINGS_ISO REG(0xcbf18c)      /* as this core sees them */
+#define RECORDER_ISO REG(0xcdb6ec)
+static uint32_t fuji_held;              /* the lines */
+
+static void fuji_hold_shutter(void)     /* with Fuji paused, after fuji_leave() */
+{
+    fuji_held = fuji.state == FUJI_WAITING && fuji.setting[0] == FUJI_SET_ISO ? LINES_ON & SHUTTER_LINES : 0;
+    if (fuji_held) LINES_OFF = fuji_held;
+}
+static void fuji_free_shutter(void)     /* with Fuji running, after fuji_wait() */
+{
+    if (!fuji_held) return;
+    for (int i = 0; i < 20 && fuji.state == FUJI_GIVEN && RECORDER_ISO != SETTINGS_ISO; i++) fuji_delay(1);
+    LINES_ON = fuji_held;
+    fuji_held = 0;
+}
+#endif
+
 /* The photo is done, for FUJI_QUIET_MS. False: the host wants Kaizen gone for good. */
 static bool fuji_wait_quiet(void)
 {

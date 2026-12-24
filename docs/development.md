@@ -447,6 +447,11 @@ Limits:
 - A still that cannot be stored is lost. Kaizen says so on screen until the next press.
 - Aperture and focus stay as live view has them. Kaizen does not drive the lens.
 - Bulb and Time still go to Fuji.
+- Fuji's recorder ignores a new ISO that arrives during a half-press. Kaizen now holds the
+  press back until the recorder has it, 15 to 80 ms, once per change and only in the emulator
+  build. Before, at most the first change after the start reached Fuji's photos. Choosing Auto in
+  Kaizen still gives Fuji ISO 200: Fuji keeps its three Auto settings in another way that is not
+  known yet. Kaizen's own stills are not affected.
 - White balance is that of the live picture. Fuji measures again for the photo,
   so the two differ: red and blue 547 and 606 against 595 and 539 at 1/15 s.
 - With automatic exposure, Kaizen chose about 1/25 s where Fuji chose 1/30 s.

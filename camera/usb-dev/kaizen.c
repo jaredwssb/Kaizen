@@ -387,6 +387,9 @@ static bool session(bool again)
     if (STATE->ui && !STATE->crashes) {
         kept_look = ui.menu.committed[KZ_LOOK];
         fuji_leave(&ui);
+#ifdef KZ_XE2_EMULATOR
+        fuji_hold_shutter();
+#endif
         // The shutter can arrive while Fuji publishes a fresh preview or
         // applies Setup. Keep the same photo look for that entire interval.
         if (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED ||
@@ -397,6 +400,9 @@ static bool session(bool again)
     barrier();
     __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
     fuji_wait();
+#ifdef KZ_XE2_EMULATOR
+    fuji_free_shutter();
+#endif
     STATE->given = fuji.state;
     STATE->given_away = fuji.state == FUJI_GIVEN && fuji.core != fuji.home;
     return true;
