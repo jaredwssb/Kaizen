@@ -54,8 +54,10 @@ Timeless and functional, without belonging to a period or style.
 | Shoot line: speed dial, compensation, ISO, timer, look | works on the camera |
 | Q with its three rows, up and down | works on the camera |
 | Looks and compensation in the live picture | work; daylight untested |
-| ISO and timer | choices only; nothing uses them until photos do |
-| Aperture, focus, battery and photos left | not known to Kaizen yet, so not shown |
+| Live picture as bright as the photo will be | emulator only; follows the speed dial and ISO |
+| ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings |
+| Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
+| Focus, battery and photos left | not known to Kaizen yet, so not shown |
 | Play, DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
 | Taking a photo | only Fuji's software can, after Kaizen hands the camera back |
@@ -70,14 +72,14 @@ Fuji's software takes the photos for now. Kaizen's own pipeline replaces it late
 2. Fuji focuses, exposes and saves.
 3. Kaizen takes the camera again when the photo is written.
 
-The photo must also get the look, ISO and timer. The photo engine takes the same
-look values as the live picture in another block, but Fuji fills that block for
+ISO and timer reach the photo as Fuji's own settings. The look does not yet: the
+photo engine takes the same look values as the live picture in another block, but Fuji fills that block for
 every shot, so this needs a way in.
 
 ## Order of work
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns.
-2. **Kaizen's ISO, timer and look in that photo.**
+2. **Kaizen's look in that photo.**
 3. **Review**, with the grid. **Then Setup.**
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.**

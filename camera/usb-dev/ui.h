@@ -23,6 +23,7 @@ struct ui {
     struct look_state look;
     struct kz_dials dials, turning;         /* the top dials: shown, last seen and from when */
     uint32_t turned_at;
+    uint8_t iso, timer;                     /* as Fuji had them */
     uint32_t opens;                         /* when the menu can open, if it is opening */
     int row;                                /* of the small pictures, 0 before the scene is taken */
     bool opening;
@@ -67,6 +68,20 @@ static struct kz_dials ui_top(struct kz_dials was)
     return was;
 }
 
+/* What the photo can get with these dials and this ISO: one amount of light when neither is
+ * automatic. The lens has no contacts, so its aperture is in the live picture already. */
+static void ui_light(const struct ui *u, uint32_t *least, uint32_t *most)
+{
+    static const uint8_t halves[KZ_SPEED_COUNT] = {     /* the time is 2 ^ -(halves / 2) s; 0: not known */
+        [KZ_SPEED_4] = 4, [KZ_SPEED_8] = 6, [KZ_SPEED_15] = 8, [KZ_SPEED_30] = 10, [KZ_SPEED_60] = 12,
+        [KZ_SPEED_125] = 14, [KZ_SPEED_180] = 15, [KZ_SPEED_250] = 16, [KZ_SPEED_500] = 18,
+        [KZ_SPEED_1000] = 20, [KZ_SPEED_2000] = 22, [KZ_SPEED_4000] = 24 };
+    int time = halves[u->dials.speed], iso = u->menu.selected[KZ_ISO], fastest = time ? time : 24;
+    uint32_t light = (fastest & 1 ? LIGHT_SECOND * 181 / 128 : LIGHT_SECOND) >> ((fastest + 1) / 2);
+    *least = light << (iso ? iso - 1 : 0);
+    *most = time ? light << (iso ? iso - 1 : KZ_ISO_COUNT - 2) : LIGHT_ANY;
+}
+
 /* Follow the two-wire dial. A click ends at rest, with both wires high. */
 static void ui_dial(struct ui *u)
 {
@@ -109,8 +124,8 @@ static bool ui_start(struct ui *u, struct clock *c)
                       .phase = PORT(3) >> 8 & 3, .remote = KZ_UNMAPPED, .redraw = true };
     u->held = u->candidate = ui_buttons();
     u->dials = u->turning = ui_top(u->dials);
-    u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
-    u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
+    u->iso = u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
+    u->timer = u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
     look_start(&u->look);
     for (int i = 0; i < SCREEN; i++) {
         UI_SAVED[i] = u->panel[i];

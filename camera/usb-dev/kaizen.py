@@ -30,7 +30,7 @@ REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
 UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma target rest changes lines look '
-      'row iso iso_kept timer timer_kept speed compensation').split()
+      'row iso iso_kept timer timer_kept speed compensation given given_away').split()
 STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
 
@@ -64,6 +64,8 @@ class Kaizen:
 
     async def start(self, code, silence=30.0, sleep=asyncio.sleep):
         c = self.camera
+        if await self.hello() is not None:
+            raise RuntimeError('Kaizen is running already')
         await c.write(HOME, code)
         await c.sync()
         if await c.read(HOME | ALIAS, len(code)) != code:
@@ -91,9 +93,12 @@ class Kaizen:
 
     async def stop(self, sleep=asyncio.sleep):
         await self.s.diagnostic_query(self.usb.DiagnosticTag.research(LEAVE))
-        await sleep(0.1)
-        s = await self.state()
-        if PHASES[s['phase']] != 'gone' or s['second'] or s['core1_ms'] or s['unrestored']:
+        for _ in range(30):     # a changed ISO or timer goes to Fuji's settings first
+            await sleep(0.1)
+            s = await self.state()
+            if PHASES[s['phase']] != 'running':
+                break
+        if PHASES[s['phase']] != 'gone' or s['second'] or s['core1_ms'] or s['unrestored'] or s['given'] not in (0, 3):
             raise RuntimeError(f'Kaizen did not leave cleanly: {s}')
         return s
 

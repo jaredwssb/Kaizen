@@ -146,13 +146,17 @@ beside this repository and ignored build products under `build/kaizen/`.
   USB from Fuji's running software and keeps them, with the shooting line and Q
   (`ui.h`) on the camera's own dials and buttons. The shutter, the Fn2 button, `stop`,
   unplugging or a silent host gives the camera back, and Fuji's software carries
-  on. It changes no settings. `link.h` is its USB connection. The hardware
+  on. `link.h` is its USB connection. The hardware
   keeps the live picture moving by itself; `exposure.h` holds its brightness with
   the sensor's gain at 1/100 s, then with a shorter time in bright light or a
   longer one, up to the 1/55 s frame, in the dark. `look.h` colors it: turning
   the dial changes the live picture itself, and the strip shows the scene in
-  every look. The compensation dial changes the brightness. ISO and timer start
-  from Fuji's and are only choices so far. Photos keep Fuji's settings. Build it with
+  every look. With a shutter speed and an ISO
+  chosen, the picture is as bright as that photo would be, as far as a 1/55 s frame
+  at 16 times gain allows. Where one is automatic it stays within what the other allows, and
+  the compensation dial counts. ISO and timer start from Fuji's. On leaving, `fuji.h`
+  saves a changed one as Fuji's own menu does, in Fuji's UI task: this is the only
+  setting it changes, and the camera keeps it. Build it with
   `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
 The looks are in [looks.py](../camera/xe2/looks.py). Edit the contrast, color,

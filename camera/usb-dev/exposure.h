@@ -17,6 +17,7 @@ struct exposure {
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
     uint32_t row, sum, next;
     int thirds;                                 /* of a stop, from the compensation dial */
+    uint32_t least, most;                       /* light the photo can get, as exposure_choose takes it */
     bool on, sending, waiting;
 };
 
@@ -141,6 +142,10 @@ static void exposure_choose(uint32_t light, uint32_t *lines, uint32_t *rest)
     }
 }
 
+/* Light in sixteenths of a line at gain 1, as a photo of one second at ISO 200 gets it. Measured: Fuji
+ * chose 1/19 s at ISO 1600 where this picture needed 465 lines at gain 15.8. */
+enum { LIGHT_SECOND = 281700, LIGHT_ANY = 0xffffffffu >> 8 };
+
 /* The average to reach. A stop more light raises it by about a third, through the picture's curve. */
 static uint32_t exposure_aim(const struct exposure *e)
 {
@@ -156,6 +161,15 @@ static void exposure_step(struct exposure *e, uint32_t ms)
     enum { ROWS = 30, COLUMNS = 45 };
     if (!e->on || !exposure_settled(e, ms) || (int32_t)(ms - e->next) < 0)
         return;
+    uint32_t lines, rest;
+    if (e->least == e->most) {                  /* nothing is automatic: show just that */
+        exposure_choose(e->least, &lines, &rest);
+        if (rest != e->rest || lines != e->lines) {
+            exposure_set(e, lines, rest, ms);
+            e->changes++;
+            return;
+        }
+    }
     for (int x = 0; x < COLUMNS; x++)
         e->sum += e->picture[(8 + e->row * 16) * 1440 + 16 + x * 32];
     if (++e->row < ROWS)
@@ -165,10 +179,12 @@ static void exposure_step(struct exposure *e, uint32_t ms)
     e->next = ms + METER_EVERY;                 /* by then the change shows in the picture */
     if (!e->target)                             /* keep what Fuji aimed for, within reason */
         e->target = e->luma < 60 ? 60 : e->luma > 130 ? 130 : e->luma;
-    uint32_t aim = exposure_aim(e);
-    if (e->luma * 16 < aim * 15 || e->luma * 16 > aim * 17) {
-        uint32_t lines, rest, light = divide(e->lines * 16 * REST_MOST, e->rest);
-        exposure_choose(divide(light * (aim + 1), e->luma + 1), &lines, &rest);
+    uint32_t aim = exposure_aim(e), light = divide(e->lines * 16 * REST_MOST, e->rest);
+    bool off = e->luma * 16 < aim * 15 || e->luma * 16 > aim * 17;
+    if (e->least != e->most && (off || light < e->least - e->least / 32 || light > e->most + e->most / 32)) {
+        if (off)
+            light = divide(light * (aim + 1), e->luma + 1);
+        exposure_choose(light < e->least ? e->least : light > e->most ? e->most : light, &lines, &rest);
         if (rest != e->rest || lines != e->lines) {
             exposure_set(e, lines, rest, ms);
             e->changes++;

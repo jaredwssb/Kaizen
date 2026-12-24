@@ -4,6 +4,7 @@
 #include "link.h"
 #include "exposure.h"
 #include "ui.h"
+#include "fuji.h"
 
 enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
        KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
@@ -21,6 +22,7 @@ struct kz_state {
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
     uint32_t luma, target, rest, changes, lines, look;      /* the gain is 4095 / rest, the time lines * 21.4 us */
     uint32_t row, iso, iso_kept, timer, timer_kept, speed, compensation;
+    uint32_t given, given_away;     /* enum fuji_give: ISO and timer to Fuji's settings; on another core */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -214,6 +216,10 @@ __attribute__((used)) void kz_loop(void)
                 STATE->worst_draw = took;
         }
         exposure.thirds = STATE->ui ? ui.dials.compensation : 0;
+        exposure.least = 0;
+        exposure.most = LIGHT_ANY;
+        if (STATE->ui)
+            ui_light(&ui, &exposure.least, &exposure.most);
         exposure_step(&exposure, now.ms);
         uint32_t waited = why ? now.ms - since_ms : 0;
         if (why && ui.panel && (!ui_buttons() || waited >= 3000))
@@ -330,10 +336,16 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     for (int i = 1; i < 5; i++) VECTOR(i) = saved[i];
     crash_stacks(NULL, stacks);
     STATE->core1_ms = TICKS_CORE1 - core1;
+    fuji.state = FUJI_NOTHING;
+    if (STATE->ui && !STATE->crashes)
+        fuji_leave(&ui);
     STATE->second = release_second(STATE->per_ms, 100);
-    STATE->phase = KZ_GONE;
     barrier();
     __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+    fuji_wait();
+    STATE->given = fuji.state;
+    STATE->given_away = fuji.state == FUJI_GIVEN && fuji.core != fuji.home;
+    STATE->phase = KZ_GONE;
     return 0;
 }
 
