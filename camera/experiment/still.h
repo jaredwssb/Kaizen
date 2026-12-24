@@ -5,7 +5,7 @@
 enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
        MODE_COUNT = 90, STILL_MODE = 0x0c,
        REST_200 = 2899, REST_STILL = 260 /* Fuji's gain at ISO 200 and its most: 4095 / rest */,
-       ISO_MOST = 6400, STILL_REST_MS = 300 /* without a button before Fuji gets the camera to store */ };
+       STILL_REST_MS = 300 /* without a button before Fuji gets the camera to store */ };
 /* The sensor's modes: 90 pairs of register and value, always the same registers. */
 #define STILL_TABLE ((const volatile uint32_t *)0x146f078u)
 #define LIVE_TABLE ((const volatile uint32_t *)0x162da6cu)
@@ -168,14 +168,14 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
         [KZ_SPEED_500] = 94, [KZ_SPEED_1000] = 47, [KZ_SPEED_2000] = 23, [KZ_SPEED_4000] = 12 };
     enum { SLOW = 784 /* longer only without more gain */ };
     unsigned speed = u->dials.speed, choice = u->menu.committed[KZ_ISO];
-    uint32_t iso = choice ? 100u << choice : 200, lines = dial[speed < KZ_SPEED_COUNT ? speed : 0];
+    uint32_t iso = choice ? 100u << choice : 200, most = 200u << auto_iso, lines = dial[speed < KZ_SPEED_COUNT ? speed : 0];
     if (!lines && speed != KZ_SPEED_A) return false;                    /* B and T */
     // One second at ISO 200 is LIGHT_SECOND, or 47143 lines. In 1/16 of a line:
     uint32_t wanted = divide(divide(e->lines * 16 * REST_MOST, e->rest) * 241, 90);
     if (speed == KZ_SPEED_A) {
         lines = divide(wanted * 200, iso * 16);
         if (!choice && lines > SLOW) {
-            lines = divide(wanted * 200, ISO_MOST * 16);
+            lines = divide(wanted * 200, most * 16);
             if (lines < SLOW) lines = SLOW;
         }
         if (lines < dial[KZ_SPEED_4000]) lines = dial[KZ_SPEED_4000];
@@ -183,7 +183,7 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
     }
     if (!choice) {
         iso = divide(wanted * 25, lines * 2);
-        iso = iso < 200 ? 200 : iso > ISO_MOST ? ISO_MOST : iso;
+        iso = iso < 200 ? 200 : iso > most ? most : iso;
     }
     still.lines = lines;
     still.rest = divide(REST_200 * 200 + iso / 2, iso);

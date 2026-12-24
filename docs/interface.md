@@ -56,7 +56,7 @@ Timeless and functional, without belonging to a period or style.
 | Looks and compensation in the live picture | work; daylight untested |
 | Look in the photo | emulator only; JPEG, at a dynamic range of 100 % |
 | Live exposure preview | Emulator pixels follow the speed dial and an ISO choice at once. Physical behavior remains unverified. |
-| ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings. Auto ISO becomes ISO 200 in Fuji's photos. |
+| ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings. Auto is the Auto ISO last used in Fuji's menu, with its limit. |
 | Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
 | Focus, battery and photos left | not known to Kaizen yet, so not shown |
 | DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
@@ -70,7 +70,7 @@ Timeless and functional, without belonging to a period or style.
 
 Fuji's software takes the photos for now. Kaizen's own pipeline replaces it later.
 
-1. A half-press hands the camera back in about 22 ms, while it is held, or 40 ms
+1. A half-press hands the camera back in about 15 ms, while it is held, or 33 ms
    when Kaizen first has to restore Fuji's exposure for one frame. A quick
    full press works as well.
 2. Fuji counts down if the timer is on, exposes and saves.

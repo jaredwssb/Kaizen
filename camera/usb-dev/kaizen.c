@@ -340,6 +340,7 @@ static bool session(bool again)
         memset(&usb, 0, sizeof usb);
         ((void (*)(uint32_t))0x4263c)(0);
     }
+    fuji_ask();
     __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
     for (;; tries++) {
         STATE->second = stop_second(STATE->per_ms, 200);

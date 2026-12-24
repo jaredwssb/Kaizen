@@ -45,6 +45,8 @@ const char *kz_choice_name(unsigned row, unsigned choice)
     return choice < kz_row_count(row) ? choices[row][choice] : NULL;
 }
 
+// The pixels may be anything as far as the compiler knows, so the loops below keep what they
+// need for each pixel to themselves.
 struct brush {
     const struct kz_surface *surface;
     struct kz_strip *strip;
@@ -79,18 +81,21 @@ static int text(struct brush b, int x, int baseline, const char *s, const uint32
     for (; *s; s++) {
         const struct glyph *g = glyph(*s);
         const uint8_t *dots = type_dots + g->at;
-        if (x + g->left < 0 || x + g->left + g->w > KZ_STRIP_W)
+        const int w = g->w, h = g->h;
+        uint32_t written = 0;
+        if (x + g->left < 0 || x + g->left + w > KZ_STRIP_W)
             break;
-        for (int row = 0, at = 0; row < g->h; row++) {
+        for (int row = 0, at = 0; row < h; row++) {
             uint32_t *dst = b.surface->pixels + (baseline + g->top + row) * b.surface->stride + x + g->left;
-            for (int col = 0; col < g->w; col++, at++) {
+            for (int col = 0; col < w; col++, at++) {
                 int cover = dots[at >> 1] >> (at & 1 ? 4 : 0) & 15;
                 if (cover) {
                     dst[col] = ink[cover];
-                    b.strip->writes++;
+                    written++;
                 }
             }
         }
+        b.strip->writes += written;
         x += g->advance;
     }
     return x;

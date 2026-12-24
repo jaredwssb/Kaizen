@@ -82,6 +82,8 @@ static struct kz_dials ui_top(struct kz_dials was)
     return was;
 }
 
+static uint8_t auto_iso = 5;                /* how far Fuji's Auto goes: from 1 for 400 to 5 for 6400 */
+
 /* What the photo can get with these dials and this ISO: one amount of light when neither is
  * automatic. The lens has no contacts, so its aperture is in the live picture already. */
 static void ui_light(const struct ui *u, uint32_t *least, uint32_t *most)
@@ -93,7 +95,7 @@ static void ui_light(const struct ui *u, uint32_t *least, uint32_t *most)
     int time = halves[u->dials.speed], iso = u->menu.selected[KZ_ISO], fastest = time ? time : 24;
     uint32_t light = (fastest & 1 ? LIGHT_SECOND * 181 / 128 : LIGHT_SECOND) >> ((fastest + 1) / 2);
     *least = light << (iso ? iso - 1 : 0);
-    *most = time ? light << (iso ? iso - 1 : KZ_ISO_COUNT - 2) : LIGHT_ANY;
+    *most = time ? light << (iso ? iso - 1 : auto_iso) : LIGHT_ANY;
 }
 
 /* Follow the two-wire dial. A click ends at rest, with both wires high. */
@@ -152,11 +154,13 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
         u->menu.committed[KZ_LOOK] = u->menu.selected[KZ_LOOK] = u->menu.applied = u->menu.target = (uint8_t)look;
         look_show(&u->look, look);
     }
-    for (int i = 0; i < SCREEN; i++) {
-        UI_SAVED[i] = u->panel[i];
-        if (i < STRIP_Y * W) u->panel[i] = 0;   /* only the picture */
-        if (i % W == 0) tick(c);
-    }
+    volatile uint32_t *panel = u->panel;
+    uint32_t *saved = UI_SAVED;
+    for (int y = 0; y < SCREEN / W; y++, tick(c))
+        for (int left = W; left; left--, panel++) {
+            *saved++ = *panel;
+            if (y < STRIP_Y) *panel = 0;        /* only the picture */
+        }
     return true;
 }
 
@@ -165,8 +169,9 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
 static void ui_show(struct ui *u, struct kz_rect r)
 {
     for (int y = r.y; y < r.y + r.h; y++) {
-        for (int at = y * W + r.x, end = at + r.w; at < end; at++)
-            u->panel[STRIP_Y * W + at] = __builtin_bswap32(UI_DRAWN[at]);
+        volatile uint32_t *to = u->panel + (STRIP_Y + y) * W + r.x;
+        const uint32_t *from = UI_DRAWN + y * W + r.x;
+        for (int left = r.w; left; left--) *to++ = __builtin_bswap32(*from++);
         ui_dial(u);
         tick(u->clock);
     }
@@ -291,10 +296,10 @@ static bool ui_step(struct ui *u, uint32_t ms)
 static uint32_t ui_stop(struct ui *u)
 {
     uint32_t wrong = 0;
-    for (int i = 0; i < SCREEN; i++) {
-        u->panel[i] = UI_SAVED[i];
-        if (i % W == 0) tick(u->clock);
-    }
+    volatile uint32_t *panel = u->panel;
+    const uint32_t *saved = UI_SAVED;
+    for (int y = 0; y < SCREEN / W; y++, tick(u->clock))
+        for (int left = W; left; left--) *panel++ = *saved++;
     for (int i = 0; i < SCREEN; i += 17) wrong += u->panel[i] != UI_SAVED[i];   /* reading it is slow */
     tick(u->clock);
     u->panel = 0;

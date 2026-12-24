@@ -356,6 +356,57 @@ def preview():
     print("PASS  Live pixels follow shutter and ISO, cancel leaves ISO alone, capture agrees")
 
 
+def auto_iso():
+    """Kaizen's Auto is the Auto ISO that was last used in Fuji's menu, with its limit."""
+    camera = Camera()
+    fuji_iso = lambda: camera.word(0xcbf18c)  # 1 to 5 is Auto up to 400, 800 and so on.
+    # Fuji's Q menu: ISO is next to the custom settings, AUTO2 is three clicks from 200.
+    camera.pin(5, 0, 4)
+    camera.advance(80)
+    camera.pin(5, 1, 4)
+    camera.advance(500)
+    camera.key(835, 8)
+    camera.advance(300)
+    camera.dial(3)
+    camera.advance(300)
+    camera.pin(2, 0)  # A half-press closes the menu.
+    camera.advance(300)
+    camera.pin(2, 1)
+    camera.advance(600)
+    assert not camera.word(0xca7e28) and fuji_iso() == 3
+    camera.launch(electronic=True)
+    assert camera.field("iso_kept") == 0
+    stills, number = Stills(camera), 0
+    camera.setup("jpeg")
+    for choice, speeds in ((2, ("125",)), (-2, ("15", "60", "125", "1000"))):
+        camera.quick_menu(1)
+        camera.dial(choice)
+        camera.key(100)
+        for speed in speeds:
+            camera.speed(speed)
+            live, isos, light = camera.mean_y(), [], []
+            for own in (False, True):
+                number += 1
+                stills.native(own)
+                if own:
+                    stills.take(number, ("JPG",))
+                else:
+                    camera.shutter(True)
+                    assert fuji_iso() == (13 if choice > 0 else 3)
+                picture = camera.jpeg(number)
+                isos.append(picture.getexif().get_ifd(34665)[34855])
+                light.append(ImageStat.Stat(picture.convert("L")).mean[0])
+            print(f"1/{speed} s: Fuji ISO {isos[0]}, Kaizen ISO {isos[1]}, "
+                  f"mean Y {live:.0f} live, {light[0]:.0f} and {light[1]:.0f} in the photos", flush=True)
+            if choice > 0:
+                assert isos == [400, 400]
+            else:
+                assert all(200 <= iso <= 1600 for iso in isos)
+                if speed == "1000":  # Too dark for the limit, which the live picture shows.
+                    assert isos[0] == 1600 and isos[1] > 1550 and max(light + [live]) - min(light + [live]) < 3
+    print("PASS  Fuji's photos get Auto ISO, the same one as before, and Kaizen stops at its limit")
+
+
 def native_burst():
     camera = Camera()
     camera.launch()
@@ -1214,6 +1265,8 @@ if __name__ == "__main__":
             timers()
         elif mode == "preview":
             preview()
+        elif mode == "auto-iso":
+            auto_iso()
         elif mode == "native-burst":
             native_burst()
         elif mode in ("burst-low", "burst-high"):

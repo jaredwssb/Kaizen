@@ -271,9 +271,9 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `brightness`, `restart`, `long`, `preview`, `handoff`, `timers`,
+`both`, `brightness`, `restart`, `long`, `preview`, `auto-iso`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
-`still-review`, `still-jpeg`, `still-press`, `still-leave`, `still-off`,
+`still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card` and `still-failure`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
@@ -476,9 +476,11 @@ Limits:
 - Bulb and Time still go to Fuji.
 - Fuji's recorder ignores a new ISO that arrives during a half-press. Kaizen now holds the
   press back until the recorder has it, 15 to 80 ms, once per change and only in the emulator
-  build. Before, at most the first change after the start reached Fuji's photos. Choosing Auto in
-  Kaizen still gives Fuji ISO 200: Fuji keeps its three Auto settings in another way that is not
-  known yet. Kaizen's own stills are not affected.
+  build. Before, at most the first change after the start reached Fuji's photos.
+- Auto in Kaizen is the one of Fuji's AUTO1, AUTO2 and AUTO3 that was used last, up to its limit:
+  800, 1600 and 3200 unless they were changed. The live picture and Kaizen's own stills stop there
+  too. The lowest ISO and the slowest shutter speed that belong to those settings only count in
+  Fuji's photos. Kaizen has no way to change them yet.
 - White balance is that of the live picture. Fuji measures again for the photo,
   so the two differ: red and blue 547 and 606 against 595 and 539 at 1/15 s.
 - With automatic exposure, Kaizen chose about 1/25 s where Fuji chose 1/30 s.

@@ -16,6 +16,7 @@ static struct {
     uint32_t task;
 } fuji;
 #define FUJI_MODE REG(0xcd46dc)                         /* 3: shooting. Read as this task does, cached */
+#define FUJI_RECORD_MODE REG(0xcbf104)
 #define FUJI_NEXT_MODE REG(0xcd46e8)
 #define FUJI_MENU REG(0xca7e28)
 #define FUJI_CHANGING REG(0xcd4b18)
@@ -63,18 +64,34 @@ __asm__(".pushsection .text.fuji,\"ax\",%progbits\n.balign 4\n"
         "   ldr pc, =0xf9e988\n"
         ".ltorg\n.popsection\n");
 
+/* Fuji has three Auto ISOs, and a limit for each. Kaizen's Auto is the last one that was used. On a
+ * core that Fuji's UI task runs on too. */
+static uint32_t fuji_auto = 28;                         /* its key in Fuji's menu, 28 to 30 */
+
+static void fuji_ask(void)
+{
+    uint32_t mode = FUJI_RECORD_MODE, key = ((uint32_t (*)(uint32_t))0x911814)(mode);
+    if (key - 28 < 3) fuji_auto = key;
+    uint32_t most = ((uint32_t (*)(uint32_t, uint32_t))0x9112a8)(mode, fuji_auto - 28);
+    auto_iso = most >= 1 && most <= 5 ? (uint8_t)most : 5;
+}
+
+static uint32_t fuji_key(uint32_t setting, uint32_t code)
+{
+    if (setting == FUJI_SET_QUALITY || setting == FUJI_SET_LCD) return code;    /* these are keys already */
+    if (setting == FUJI_SET_ISO && !code) return fuji_auto;
+    return ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8a1790)(setting, code, 3, 0);
+}
+
 static void fuji_apply(void)
 {
-    uint32_t (*key)(uint32_t, uint32_t, uint32_t, uint32_t) =
-        (uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8a1790;
     void (*apply)(uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t))0x10978e4;
     void (*use)(void) = (void (*)(void))0x105caf8;      /* tell the recorder */
 
     fuji.state = FUJI_WORKING;
     fuji.core = fuji_core();
     for (uint32_t i = 0; i < fuji.count; i++)
-        apply(fuji.setting[i], (fuji.setting[i] == FUJI_SET_QUALITY || fuji.setting[i] == FUJI_SET_LCD) ? fuji.code[i] :
-              key(fuji.setting[i], fuji.code[i], 3, 0));
+        apply(fuji.setting[i], fuji_key(fuji.setting[i], fuji.code[i]));
     use();
     fuji.state = FUJI_GIVEN;
 }

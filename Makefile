@@ -129,7 +129,7 @@ card-run: $(OUT)/arm/card.elf
 # Full 4.11 rehearsal requires the separate local reference checkout and its inputs.
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
-SESSION_MODES ?= jpeg raw both sequence brightness restart long preview handoff timers native-burst electronic burst-low burst-high \
+SESSION_MODES ?= jpeg raw both sequence brightness restart long preview auto-iso handoff timers native-burst electronic burst-low burst-high \
 	still still-review still-jpeg still-hardware-low still-hardware-high still-long still-press still-leave still-off still-card still-failure
 .PHONY: session-run session-build
 session-build:
