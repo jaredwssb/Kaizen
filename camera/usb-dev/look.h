@@ -13,8 +13,10 @@ enum { LOOK_COUNT = sizeof looks / sizeof *looks, LOOK_SHOWS = 45 /* ms until th
 _Static_assert(LOOK_COUNT == KZ_RECIPE_COUNT, "one look for each recipe");
 
 /* Register, place in Fuji's copy and count of everything a look sets, with what is the same in all:
- * light by level (512 is 1), the curve's segments and color by level (254 is 1). */
+ * the gain after the sensor's (1024 is 1), light by level (512 is 1), the curve's segments and color
+ * by level (254 is 1). Fuji's first gain goes down to a quarter, for the exposure Fuji has then. */
 static const uint16_t look_places[][3] = {
+    { 0x12c, 0x38, 1 },
     { 0x200, 0x3c, 2 }, { 0x304, 0x54, 11 }, { 0x400, 0x80, 6 }, { 0x500, 0x98, 2 },
     { 0x508, 0xa0, 14 }, { 0x604, 0xe0, 2 }, { 0x640, 0x11c, 6 },
 };
@@ -32,6 +34,7 @@ static void look_show(struct look_state *l, unsigned slot)
     const struct look *k = &looks[slot];
     const uint32_t *w = k->words;
     uint32_t red = l->red * k->warm[0] >> 8, blue = l->blue * k->warm[1] >> 8;
+    LOOK_REGISTER(0x12c) = 1024;
     LOOK_REGISTER(0x200) = (red > 0x7fff ? 0x7fff : red) | l->green << 16;
     LOOK_REGISTER(0x204) = blue > 0x7fff ? 0x7fff : blue;
     for (int i = 0; i < 11; i++) LOOK_REGISTER(0x304 + 4 * i) = 512 << 16 | 512;
