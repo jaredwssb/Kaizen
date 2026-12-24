@@ -43,7 +43,7 @@ static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t 
     if (i == KZ_ALBUM) return;
     if (i < c->count && c->files[i].number == number) {
         // RAW+JPEG is one exposure. Prefer the finished JPEG in either directory order.
-        if (kind == KZ_JPG && c->files[i].kind != KZ_JPG) c->files[i] = (struct kz_file){number, first, size, kind};
+        if (kind == KZ_JPG && c->files[i].kind != KZ_JPG) c->files[i] = (struct kz_file){number, first, size, kind, 0};
         return;
     }
     if (c->count < KZ_ALBUM) c->count++;
@@ -52,8 +52,15 @@ static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t 
         c->files[j].first = c->files[j-1].first;
         c->files[j].size = c->files[j-1].size;
         c->files[j].number = c->files[j-1].number;
+        c->files[j].memory = c->files[j-1].memory;
     }
-    c->files[i] = (struct kz_file){number, first, size, kind};
+    c->files[i] = (struct kz_file){number, first, size, kind, 0};
+}
+
+void kz_add(struct kz_card *c, const uint8_t *memory, uint32_t size, enum kz_kind kind)
+{
+    insert(c, c->count ? c->files[0].number + 1 : 1, 0, size, kind);
+    c->files[0].memory = memory;
 }
 
 // Only descend through root, DCIM and numbered camera folders. A shared
@@ -132,6 +139,7 @@ bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index)
 {
     if (index >= c->count) return false;
     s->card = c;
+    s->memory = c->files[index].memory;
     s->cluster = c->files[index].first;
     s->remaining = c->files[index].size;
     s->sector = 0;
@@ -143,6 +151,12 @@ static bool fill(struct kz_stream *s)
 {
     struct kz_card *c = s->card;
     if (s->pos < KZ_SECTOR) return true;
+    if (s->memory) {
+        for (unsigned i = 0; i < KZ_SECTOR; i++) s->block[i] = s->memory[s->sector * KZ_SECTOR + i];
+        s->sector++;
+        s->pos = 0;
+        return true;
+    }
     if (s->sector == c->per_cluster) {
         s->cluster = next(c, s->cluster);
         s->sector = 0;
@@ -197,7 +211,7 @@ bool kz_skip(struct kz_stream *s, uint32_t n)
     s->remaining -= here + n / KZ_SECTOR * KZ_SECTOR;
     s->pos = KZ_SECTOR;
     s->sector += n / KZ_SECTOR;
-    for (; s->sector > c->per_cluster; s->sector -= c->per_cluster) {
+    for (; !s->memory && s->sector > c->per_cluster; s->sector -= c->per_cluster) {
         if (!valid(c, s->cluster)) return false;
         s->cluster = next(c, s->cluster);
     }

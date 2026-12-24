@@ -173,6 +173,7 @@ static void ui_show(struct ui *u, struct kz_rect r)
 }
 
 #ifdef KZ_XE2_EMULATOR
+#include "../experiment/develop.h"
 #include "../experiment/playback.h"
 #include "../experiment/raw.h"
 #include "../experiment/still.h"
@@ -277,6 +278,7 @@ static bool ui_step(struct ui *u, uint32_t ms)
         u->redraw = false;
 #ifdef KZ_XE2_EMULATOR
         u->strip.notice = still.notice;
+        u->strip.saving = (uint8_t)still.waiting;
 #endif
         kz_draw_strip(&u->strip, &out, &u->menu, &u->dials, UI_PICTURES);
         for (int i = 0; i < u->strip.count; i++)

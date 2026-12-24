@@ -228,8 +228,15 @@ __attribute__((used)) void kz_loop(void)
 #ifdef KZ_XE2_EMULATOR
         picture_seen(tick(&now));
         bool still_busy = STATE->ui && !why && still_step(&ui, &exposure, tick(&now));
-        if (still_busy && still.state == STILL_DONE) {
-            why = KZ_STORING;
+        // A press can come between the still's look at the buttons and the UI's. The UI
+        // must not take what it saw then for a steady press of its own later.
+        if (still_busy) ui.candidate = ui.held = ui_buttons() & 12;
+        develop_service();
+        if (STATE->ui && !why && !still_busy) {
+            if (!still_off(tick(&now)))
+                why = still_storable(&ui, now.ms) ? KZ_STORING : 0;
+            else if (shot_oldest(SHOT_TAKEN) < 0)
+                why = KZ_BUTTON;
             since_ms = now.ms;
         }
 #else
@@ -363,6 +370,9 @@ static bool session(bool again)
     exposure_start(&exposure);
     STATE->trouble = exposure.trouble;
     kz_on_own_stack();
+#ifdef KZ_XE2_EMULATOR
+    if (!develop_pause(STATE->per_ms)) STATE->unrestored |= 0x40000000;
+#endif
     if (ui.panel)
         STATE->unrestored = ui_stop(&ui);
     look_stop(&ui.look);
@@ -425,6 +435,12 @@ static void kz_task(void)
         }
         fuji_delay(1);
     }
+#ifdef KZ_XE2_EMULATOR
+    if (shot_count()) {                     /* photos that were waiting when the user left */
+        develop_rest();
+        still_store();
+    }
+#endif
     fuji_task_end(KZ_GONE);
 }
 

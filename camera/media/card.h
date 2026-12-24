@@ -7,7 +7,8 @@
 enum { KZ_SECTOR = 512, KZ_ALBUM = 256 };
 typedef bool (*kz_read_block)(void *, uint32_t, uint8_t *);
 enum kz_kind { KZ_JPG, KZ_RAF, KZ_DNG };
-struct kz_file { uint32_t number, first, size; enum kz_kind kind; };
+// `memory` holds a photo that is not on the card yet.
+struct kz_file { uint32_t number, first, size; enum kz_kind kind; const uint8_t *memory; };
 struct kz_card {
     kz_read_block read;
     void *device;
@@ -19,10 +20,13 @@ struct kz_card {
 };
 struct kz_stream {
     struct kz_card *card;
+    const uint8_t *memory;
     uint32_t cluster, sector, pos, remaining;
     uint8_t block[KZ_SECTOR];
 };
 bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t sectors);
+// Puts a file from memory in front, until the next scan.
+void kz_add(struct kz_card *c, const uint8_t *memory, uint32_t size, enum kz_kind kind);
 bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index);
 unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n);
 // The rest of the current sector in place, or the next one. 0 at the end.

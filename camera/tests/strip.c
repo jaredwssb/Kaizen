@@ -16,7 +16,7 @@ static const struct kz_surface surface = {
 
 static void check_frame(const struct kz_menu *m)
 {
-    struct kz_strip fresh = {.notice = strip.notice};
+    struct kz_strip fresh = {.notice = strip.notice, .saving = strip.saving};
     struct kz_surface expected = {
         reference, KZ_STRIP_W * KZ_STRIP_H, KZ_STRIP_W, KZ_STRIP_H, KZ_STRIP_W
     };
@@ -109,6 +109,21 @@ static void shooting_line(void)
         assert(strip.count == 1 && !memcmp(before, reference, sizeof before) == !strip.notice);
         if (!strip.notice) break;
     }
+    // How many are waiting does not matter. A notice comes first.
+    strip.saving = 1;
+    check_frame(&m);
+    assert(strip.count == 1 && memcmp(before, reference, sizeof before));
+    strip.saving = 3;
+    check_frame(&m);
+    assert(!strip.count && !strip.writes);
+    memcpy(before, reference, sizeof before);
+    strip.notice = KZ_NOT_TAKEN;
+    check_frame(&m);
+    assert(strip.count == 1 && memcmp(before, reference, sizeof before));
+    strip.notice = KZ_NO_NOTICE;
+    check_frame(&m);
+    assert(strip.count == 1 && !memcmp(before, reference, sizeof before));
+    strip.saving = 0;
     strip.notice = KZ_NOTICE_COUNT;
     assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
     strip.notice = KZ_NO_NOTICE;

@@ -40,14 +40,15 @@ struct kz_rect {
 // One zero-initialized cache per surface. Reset when replacing the pixels or
 // thumbnails. On return, dirty[0..count) covers all writes for this update.
 enum { KZ_DIRTY_MOST = 5 };
-enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_NOTICE_COUNT };
+enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_RAW_NOT_SAVED, KZ_NOTICE_COUNT };
 struct kz_strip {
     uint8_t notice; // Set by the caller. Shown above the shooting line.
+    uint8_t saving; // Also set by the caller: how many photos are not on the card yet.
     struct kz_rect dirty[KZ_DIRTY_MOST];
     uint32_t writes; // Includes overdraw.
     uint8_t selected[KZ_ROWS], committed[KZ_ROWS];
     struct kz_dials dials;
-    uint8_t count, row, status, noticed;
+    uint8_t count, row, status, noticed, waited;
     bool valid, open;
 };
 

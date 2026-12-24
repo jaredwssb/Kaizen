@@ -6,3 +6,5 @@
 #include "../media/dng.c"
 #include "../media/jpeg.c"
 #include "../media/baseline.c"
+#include "../media/encode.c"
+#include "../media/photo.c"

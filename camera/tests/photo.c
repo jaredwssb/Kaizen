@@ -1,0 +1,168 @@
+#include "media/baseline.h"
+#include "media/dng.h"
+#include "media/photo.h"
+#include "xe2/develop.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { W = 480, H = 96, EDGE = 6, PITCH = W + 2 * EDGE };
+static uint16_t mosaic[H + 12][PITCH];
+static int16_t luma[8][W], blue[8][W / 2], red[8][W / 2];
+static uint8_t file[1 << 20], shown[H][W][3], preview[KZ_PREVIEW_W * KZ_PREVIEW_H * 3];
+static struct kz_encoder encoder;
+static struct kz_develop light;
+
+static unsigned at(const uint8_t *p, unsigned bytes)
+{
+    unsigned value = 0;
+    while (bytes--) value = value << 8 | p[bytes];
+    return value;
+}
+
+// A JPEG in memory, read as Review reads one.
+static struct kz_jpeg jpeg;
+static struct kz_card card;
+static struct kz_stream stream;
+static bool opened(const uint8_t *from, unsigned bytes)
+{
+    memset(&card, 0, sizeof card);
+    kz_add(&card, from, bytes, KZ_JPG);
+    assert(card.count == 1 && card.files[0].memory == from);
+    return kz_open(&stream, &card, 0) && kz_jpeg_open(&jpeg, &stream);
+}
+
+static uint8_t byte(double v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)(v + 0.5); }
+static void draw(void *user, const struct kz_band *band)
+{
+    (void)user;
+    for (unsigned y = 0; y < band->h; y++)
+        for (unsigned x = 0; x < band->w; x++) {
+            if (band->y + y >= H || band->x + x >= W) continue;
+            unsigned c = (y >> band->down) * band->chroma_pitch + (x >> band->across);
+            double l = band->part[0][y * band->pitch + x], b = band->part[1][c] - 128.0, r = band->part[2][c] - 128.0;
+            uint8_t *to = shown[band->y + y][band->x + x];
+            to[0] = byte(l + 1.402 * r);
+            to[1] = byte(l - 0.344136 * b - 0.714136 * r);
+            to[2] = byte(l + 1.772 * b);
+        }
+}
+
+static uint8_t *develop(uint8_t *to, uint8_t *end, unsigned coarse)
+{
+    if (!kz_encode_start(&encoder, to, end, W, H, coarse, 6)) return NULL;
+    for (unsigned y = 0; y < H; y += 8) {
+        for (unsigned i = 0; i < 8; i++)
+            develop_row(&light, &mosaic[EDGE + y + i][EDGE], PITCH, y + i, W, luma[i], blue[i], red[i]);
+        if (!kz_encode_row(&encoder, luma[0], blue[0], red[0], W, W / 2)) return NULL;
+    }
+    return kz_encode_end(&encoder);
+}
+
+int test_photo(void)
+{
+    static struct kz_sites sites[36][3];
+    static uint8_t curve[1024];
+    const uint16_t gains[3] = {579, 302, 567};
+    kz_xtrans_plan(sites, PITCH);
+
+    // Smooth colors with a sharp edge, from black to more than white. The developed and
+    // coded picture has to be the reference arithmetic's, for every look.
+    for (unsigned look = 0; look < sizeof looks / sizeof *looks; look++) {
+        memset(file, 0xa5, sizeof file);
+        for (int y = -EDGE; y < H + EDGE; y++)
+            for (int x = -EDGE; x < W + EDGE; x++) {
+                unsigned c = sensor_cfa[(y + EDGE) % 6][(x + EDGE) % 6];
+                int v = c == 0 ? 28 * (x + EDGE) : c == 1 ? 80 * (y + EDGE) + 8 * (x + EDGE) : 13000 - 25 * (x + EDGE);
+                if (x > 300 && y > 40) v /= 8;
+                mosaic[y + EDGE][x + EDGE] = (uint16_t)(v < 0 ? 0 : v > 16380 ? 16380 : v);
+            }
+        file[0] = 0xff;
+        file[1] = 0xd8;
+        develop_start(&light, &looks[look], gains);
+        look_curve(&looks[look], curve);
+        uint8_t *end = develop(file + 2, file + sizeof file, 0);
+        assert(end && end[-2] == 0xff && end[-1] == 0xd9 && *end == 0xa5);
+        assert(opened(file, (unsigned)(end - file)) && jpeg.width == W && jpeg.height == H && jpeg.across == 2 && jpeg.down == 1);
+        memset(shown, 0, sizeof shown);
+        assert(kz_jpeg_draw(&jpeg, 0, 0, 0, W, H, draw, NULL));
+        double error = 0;
+        for (unsigned y = 0; y < H; y++)
+            for (unsigned x = 0; x < W; x++) {
+                int rgb[3];
+                kz_xtrans_rgb(sites[y % 6 * 6 + x % 6], &mosaic[y + EDGE][x + EDGE], gains, rgb);
+                uint32_t pixel = look_pixel(&looks[look], curve, rgb);
+                for (unsigned c = 0; c < 3; c++) error += abs(shown[y][x][c] - (int)(pixel >> 8 * c & 255));
+            }
+        // Silver has no color at all, not even from rounding.
+        if (look == 5)
+            for (unsigned y = 0; y < 8; y++)
+                for (unsigned x = 0; x < W / 2; x++) assert(!blue[y][x] && !red[y][x]);
+        error /= 3.0 * W * H;
+        assert(error < 2.5);
+    }
+
+    // The faster average of a color cell is the same one.
+    srand(1);
+    for (unsigned n = 0; n < 1000; n++) {
+        int one[3], two[3];
+        for (unsigned y = 0; y < 6; y++)
+            for (unsigned x = 0; x < 6; x++) mosaic[y][x] = (uint16_t)(rand() % 16381);
+        kz_xtrans_cell(mosaic[0], PITCH, 0, 0, gains, one);
+        develop_cell(mosaic[0], PITCH, gains, two);
+        assert(!memcmp(one, two, sizeof one));
+    }
+
+    // Noise at full contrast is the most a frame can hold. It never passes the end of the
+    // memory, and coarser steps make it shorter.
+    for (unsigned y = 0; y < H + 12; y++)
+        for (unsigned x = 0; x < PITCH; x++) mosaic[y][x] = rand() & 1 ? 16380 : 0;
+    unsigned before = sizeof file;
+    for (unsigned coarse = 0; coarse <= KZ_ENCODE_COARSEST; coarse++) {
+        const uint8_t *end = develop(file + 2, file + sizeof file, coarse);
+        assert(end && end - file < before && opened(file, (unsigned)(end - file)));
+        before = (unsigned)(end - file);
+        assert(kz_jpeg_draw(&jpeg, 0, 0, 0, W, H, draw, NULL));
+    }
+    for (unsigned room = KZ_ENCODE_SLACK; room < before + KZ_ENCODE_SLACK; room += 4999) {
+        memset(file + room, 0xa5, 64);
+        develop(file + 2, file + room, 0);
+        for (unsigned i = 0; i < 64; i++) assert(file[room + i] == 0xa5);
+    }
+
+    // The tags, with a thumbnail that is a JPEG of its own.
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2};
+    for (unsigned i = 0; i < sizeof preview; i++) preview[i] = (uint8_t)(i % 3 == 0 ? 200 : i % 3 == 1 ? 120 : 40);
+    uint8_t *start = kz_photo_exif(file, file + sizeof file, &photo, preview, &encoder, luma[0]);
+    assert(start && at(file, 4) == 0xe1ffd8ff && !memcmp(file + 6, "Exif\0\0II*", 10));
+    assert(start - file == 4 + (file[4] << 8 | file[5]) && start - file >= 4096);
+    kz_photo_date(file, "2026:12:24 10:30:00");
+    const uint8_t *tiff = file + 12;
+    unsigned directory = at(tiff + 4, 4), exif = 0, thumb = 0, thumb_bytes = 0;
+    for (unsigned d = 0; d < 2; d++) {
+        unsigned count = at(tiff + directory, 2);
+        for (unsigned i = 0, last = 0; i < count; i++) {
+            const uint8_t *tag = tiff + directory + 2 + 12 * i;
+            assert(at(tag, 2) > last);
+            last = at(tag, 2);
+            if (last == 306) assert(!strcmp((const char *)tiff + at(tag + 8, 4), "2026:12:24 10:30:00"));
+            if (last == 34665) exif = at(tag + 8, 4);
+            if (last == 513) thumb = at(tag + 8, 4);
+            if (last == 514) thumb_bytes = at(tag + 8, 4);
+        }
+        directory = at(tiff + directory + 2 + 12 * count, 4);
+        assert(d ? !directory : directory > 0);
+    }
+    assert(exif && thumb && tiff + thumb + thumb_bytes <= start);
+    assert(at(tiff + exif + 2, 2) == 33434 && at(tiff + at(tiff + exif + 10, 4), 4) == 2744);
+    assert(at(tiff + exif + 14, 2) == 34855 && at(tiff + exif + 22, 2) == 800);
+    assert(opened(tiff + thumb, thumb_bytes) && jpeg.width == 160 && jpeg.height == 120);
+    memset(shown, 0, sizeof shown);
+    assert(kz_jpeg_draw(&jpeg, 0, 0, 0, 160, H, draw, NULL));
+    assert(shown[2][80][0] < 8 && abs(shown[60][80][0] - 200) < 4 && abs(shown[60][80][1] - 120) < 4 && abs(shown[60][80][2] - 40) < 4);
+    assert(!kz_photo_exif(file, file + 1000, &photo, preview, &encoder, luma[0]));
+    puts("PASS  Own JPEG: seven looks, noise, too little room, tags and thumbnail (host)");
+    return 0;
+}

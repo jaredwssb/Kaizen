@@ -273,8 +273,8 @@ or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `brightness`, `restart`, `long`, `preview`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
-`still-review`, `still-press`, `still-card` and `still-failure`. Each starts
-with a fresh virtual board.
+`still-review`, `still-jpeg`, `still-press`, `still-leave`, `still-off`,
+`still-card` and `still-failure`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -377,34 +377,55 @@ Sensor cold start and physical timing remain open.
 
 ### Kaizen full-frame stills
 
-Run `make session-run SESSION_MODES="still still-review still-press still-card still-failure"`.
-In these tests Kaizen takes the photo itself, at 4992 × 3300 samples. The
-[capture code](../camera/experiment/still.h) is only in the emulator build and
-only acts when the test sets trace word 19. Otherwise Fuji takes every photo.
+Run `make session-run SESSION_MODES="still still-review still-jpeg still-press still-leave still-off still-card still-failure"`.
+In these tests Kaizen takes the photo itself, at 4992 × 3300 samples, and makes
+its own full-size JPEG. The [capture code](../camera/experiment/still.h) is only in
+the emulator build and only acts when the test sets trace word 19. Otherwise Fuji
+takes every photo.
 
 1. Kaizen stops live view, switches the sensor to its full mode with Fuji's own
    table and command order for the electronic shutter, and lets the first good
    frame go, as Fuji does.
-2. RAW channel 2 writes the next frame to RAM at `0x14000000`.
-3. Live view returns and stays on while Kaizen develops a small preview.
-4. Kaizen hands over to Fuji's running software, whose storage calls write one
-   uncompressed [DNG](../camera/media/dng.c) of 34,282,496 bytes. Fuji's counter
-   names it, so both kinds of photo share one sequence.
+2. RAW channel 2 writes the next frame to RAM, into one of four places from
+   `0x14000000`. Live view returns and the next still can follow.
+3. Core 1, which is idle while Fuji is paused, [develops](../camera/experiment/develop.h)
+   the frame: first a small preview, then the JPEG, eight lines at a time. The
+   [arithmetic](../camera/xe2/develop.h) is that of Kaizen's DNG view. The
+   [encoder](../camera/media/encode.c) writes baseline 4:2:2, at about quality 95 of
+   common software. If a file gets longer than 11 MB, it starts again with coarser steps.
+4. When nobody has touched the camera for 0.3 s, Kaizen hands over to Fuji's
+   running software, whose storage calls write the files that Setup asks for: the
+   JPEG, an uncompressed [DNG](../camera/media/dng.c) of 34,282,496 bytes, or both
+   under one number. Fuji's counter names them, so both kinds of photo share one
+   sequence. Without a free place in RAM, the first finished stills are stored earlier.
+
+"Saving" stays above the shooting line until everything is on the card. Review
+shows waiting stills from RAM. When Fuji is needed for something else, such as a
+setting or a Bulb exposure, the work stops and goes on afterwards. After Fn2,
+Kaizen's task finishes it at half the speed while Fuji runs. After the power
+switch, Kaizen finishes first and then lets Fuji store the files and shut down.
 
 Results of the reference run:
 
 | Check | Result |
 | --- | --- |
 | Samples that differ from Fuji's RAW at 1/125, 1/1000 and 1/15 s | 0 of 15,980,544 |
-| Live view after the press | 255 to 261 ms |
-| Mean Y of the preview against live view at those speeds | 48.4 / 47.0, 8.9 / 9.3, 143.7 / 139.7 |
+| Live view after the press | 255 to 270 ms |
+| Kaizen back with the DNG alone, the JPEG alone, or both on the card | 1.2, 7.7 and 7.8 s after the press, with Fuji in charge for the last 0.3 to 0.5 s |
+| JPEG against Fuji's of the same light, Daylight and Pastel looks, largest mean channel error of 255 | 1.2 at a quarter of the size, 1.8 at 100% |
+| JPEG file size at 1/125 s | 2.5 MB; Fuji's Fine file has 3.7 MB |
+| Mean Y of the preview against live view at 1/125, 1/1000 and 1/15 s | 48.4 / 47.0, 8.9 / 9.3, 143.7 / 139.7 |
 | Review against Fuji's JPEG, largest mean channel error of 255 | 2.0 for the photo, 2.9 at 100% |
+| Fuji's own playback of Kaizen's JPEG | opens with date, number, shutter speed and ISO; mean error 1.8 |
+| Four JPEGs in a row | taken within 1.3 s, stored after 29 s; a fifth press says "Photo not taken" |
+| Two waiting JPEGs after Fn2 | stored after 26 s, Fuji works meanwhile |
+| Power switch | off after 1.5 s, or 15 s with two JPEG and DNG pairs waiting; all four files stored |
 | Self-timer of 2 s | live view after 2267 ms; BACK cancels |
-| Second press while a still is stored | Fuji takes that photo, with the next number |
+| Press while Fuji stores a still | Fuji takes that photo, with the next number |
 | ISO 6400 | stored with a BaselineExposure of 1.52 stops |
-| Five stills and a restart | all files intact, file system without errors |
+| Six photos and a restart | all files intact, file system without errors |
 | No frame from the sensor | live view after 398 ms, nothing stored |
-| Card without enough room | live view returns, the empty file is deleted |
+| Card with room for the JPEG only | JPEG stored, "RAW not saved", the empty DNG is deleted |
 
 Fuji's own software switches the virtual camera off about 0.4 s after the card
 is pulled out, with or without Kaizen. A camera started without a card or with
@@ -412,6 +433,17 @@ a locked one loses the still and returns to live view with "Photo not saved".
 
 Limits:
 
+- Making the JPEG takes about 6 s, or 120 instructions per pixel. Memory access costs
+  more on the camera than in the emulator, so it will be slower there. Fuji has
+  hardware for this, which Kaizen does not use yet.
+- The stills in RAM use `0x14000000` to `0x1f100000`. Fuji left that alone in every
+  emulator run. From its own memory plan, a long RAW burst on a slow card could reach
+  it on the camera, so its use has to be checked there first.
+- The virtual card is much faster than a real one. Whether Fuji's shutdown waits for
+  a long series of files is open.
+- That the power switch is pin 5 of port 0 comes from the emulator's inputs. The build
+  for the camera does not look at it and stays on until Kaizen is left.
+- The JPEG has no noise reduction, sharpening or lens correction.
 - A still that cannot be stored is lost. Kaizen says so on screen until the next press.
 - Aperture and focus stay as live view has them. Kaizen does not drive the lens.
 - Bulb and Time still go to Fuji.
@@ -422,8 +454,8 @@ Limits:
   than a real transfer. The virtual board returns full rows in any drive mode,
   so the mode change is only checked by its match with Fuji's commands.
 - Colors in the emulator say nothing about the X-E2's color matrix.
-- Storing hands the camera to Fuji for a moment. Kaizen is back about 2 s after
-  the press.
+- Storing hands the camera to Fuji for 0.3 to 0.5 s. A press in that moment is a photo
+  of Fuji's.
 
 ### Fuji continuous drive
 

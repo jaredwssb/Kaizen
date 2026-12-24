@@ -128,6 +128,23 @@ static bool playback_key(struct ui *u, enum kz_control key)
     return true;
 }
 
+// Stills that are not stored yet, from RAM as DNGs. Each is one as soon as it has its preview.
+static void playback_waiting(struct ui *u)
+{
+    uint32_t start = tick(u->clock), last = 0;
+    for (;;) {
+        int next = -1;
+        for (int i = 0; i < SHOT_MOST; i++)
+            if (SHOTS->each[i].state != SHOT_NONE && SHOTS->each[i].order > last &&
+                (next < 0 || SHOTS->each[i].order < SHOTS->each[next].order)) next = i;
+        if (next < 0) return;
+        while (SHOTS->each[next].preview < KZ_PREVIEW_H)
+            if (tick(u->clock) - start > 3000) return;
+        last = SHOTS->each[next].order;
+        kz_add(&album, (const uint8_t *)(shot_raw((unsigned)next) | 0x40000000u), KZ_DNG_BYTES, KZ_DNG);
+    }
+}
+
 static void playback_service(struct ui *u)
 {
     if (!u->redraw || u->views.view == KZ_LIVE) return;
@@ -141,7 +158,7 @@ static void playback_service(struct ui *u)
             if (u->shutter) return;
             album.count = 0;
             u->views.error = KZ_CARD_FAILED;
-        }
+        } else playback_waiting(u);
         u->views.count = album.count;
     }
     uint32_t *screen = (uint32_t *)u->panel;

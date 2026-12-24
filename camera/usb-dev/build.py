@@ -47,7 +47,7 @@ def link_arm(source: Path, at: int | None = None) -> bytes:
     with tempfile.TemporaryDirectory() as d:
         obj, script, out = Path(d) / 'a.o', Path(d) / 'a.ld', Path(d) / 'a.bin'
         script.write_text(SCRIPT.format(at=at or 0x391000, check='' if at else NO_BSS))
-        subprocess.run(['clang', '--target=armv7r-none-eabi', '-mcpu=cortex-r4', '-marm', '-mfloat-abi=soft', '-Os',
+        subprocess.run(['clang', '--target=armv7r-none-eabi', '-mcpu=cortex-r4', '-marm', '-mfloat-abi=soft', '-Os', '-fno-strict-aliasing',
                         '-std=c11', '-ffreestanding', '-fno-builtin', '-Wall', '-Werror', '-c', source, '-o', obj],
                        check=True)
         subprocess.run([lld, '--nmagic', '-e', 'kaizen_main', '-T', script, '--oformat', 'binary', '-o', out, obj],

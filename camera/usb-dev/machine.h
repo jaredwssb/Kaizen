@@ -48,6 +48,7 @@ static struct clock start_clock(uint32_t per_ms)
  * cache and then waits from the cached one. */
 struct second {
     volatile uint32_t live, started, parked, left, beats, cpsr, sp, core, midr, nonce;
+    volatile uint32_t work, stack;          /* emulator only: a function for core 1, 0 when it is done */
 };
 #define SECOND ((struct second *)0x40394000u)
 #define SECOND_CODE ((volatile uint32_t *)0x40394100u)
@@ -56,6 +57,24 @@ struct worker { uint32_t channel, core, result, kind, selector; };
 #define WORKER_PAYLOAD(i) ((volatile uint32_t *)(0x40d1ff08u + (i) * 0x10cu))
 enum { WORKER_COUNT = 5, CORE1_FREE = 182 /* semaphore: free core 1 workers */ };
 enum second_status { SECOND_OK, SECOND_BUSY = 2, SECOND_LATE, SECOND_STUCK };
+
+#ifdef KZ_XE2_EMULATOR
+#define SECOND_WORKS \
+        "   ldr r2, [r4, #40]\n" \
+        "   cmp r2, #0\n" \
+        "   beq 5f\n" \
+        "   ldr sp, [r4, #44]\n" \
+        "   blx r2\n" \
+        "   ldr sp, [r4, #24]\n" \
+        "   mov r3, #0\n" \
+        "   dsb\n" \
+        "   str r3, [r4, #40]\n" \
+        "   dsb\n" \
+        "   ldr r3, [r4, #16]\n" \
+        "5:\n"
+#else
+#define SECOND_WORKS
+#endif
 
 extern const uint32_t second_job[], second_job_end[];
 __asm__(".pushsection .text.second,\"ax\",%progbits\n"
@@ -90,6 +109,7 @@ __asm__(".pushsection .text.second,\"ax\",%progbits\n"
         "1: add r3, r3, #1\n"
         "   str r3, [r4, #16]\n"
         "   dsb\n"                          /* or the write buffer keeps the count to itself */
+        SECOND_WORKS
         "   mov r2, #1024\n"
         "2: subs r2, r2, #1\n"
         "   bne 2b\n"
@@ -139,7 +159,7 @@ static enum second_status stop_second(uint32_t per_ms, uint32_t patience)
     if (payload[0] == s->started) payload[0] += 2;
     payload[1] = (uint32_t)s;
     s->nonce = payload[0];
-    s->started = s->parked = s->left = s->beats = 0;
+    s->started = s->parked = s->left = s->beats = s->work = 0;
     s->live = payload[0];
     barrier();
     submit(1, 1, (uint32_t)SECOND_CODE, payload, sizeof payload);

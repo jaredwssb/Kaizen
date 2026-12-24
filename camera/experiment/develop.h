@@ -1,0 +1,186 @@
+// X-E2 4.11 emulator only. Kaizen's stills wait in RAM until they are developed
+// and stored. Core 1, which has nothing else to do while Fuji is paused, develops
+// them, so live view and the buttons never wait and the next still can follow.
+#include "../media/photo.h"
+#include "../xe2/develop.h"
+
+// RAM that Fuji leaves alone, also for its own photos and bursts.
+enum { SHOT_MOST = 4, SHOT_AT = 0x14000000, SHOT_STEP = 0x2100000, SHOT_JPEG = SHOT_AT + SHOT_MOST * SHOT_STEP,
+       JPEG_STEP = 0xb00000, SHOT_LINES = SHOT_JPEG + SHOT_MOST * JPEG_STEP, SHOT_END = 0x1f100000,
+       UNIT_ROWS = KZ_PHOTO_H / 8, RESTART_UNITS = 6 };
+struct sample_lines { int16_t luma[8][KZ_PHOTO_W], blue[8][KZ_PHOTO_W / 2], red[8][KZ_PHOTO_W / 2]; };
+_Static_assert(SHOT_STEP >= KZ_DNG_BYTES && SHOT_LINES + sizeof(struct sample_lines) <= SHOT_END, "stills in RAM");
+_Static_assert(KZ_PHOTO_W / 16 % RESTART_UNITS == 0, "each row of units starts with a mark");
+_Static_assert((KZ_RAW_TOP + KZ_CROP_Y) % 6 == 0 && KZ_CROP_X % 6 == 0, "develop_cell() and develop_row() need that");
+
+enum shot_state { SHOT_NONE, SHOT_TAKEN, SHOT_READY };
+struct shot {
+    uint32_t state, order;      // enum shot_state; from 1 up in the order they were taken
+    uint32_t files;             // as in kz_preferences
+    uint32_t preview, rows;     // done so far
+    uint32_t coarse, bytes;     // the JPEG
+    struct kz_dng photo;
+};
+// Both cores use this past their caches. Whole cache lines, so that nothing else is in them.
+static struct shots { struct shot each[SHOT_MOST]; uint32_t stop, taken; } __attribute__((aligned(32))) shots_memory;
+#define SHOTS ((volatile struct shots *)((uint32_t)&shots_memory | 0x40000000u))
+
+// Whoever develops has this in its cache, and writes it back before another core goes on.
+static struct developer {
+    struct kz_encoder encoder;
+    struct kz_develop light;
+    uint16_t gains[3];
+    uint32_t order;             // of the still that `light` and `gains` are for
+    uint32_t stack[2048];
+} __attribute__((aligned(32))) developer;
+
+static uint32_t shot_raw(unsigned slot) { return SHOT_AT + slot * SHOT_STEP; }
+static uint32_t shot_jpeg(unsigned slot) { return SHOT_JPEG + slot * JPEG_STEP; }
+
+static int shot_oldest(enum shot_state state)
+{
+    int found = -1;
+    for (int i = 0; i < SHOT_MOST; i++)
+        if (SHOTS->each[i].state == state &&
+            (found < 0 || (int32_t)(SHOTS->each[i].order - SHOTS->each[found].order) < 0)) found = i;
+    return found;
+}
+static unsigned shot_count(void)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < SHOT_MOST; i++) n += SHOTS->each[i].state != SHOT_NONE;
+    return n;
+}
+static int shot_free(void)
+{
+    for (int i = 0; i < SHOT_MOST; i++)
+        if (SHOTS->each[i].state == SHOT_NONE) return i;
+    return -1;
+}
+
+// Write back and forget everything in this core's data cache.
+static void develop_flush(void)
+{
+    uint32_t size;
+    __asm__ volatile("dsb\n mcr p15, 2, %1, c0, c0, 0\n isb\n mrc p15, 1, %0, c0, c0, 0" : "=r"(size) : "r"(0) : "memory");
+    uint32_t ways = size >> 3 & 0x3ff, sets = size >> 13 & 0x7fff, line = (size & 7) + 4;
+    uint32_t shift = ways ? (uint32_t)__builtin_clz(ways) : 0;
+    for (uint32_t way = 0; way <= ways; way++)
+        for (uint32_t set = 0; set <= sets; set++)
+            __asm__ volatile("mcr p15, 0, %0, c7, c14, 2" :: "r"(way << shift | set << line) : "memory");
+    __asm__ volatile("dsb" ::: "memory");
+}
+
+static void develop_preview(uint32_t raw, unsigned y, unsigned look)
+{
+    unsigned top = KZ_CROP_Y + 6 * y;
+    const uint16_t *in = (const uint16_t *)(raw + KZ_DNG_RAW) + top * KZ_RAW_W + KZ_CROP_X;
+    uint8_t *out = (uint8_t *)(raw + KZ_DNG_HEADER) + y * KZ_PREVIEW_W * 3;
+    for (unsigned x = 0; x < KZ_PREVIEW_W; x++, in += 6) {
+        int rgb[3];
+        develop_cell(in, KZ_RAW_W, developer.gains, rgb);
+        uint32_t pixel = look_pixel(&looks[look], developer.light.curve, rgb);
+        for (unsigned j = 0; j < 3; j++) *out++ = (uint8_t)(pixel >> 8 * j);
+    }
+}
+
+// A few lines of the oldest still that needs them. The previews come first: with its
+// preview a still is a complete DNG, which Review can show. False if nothing is left.
+static bool develop_next(void)
+{
+    int slot = -1;
+    for (int i = 0; i < SHOT_MOST; i++)
+        if (SHOTS->each[i].state == SHOT_TAKEN && SHOTS->each[i].preview < KZ_PREVIEW_H &&
+            (slot < 0 || (int32_t)(SHOTS->each[i].order - SHOTS->each[slot].order) < 0)) slot = i;
+    if (slot < 0) slot = shot_oldest(SHOT_TAKEN);
+    if (slot < 0) return false;
+    volatile struct shot *s = &SHOTS->each[slot];
+    struct kz_dng photo = s->photo;
+    uint32_t raw = shot_raw(slot), file = shot_jpeg(slot);
+    if (developer.order != s->order) {
+        develop_flush();                    // the sensor's data is new, but not in the cache
+        kz_dng_gains(&photo, developer.gains);
+        develop_start(&developer.light, &looks[photo.look], developer.gains);
+        developer.order = s->order;
+    }
+    if (s->preview < KZ_PREVIEW_H) {
+        develop_preview(raw, s->preview, photo.look);
+        if (s->preview + 1 == KZ_PREVIEW_H) {
+            kz_dng_header((uint8_t *)raw, &photo);
+            develop_flush();
+        }
+        s->preview++;
+        return true;
+    }
+    struct sample_lines *lines = (struct sample_lines *)SHOT_LINES;
+    uint8_t *end = (uint8_t *)(file + JPEG_STEP);
+    if (s->files == 1) {
+        s->state = SHOT_READY;
+        return true;
+    }
+    if (!s->rows) {
+        uint8_t *to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
+                                    &developer.encoder, lines->luma[0]);
+        if (!to || !kz_encode_start(&developer.encoder, to, end, KZ_PHOTO_W, KZ_PHOTO_H, s->coarse, RESTART_UNITS)) {
+            s->files = 1;                   // the DNG has everything too
+            return true;
+        }
+    }
+    unsigned y = KZ_CROP_Y + 8 * s->rows;
+    const uint16_t *in = (const uint16_t *)(raw + KZ_DNG_RAW) + y * KZ_RAW_W + KZ_CROP_X;
+    for (unsigned i = 0; i < 8; i++, in += KZ_RAW_W)
+        develop_row(&developer.light, in, KZ_RAW_W, KZ_RAW_TOP + y + i, KZ_PHOTO_W, lines->luma[i], lines->blue[i], lines->red[i]);
+    if (!kz_encode_row(&developer.encoder, lines->luma[0], lines->blue[0], lines->red[0], KZ_PHOTO_W, KZ_PHOTO_W / 2)) {
+        s->rows = 0;                        // too long: again with coarser steps
+        if (++s->coarse > KZ_ENCODE_COARSEST) s->files = 1;
+        return true;
+    }
+    if (++s->rows == UNIT_ROWS) {
+        s->bytes = (uint32_t)(kz_encode_end(&developer.encoder) - (uint8_t *)file);
+        develop_flush();
+        s->state = SHOT_READY;
+    }
+    return true;
+}
+
+// In Kaizen's task with Fuji running, after Kaizen has left for good: what is still
+// undeveloped then. Half of the time goes to Fuji.
+static void fuji_delay(uint32_t ticks);
+static void develop_rest(void)
+{
+    develop_flush();
+    for (bool more = true; more; fuji_delay(1))
+        for (uint32_t began = TICKS_CORE0; more && TICKS_CORE0 - began < 10;) more = develop_next();
+    develop_flush();
+}
+
+// On core 1, with its interrupts off.
+static void develop_work(void)
+{
+    develop_flush();
+    while (!SHOTS->stop && develop_next()) {}
+    develop_flush();
+}
+
+static bool develop_busy(void) { return SECOND->work != 0; }
+
+static void develop_service(void)
+{
+    if (develop_busy() || shot_oldest(SHOT_TAKEN) < 0) return;
+    SHOTS->stop = 0;
+    SECOND->stack = (uint32_t)(developer.stack + sizeof developer.stack / 4);
+    barrier();
+    SECOND->work = (uint32_t)develop_work;
+    barrier();
+}
+
+// Before core 1 goes back to Fuji. The work goes on later where it stopped.
+static bool develop_pause(uint32_t per_ms)
+{
+    struct clock c = start_clock(per_ms);
+    SHOTS->stop = 1;
+    barrier();
+    while (develop_busy())
+        if (tick(&c) > 1000) return false;
+    return true;
+}
