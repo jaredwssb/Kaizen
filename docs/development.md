@@ -148,7 +148,8 @@ beside this repository and ignored build products under `build/kaizen/`.
   unplugging or a silent host gives the camera back, and Fuji's software carries
   on. The shutter does too, until the photo is taken; then Kaizen comes back, unless
   `stop` says otherwise meanwhile. Between photos it is one small task of its own
-  among Fuji's (`fuji.h`). `link.h` is its USB connection. The hardware
+  among Fuji's (`fuji.h`), and `photo.h` gives the photo Kaizen's look: a detour in
+  Fuji's code in RAM, there from the shutter until Kaizen is back. `link.h` is its USB connection. The hardware
   keeps the live picture moving by itself; `exposure.h` holds its brightness with
   the sensor's gain at 1/100 s, then with a shorter time in bright light or a
   longer one, up to the 1/55 s frame, in the dark. `look.h` colors it: turning

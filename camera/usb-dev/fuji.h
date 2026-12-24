@@ -45,9 +45,11 @@ static uint32_t fuji_core(void)
     return core;
 }
 
-static void fuji_loop(uint32_t word)                    /* on core 0, which runs that task */
+#define FUJI_BRANCH(to, at) (0xea000000u | (((uint32_t)(to) - (at) - 8) >> 2 & 0xffffff))
+
+static void fuji_code(volatile uint32_t *at, uint32_t word)     /* for core 0, where both detours are */
 {
-    FUJI_LOOP = word;
+    *at = word;
     barrier();
     __asm__ volatile("mcr p15, 0, %0, c7, c5, 0\n mcr p15, 0, %0, c7, c5, 6\n dsb\n isb" :: "r"(0) : "memory");
 }
@@ -79,12 +81,12 @@ static void fuji_apply(void)
 /* Send Fuji's UI task through the detour. On core 0, with nothing else running. */
 static void fuji_send(void)
 {
-    fuji_loop(0xea000000 | (((uint32_t)fuji_detour - 0xf9ecf4 - 8) >> 2 & 0xffffff));
+    fuji_code(&FUJI_LOOP, FUJI_BRANCH(fuji_detour, 0xf9ecf4));
 }
 
 __attribute__((used)) void fuji_visit(void)
 {
-    fuji_loop(FUJI_LOOP_WORD);
+    fuji_code(&FUJI_LOOP, FUJI_LOOP_WORD);
     if (fuji.state == FUJI_WAITING)
         fuji_apply();
 }
@@ -131,7 +133,7 @@ static void fuji_wait(void)
     for (int i = 0; i < 200 && fuji.state == FUJI_WAITING; i++) fuji_delay(1);
     __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(cpsr) :: "memory");
     if (fuji.state == FUJI_WAITING) {
-        fuji_loop(FUJI_LOOP_WORD);
+        fuji_code(&FUJI_LOOP, FUJI_LOOP_WORD);
         fuji.state = FUJI_WITHDRAWN;
     }
     __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");

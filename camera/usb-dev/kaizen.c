@@ -24,11 +24,13 @@ struct kz_state {
     uint32_t given, given_away;     /* enum fuji_give: ISO and timer to Fuji's settings; on another core */
     uint32_t stay;                  /* in: come back after a photo */
     uint32_t returns, trouble;              /* times it came back; exposure_trouble() */
+    uint32_t photos;                        /* that got Kaizen's look */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
 #define STACK_TOP 0x3f0000
 #include "fuji.h"
+#include "photo.h"
 #define VECTOR(n) REG(0x20u + 4 * (n))      /* 1 undefined, 2 SVC, 3 prefetch abort, 4 data abort */
 
 static struct link usb;
@@ -314,6 +316,7 @@ static bool session(bool again)
     VECTOR(3) = (uint32_t)kz_prefetch_abort;
     VECTOR(4) = (uint32_t)kz_data_abort;
     barrier();
+    photo_end();
     link_irq(false);
     registers(STATE->usb_before);
     now = start_clock(STATE->per_ms);
@@ -339,6 +342,8 @@ static bool session(bool again)
     if (STATE->ui && !STATE->crashes) {
         kept_look = ui.menu.committed[KZ_LOOK];
         fuji_leave(&ui);
+        if (STATE->stay && STATE->reason == KZ_SHUTTER)
+            photo_begin(kept_look);
     }
     STATE->second = release_second(STATE->per_ms, 100);
     barrier();
@@ -365,6 +370,16 @@ static void kz_task(void)
         if (!fuji_wait_quiet())
             break;
         session(true);                      /* or later, if Fuji was busy after all */
+    }
+    while (photo_waits()) {                  /* nothing of Kaizen stays behind */
+        uint32_t cpsr;
+        if (stop_second(STATE->per_ms, 200) == SECOND_OK) {
+            __asm__ volatile("mrs %0, cpsr\n cpsid i" : "=r"(cpsr) :: "memory");
+            photo_end();
+            __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+            release_second(STATE->per_ms, 100);
+        }
+        fuji_delay(1);
     }
     fuji_task_end(KZ_GONE);
 }

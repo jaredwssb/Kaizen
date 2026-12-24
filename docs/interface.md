@@ -54,6 +54,7 @@ Timeless and functional, without belonging to a period or style.
 | Shoot line: speed dial, compensation, ISO, timer, look | works on the camera |
 | Q with its three rows, up and down | works on the camera |
 | Looks and compensation in the live picture | work; daylight untested |
+| Look in the photo | emulator only; JPEG, at a dynamic range of 100 % |
 | Live picture as bright as the photo will be | emulator only; follows the speed dial and ISO |
 | ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings |
 | Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
@@ -77,14 +78,15 @@ Fuji's software takes the photos for now. Kaizen's own pipeline replaces it late
 This runs in the emulator, with single JPEGs. RAW, bursts, long exposures and the
 real camera are untested.
 
-ISO and timer reach the photo as Fuji's own settings. The look does not yet: the
-photo engine takes the same look values as the live picture in another block, but Fuji fills that block for
-every shot, so this needs a way in.
+ISO and timer reach the photo as Fuji's own settings. The look does too: the photo
+engine takes the same values as the live picture, and Kaizen puts them in just before
+Fuji starts it. Only the JPEG gets the look; RAW data stays as it is. The looks
+expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out dark.
 
 ## Order of work
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
-2. **Kaizen's look in that photo.**
+2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
 3. **Review**, with the grid. **Then Setup.**
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.**
