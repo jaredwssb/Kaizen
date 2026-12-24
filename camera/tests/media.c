@@ -94,19 +94,20 @@ static void loading(void)
 int test_media(void)
 {
     struct kz_store store = {{0, 0}};
-    struct kz_preferences restored = {0};
+    struct kz_preferences restored = {0}, before = {0};
     assert(!kz_restore(&store, &restored));
     for (int i = 0; i < 520; i++) {
-        struct kz_preferences p = {i % 3, i % 5 - 2};
+        struct kz_preferences p = {i % 3, i % 5 - 2, i / 7 % 5};
         unsigned slot = kz_save(&store, p);
         assert(kz_restore(&store, &restored));
-        assert(restored.files == p.files && restored.brightness == p.brightness);
+        assert(kz_same_preferences(restored, p));
         if (i) {
             struct kz_store broken = store;
             broken.slot[slot] ^= 0x8000u;
             assert(kz_restore(&broken, &restored));
-            assert(restored.files == (i-1) % 3 && restored.brightness == (i-1) % 5 - 2);
+            assert(kz_same_preferences(restored, before));
         }
+        before = p;
     }
     boot[12] = 2;
     boot[13] = boot[14] = boot[16] = 1;

@@ -83,6 +83,9 @@ static struct kz_dials ui_top(struct kz_dials was)
 }
 
 static uint8_t auto_iso = 5;                /* how far Fuji's Auto goes: from 1 for 400 to 5 for 6400 */
+#ifdef KZ_XE2_EMULATOR
+static uint8_t auto_slowest = 5;            /* the time it does not exceed before that: 0 for 1/4 to 14 for 1/500 s */
+#endif
 
 /* What the photo can get with these dials and this ISO: one amount of light when neither is
  * automatic. The lens has no contacts, so its aperture is in the live picture already. */
@@ -148,6 +151,7 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
     // X-E2 UI_SETP_LCD_BRIGHTNESS stores its menu key in the low nibble.
     int lcd = (*(volatile uint8_t *)0x40cb6906u & 15) - 5;
     u->brightness = u->views.kept.brightness = lcd < -2 ? -2 : lcd > 2 ? 2 : lcd;
+    u->views.kept.auto_iso = auto_iso - 1;
 #endif
     look_start(&u->look);
     if (u->look.on && look) {

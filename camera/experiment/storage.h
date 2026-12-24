@@ -37,7 +37,7 @@ static void navigate(enum kz_control key)
         mount_error = !kz_scan(&card, read_sector, NULL, board->capacity);
     struct kz_preferences before = views.kept;
     if (!kz_navigate(&views, &menu, key, card.count)) kz_menu_press(&menu, key);
-    if (before.files != views.kept.files || before.brightness != views.kept.brightness) {
+    if (!kz_same_preferences(before, views.kept)) {
         unsigned i = kz_save(&prefs, views.kept);
         board->preferences[i] = prefs.slot[i];
         if (board->preferences[i] != prefs.slot[i]) {

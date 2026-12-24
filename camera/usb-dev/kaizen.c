@@ -254,7 +254,8 @@ __attribute__((used)) void kz_loop(void)
                 why = KZ_SHUTTER;
                 since_ms = tick(&now);
             }
-            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness)) {
+            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness ||
+                         ui.views.kept.auto_iso + 1 != auto_iso)) {
                 why = KZ_SETUP_CHANGED;
                 since_ms = ms;
             }

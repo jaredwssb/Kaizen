@@ -256,7 +256,7 @@ uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.
   abandons playback if pressed. Decoding is synchronous in this isolated
   guest. A resident camera integration will need scheduling, a real SD
   interface and coordination with Fuji's filesystem.
-- Two simulated nonvolatile words keep file type and brightness across
+- Two simulated nonvolatile words keep file type, brightness and the Auto ISO limit across
   fresh CPU instances within a run. On OK, the guest updates the older
   slot and checks readback. BACK and shutter leave storage untouched.
   Tests exercise rejected writes, damaged records and generation rollover.
@@ -271,7 +271,8 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `review`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`, `handoff`, `timers`,
+`both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
+`auto-limit`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card` and `still-failure`. Each starts with a fresh virtual board.
@@ -330,7 +331,14 @@ keys 3 to 7 around the default of 5. Values beyond that range display at
 the nearest endpoint and stay untouched when changing file type alone.
 This checks firmware state. Physical panel luminance remains unverified.
 
-The restart test confirms RAW and LCD +2 together, then lets Fuji take a
+Setup also has the limit of Auto ISO, from 400 to 6400. It belongs to the one of Fuji's AUTO1,
+AUTO2 and AUTO3 that Kaizen uses. While Auto is on, Fuji gets it as from its own menu, and the
+shutter button waits until the recorder has it. Otherwise it is only remembered for the next time.
+The `auto-limit` test changes it both ways, presses the shutter right after OK and compares Fuji's
+photos with Kaizen's stills at the limit. It also gives AUTO1 a slowest shutter speed of 1/250 s, which both
+then use with the speed dial at A.
+
+The restart test confirms RAW, LCD +2 and an Auto ISO limit of 3200 together, then lets Fuji take a
 photo. Fn2 exits Kaizen before the checked stock power-off sequence runs.
 Only the emulated NAND and SD media carry over to a fresh board. The runner
 checks both settings before loading Kaizen again. It compares the retained
@@ -512,8 +520,8 @@ Limits:
   build. Before, at most the first change after the start reached Fuji's photos.
 - Auto in Kaizen is the one of Fuji's AUTO1, AUTO2 and AUTO3 that was used last, up to its limit:
   800, 1600 and 3200 unless they were changed. The live picture and Kaizen's own stills stop there
-  too. The lowest ISO and the slowest shutter speed that belong to those settings only count in
-  Fuji's photos. Kaizen has no way to change them yet.
+  too. Setup changes this limit. The slowest shutter speed of that setting counts for Kaizen's stills
+  as well, but Kaizen has no way to change it. The lowest ISO only counts in Fuji's photos.
 - White balance is that of the live picture. Fuji measures again for the photo,
   so the two differ: red and blue 547 and 606 against 595 and 539 at 1/15 s.
 - With automatic exposure, Kaizen chose about 1/25 s where Fuji chose 1/30 s.

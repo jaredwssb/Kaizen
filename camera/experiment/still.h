@@ -166,17 +166,19 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
         [KZ_SPEED_4] = 11786, [KZ_SPEED_8] = 5893, [KZ_SPEED_15] = 3136, [KZ_SPEED_30] = 1568,
         [KZ_SPEED_60] = 784, [KZ_SPEED_125] = 392, [KZ_SPEED_180] = 260, [KZ_SPEED_250] = 188,
         [KZ_SPEED_500] = 94, [KZ_SPEED_1000] = 47, [KZ_SPEED_2000] = 23, [KZ_SPEED_4000] = 12 };
-    enum { SLOW = 784 /* longer only without more gain */ };
+    // Fuji's list of the slowest times for Auto ISO. Longer only without more gain.
+    static const uint16_t slowest[15] = { 11786, 5893, 3136, 1568, 1179, 784, 589, 471, 392, 295, 236, 188, 147, 118, 94 };
     unsigned speed = u->dials.speed, choice = u->menu.committed[KZ_ISO];
+    uint32_t slow = slowest[auto_slowest];
     uint32_t iso = choice ? 100u << choice : 200, most = 200u << auto_iso, lines = dial[speed < KZ_SPEED_COUNT ? speed : 0];
     if (!lines && speed != KZ_SPEED_A) return false;                    /* B and T */
     // One second at ISO 200 is LIGHT_SECOND, or 47143 lines. In 1/16 of a line:
     uint32_t wanted = divide(divide(e->lines * 16 * REST_MOST, e->rest) * 241, 90);
     if (speed == KZ_SPEED_A) {
         lines = divide(wanted * 200, iso * 16);
-        if (!choice && lines > SLOW) {
+        if (!choice && lines > slow) {
             lines = divide(wanted * 200, most * 16);
-            if (lines < SLOW) lines = SLOW;
+            if (lines < slow) lines = slow;
         }
         if (lines < dial[KZ_SPEED_4000]) lines = dial[KZ_SPEED_4000];
         if (lines > dial[KZ_SPEED_4]) lines = dial[KZ_SPEED_4];

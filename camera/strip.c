@@ -250,18 +250,23 @@ bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out)
     scratch.writes = 0;
     struct brush b = {out, &scratch};
     if (v->view == KZ_SETUP) {
-        static const char *const names[] = {"Files", "Screen brightness", "Format card", "Connect to app", "About"};
+        static const char *const names[KZ_SET_LINES] = {
+            "Files", "Screen brightness", "Auto ISO limit", "Format card", "Connect to app", "About"};
         static const char *const files[] = {"JPEG", "RAW", "RAW + JPEG"};
         static const char *const levels[] = {"-2", "-1", "Normal", "+1", "+2"};
-        if (v->trial.files > 2 || v->trial.brightness < -2 || v->trial.brightness > 2 || v->line >= 5)
+        if (v->trial.files > 2 || v->trial.brightness < -2 || v->trial.brightness > 2 || v->trial.auto_iso > 4 ||
+            v->line >= KZ_SET_LINES)
             return false;
-        const char *values[] = {files[v->trial.files], levels[v->trial.brightness + 2],
-                                "Unavailable", "Unavailable", "Kaizen"};
+        // The limits are the last five choices of the ISO row.
+        const char *values[KZ_SET_LINES] = {files[v->trial.files], levels[v->trial.brightness + 2],
+                                            choices[KZ_ISO][KZ_ISO_COUNT - 5 + v->trial.auto_iso],
+                                            "Unavailable", "Unavailable", "Kaizen"};
         text(b, 24, 50, "Setup", white);
-        for (int i = 0; i < 5; i++) {
-            int y = 130 + 64 * i;
-            bool changed = (i == 0 && v->trial.files != v->kept.files) ||
-                           (i == 1 && v->trial.brightness != v->kept.brightness);
+        for (int i = 0; i < KZ_SET_LINES; i++) {
+            int y = 118 + 56 * i;
+            bool changed = (i == KZ_SET_FILES && v->trial.files != v->kept.files) ||
+                           (i == KZ_SET_BRIGHTNESS && v->trial.brightness != v->kept.brightness) ||
+                           (i == KZ_SET_AUTO_ISO && v->trial.auto_iso != v->kept.auto_iso);
             const uint32_t *ink = i == v->line ? white : gray;
             text(b, 24, y, names[i], ink);
             text(b, 696 - width(values[i]), y, values[i], changed ? orange : ink);

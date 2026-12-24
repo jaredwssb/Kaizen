@@ -1,5 +1,11 @@
 #include "views.h"
 
+// One step along a scale with ends.
+static int step(int value, int turn, int least, int most)
+{
+    return value + turn < least || value + turn > most ? value : value + turn;
+}
+
 bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control key, uint16_t count)
 {
     v->error = KZ_NO_ERROR;
@@ -28,18 +34,19 @@ bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control
         if (key == KZ_DISP_BACK) {
             v->trial = v->kept;
             v->view = KZ_LIVE;
-        } else if (ok && v->line == 4) {
+        } else if (ok && v->line == KZ_SET_ABOUT) {
             v->view = KZ_INFO;
-        } else if (ok && v->line < 2) {
+        } else if (ok && v->line < KZ_SET_FORMAT) {
             v->kept = v->trial;
             v->view = KZ_LIVE;
-        } else if (vertical && v->line + vertical >= 0 && v->line + vertical < 5) {
-            v->line += vertical;
-        } else if (turn && v->line < 2) {
-            if (v->line == 0 && v->trial.files + turn >= 0 && v->trial.files + turn <= 2)
-                v->trial.files += turn;
-            if (v->line == 1 && v->trial.brightness + turn >= -2 && v->trial.brightness + turn <= 2)
-                v->trial.brightness += turn;
+        } else if (vertical) {
+            v->line = (uint8_t)step(v->line, vertical, 0, KZ_SET_LINES - 1);
+        } else if (v->line == KZ_SET_FILES) {
+            v->trial.files = (uint8_t)step(v->trial.files, turn, 0, 2);
+        } else if (v->line == KZ_SET_BRIGHTNESS) {
+            v->trial.brightness = (int8_t)step(v->trial.brightness, turn, -2, 2);
+        } else if (v->line == KZ_SET_AUTO_ISO) {
+            v->trial.auto_iso = (uint8_t)step(v->trial.auto_iso, turn, 0, 4);
         }
         break;
     case KZ_INFO:

@@ -11,6 +11,11 @@ __attribute__((used)) void launch_resident(void)
     set_option(0xab, 0); // Release without a lens.
     if (*(volatile uint32_t *)0x40393000 == 1)
         set_option(612, 1); // Electronic shutter for the continuous-drive rehearsal.
+    uint32_t slowest = *(volatile uint32_t *)0x40393008;
+    if (slowest) { // For Auto ISO: a menu key and one, so 1 is 1/500 s.
+        set_option(0x1d7, 28);
+        set_option(0x1fa, slowest - 1);
+    }
     apply();
     *(volatile uint32_t *)0x40393004 = 100 + start(0);
 }

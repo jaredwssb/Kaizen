@@ -8,12 +8,18 @@ enum { KZ_COLUMNS = 4, KZ_PAGE = 12, KZ_DISPLAY_H = 480 };
 struct kz_preferences {
     uint8_t files; // JPEG, RAW, both.
     int8_t brightness; // -2 to +2.
+    uint8_t auto_iso; // How far Auto goes: from 0 for 400 to 4 for 6400.
 };
+enum kz_setup { KZ_SET_FILES, KZ_SET_BRIGHTNESS, KZ_SET_AUTO_ISO, KZ_SET_FORMAT, KZ_SET_CONNECT, KZ_SET_ABOUT, KZ_SET_LINES };
+static inline bool kz_same_preferences(struct kz_preferences a, struct kz_preferences b)
+{
+    return a.files == b.files && a.brightness == b.brightness && a.auto_iso == b.auto_iso;
+}
 struct kz_views {
     enum kz_view view;
     enum { KZ_NO_ERROR, KZ_CARD_FAILED, KZ_PHOTO_FAILED, KZ_SAVE_FAILED } error;
     uint16_t index, count; // Newest first. Stable for one Review session.
-    uint8_t line;
+    uint8_t line; // Of Setup, enum kz_setup.
     struct kz_preferences kept, trial;
 };
 

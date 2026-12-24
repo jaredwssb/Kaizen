@@ -6,14 +6,16 @@
 enum { FUJI_TASKS = 0x70, FUJI_TASKS_END = 0x79 };              /* Fuji uses the ones below */
 #define FUJI_LOOP_WORD 0xeaffff23u
 #define FUJI_LOOP REG(0x40f9ecf4u)                      /* "b 0xf9e988", after an event is handled */
-enum { FUJI_SET_LCD = 52, FUJI_SET_QUALITY = 398, FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2 };
+enum { FUJI_SET_LCD = 52, FUJI_SET_QUALITY = 398, FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2,
+       FUJI_SET_AUTO_ISO = 0x1ed /* how far it goes */ };
 enum fuji_give { FUJI_NOTHING, FUJI_WAITING, FUJI_WORKING, FUJI_GIVEN, FUJI_WITHDRAWN, FUJI_UNKNOWN_CODE };
 
 static struct {
     volatile uint32_t state;
     uint32_t home, core;                                /* which core it was given on, and taken on */
-    uint32_t count, setting[4], code[4];
+    uint32_t count, setting[5], code[5];
     uint32_t task;
+    bool light;                                         /* the recorder has to hear of a new ISO or limit */
 } fuji;
 #define FUJI_MODE REG(0xcd46dc)                         /* 3: shooting. Read as this task does, cached */
 #define FUJI_RECORD_MODE REG(0xcbf104)
@@ -74,6 +76,10 @@ static void fuji_ask(void)
     if (key - 28 < 3) fuji_auto = key;
     uint32_t most = ((uint32_t (*)(uint32_t, uint32_t))0x9112a8)(mode, fuji_auto - 28);
     auto_iso = most >= 1 && most <= 5 ? (uint8_t)most : 5;
+#ifdef KZ_XE2_EMULATOR
+    uint32_t slowest = ((uint32_t (*)(uint32_t, uint32_t))0x911350)(mode, fuji_auto - 28);
+    auto_slowest = slowest <= 14 ? (uint8_t)slowest : 5;
+#endif
 }
 
 static uint32_t fuji_key(uint32_t setting, uint32_t code)
@@ -83,6 +89,20 @@ static uint32_t fuji_key(uint32_t setting, uint32_t code)
     return ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8a1790)(setting, code, 3, 0);
 }
 
+#ifdef KZ_XE2_EMULATOR
+/* Fuji's menu changes the limit of the Auto ISO in use. For the one that is only going to be used
+ * again later, this is the part of it that remembers. */
+static void fuji_limit(uint32_t code)
+{
+    uint32_t (*map)(uint32_t, uint32_t, uint32_t, uint32_t) = (void *)0x8a1790;
+    uint32_t mode = FUJI_RECORD_MODE;
+    if (((uint32_t (*)(uint32_t))0x911814)(mode) == fuji_auto)
+        ((void (*)(uint32_t, uint32_t))0x10978e4)(FUJI_SET_AUTO_ISO, map(FUJI_SET_AUTO_ISO, code, 3, 0));
+    else
+        ((void (*)(uint32_t, uint32_t, uint32_t))0x911308)(mode, fuji_auto - 28, map(FUJI_SET_AUTO_ISO, code, 3, 1));
+}
+#endif
+
 static void fuji_apply(void)
 {
     void (*apply)(uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t))0x10978e4;
@@ -91,6 +111,10 @@ static void fuji_apply(void)
     fuji.state = FUJI_WORKING;
     fuji.core = fuji_core();
     for (uint32_t i = 0; i < fuji.count; i++)
+#ifdef KZ_XE2_EMULATOR
+        if (fuji.setting[i] == FUJI_SET_AUTO_ISO) fuji_limit(fuji.code[i]);
+        else
+#endif
         apply(fuji.setting[i], fuji_key(fuji.setting[i], fuji.code[i]));
     use();
     fuji.state = FUJI_GIVEN;
@@ -126,6 +150,12 @@ static void fuji_leave(const struct ui *u)
         fuji.code[fuji.count++] = timers[timer];
     }
 #ifdef KZ_XE2_EMULATOR
+    fuji.light = fuji.count && fuji.setting[0] == FUJI_SET_ISO;
+    if (u->views.kept.auto_iso + 1 != auto_iso) {       /* after the ISO, which can bring Auto back */
+        fuji.setting[fuji.count] = FUJI_SET_AUTO_ISO;
+        fuji.code[fuji.count++] = u->views.kept.auto_iso + 1;
+        fuji.light = true;
+    }
     if (u->views.kept.brightness != u->brightness) {
         fuji.setting[fuji.count] = FUJI_SET_LCD;
         fuji.code[fuji.count++] = 5 + u->views.kept.brightness;
@@ -186,7 +216,7 @@ static uint32_t fuji_held;              /* the lines */
 
 static void fuji_hold_shutter(void)     /* with Fuji paused, after fuji_leave() */
 {
-    fuji_held = fuji.state == FUJI_WAITING && fuji.setting[0] == FUJI_SET_ISO ? LINES_ON & SHUTTER_LINES : 0;
+    fuji_held = fuji.state == FUJI_WAITING && fuji.light ? LINES_ON & SHUTTER_LINES : 0;
     if (fuji_held) LINES_OFF = fuji_held;
 }
 static void fuji_free_shutter(void)     /* with Fuji running, after fuji_wait() */
