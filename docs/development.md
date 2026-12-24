@@ -271,7 +271,7 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `brightness`, `restart`, `long`, `preview`, `auto-iso`, `handoff`, `timers`,
+`both`, `review`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card` and `still-failure`. Each starts with a fresh virtual board.
@@ -292,10 +292,23 @@ controller and polls it synchronously with a timeout. It samples controls
 between sectors so a shutter press can interrupt decoding.
 Physical DMA coherency, card removal and recovery on a real bus remain untested.
 
-Play shows a thumbnail first, then refines the image. In the emulator a
-4896 × 3264 JPEG shows its thumbnail after 0.1 s and is sharp after 1.4 s with
-3.6 MB or 1.7 s with 5.3 MB. Its 1:1 crop takes 0.25 s. The camera's memory and card are slower
-than the emulated ones, by how much is not known yet. RAW review
+Play shows a thumbnail first, then the sharp picture. As Fuji's playback does, Kaizen
+loads the whole JPEG into RAM, has Fuji's [decoder](../camera/xe2/processor.h) open it at full
+size and the scaler make it fit the screen. The open picture stays in a free place for a still,
+so 100% and back need neither the card nor the decoder. The `review` test compares all 74 register
+writes for a photo with those of Fuji's playback, for a JPEG and for the preview of a RAF:
+apart from the places in RAM, and a few bytes that Fuji counts in front of a RAF's preview, they
+are the same and in the same order.
+
+In the emulator a 4896 × 3264 JPEG with 5.3 MB shows its thumbnail 0.07 s after Play is
+pressed and is sharp after 0.11 s. Fuji's own playback takes 0.5 and 0.6 s. The camera's memory
+and card are slower than the emulated ones, and the emulated hardware takes only a nominal
+time, so these numbers will be higher there. The decoder gets files that are 4:2:2 and in
+whole blocks, as Fuji's cameras make them. Kaizen decodes others itself, as well as all files
+when no place for a still is free or the hardware has failed twice in a row. That takes 1.4 s
+with 3.6 MB or 1.8 s with 5.3 MB, and 0.25 s for the 1:1 crop. The `review-others` test opens
+4:2:0, gray and panoramic files that way. Square and 16:9 photos are still stretched to the
+shape of the screen, with and without the hardware. RAW review
 uses the 1920 × 1280 JPEG embedded in the RAF, including for the 1:1 crop.
 A JPEG and RAF with the same folder and frame number share one slot, with
 the standalone JPEG preferred. The runner compares the panel against Pillow

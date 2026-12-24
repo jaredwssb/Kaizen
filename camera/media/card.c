@@ -218,3 +218,31 @@ bool kz_skip(struct kz_stream *s, uint32_t n)
     n %= KZ_SECTOR;
     return kz_read(s, 0, n) == n;
 }
+
+uint8_t *kz_load(struct kz_stream *s, uint8_t *to, uint32_t room, kz_read_run run)
+{
+    struct kz_card *c = s->card;
+    uint32_t here = KZ_SECTOR - s->pos, size = s->remaining;
+    s->remaining = 0;
+    if (here > size) here = size;
+    uint32_t left = (size - here + KZ_SECTOR - 1) / KZ_SECTOR;
+    if (s->memory || left > room / KZ_SECTOR) return 0;
+    uint8_t *start = to - here;
+    for (unsigned i = 0; i < here; i++) start[i] = s->block[s->pos + i];
+    while (left) {
+        if (s->sector == c->per_cluster) {
+            s->cluster = next(c, s->cluster);
+            s->sector = 0;
+        }
+        if (!valid(c, s->cluster)) return 0;
+        uint32_t sector = c->data + (s->cluster - 2) * c->per_cluster + s->sector, count = c->per_cluster - s->sector;
+        s->sector = c->per_cluster;
+        for (; count < left && next(c, s->cluster) == s->cluster + 1 && valid(c, s->cluster + 1); s->cluster++)
+            count += c->per_cluster;
+        if (count > left) count = left;
+        if (!run(c->device, sector, count, to)) return 0;
+        to += count * KZ_SECTOR;
+        left -= count;
+    }
+    return start;
+}

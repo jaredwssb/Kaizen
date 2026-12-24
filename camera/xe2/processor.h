@@ -2,10 +2,10 @@
 #define KAIZEN_XE2_PROCESSOR_H
 // Fuji's hardware for a photo, driven without Fuji's software. One block repairs samples of the
 // sensor's mosaic. The still processor makes a picture of it. The JPEG encoder gets that picture through the scaler, which
-// leaves its size alone. The order of clocks and registers and all values are those of 4.11 for
+// leaves its size alone. For Review the decoder opens a JPEG and the scaler makes it smaller. The order of clocks and registers and all values are those of 4.11 for
 // a photo at dynamic range 100 and Fuji's normal noise reduction and sharpness, except for the
 // white balance and the look. Only while Fuji is stopped and has no photo of its own under way.
-// Needs REG(), barrier() and the clock of machine.h, and the looks of color.h.
+// Needs REG(), barrier() and the clock of machine.h, divide() of exposure.h and the looks of color.h.
 #include "../media/dng.h"
 #include "repair.h"
 
@@ -23,9 +23,10 @@ _Static_assert(KZ_CROP_X * 2 + KZ_PHOTO_W == PROCESSOR_IN_W && KZ_CROP_Y * 2 + K
 #define STILLS(at) REG(0xfff40000u + (at))
 #define SCALER(at) REG(0xfff65000u + (at))
 #define ENCODER(at) REG(0xfff62000u + (at))
+#define DECODER(at) REG(0xfff63000u + (at))
 #define CLOCKS(at) REG(0xfff88000u + (at))
 #define PAST_CACHE(at) ((at) | 0x40000000u)
-// These pull lines 49, 61 and 77 of Fuji's core. Writing ones forgets that they did.
+// These pull lines 49 and 61, and 74, 76 and 77 of Fuji's core. Writing ones forgets that they did.
 #define PROCESSOR_WAITS REG(0xfffb30e4)
 #define ENCODER_WAITS REG(0xfffb30e8)
 
@@ -277,18 +278,82 @@ static bool processor_develop(uint32_t raw, const struct kz_dng *photo, uint32_t
     return done;
 }
 
-static bool encoder_reset(uint32_t per_ms)
+// The scaler, the encoder and the decoder share clocks. These two are off while they work.
+static void codec_clocks(uint32_t bit, uint32_t was[2])
 {
-    ENCODER(0x118) = 1;
-    if (!processor_wait(&ENCODER(0x24), 0x10000, 0x10000, per_ms)) return false;
-    ENCODER(0x24) = 0x10000;
-    ENCODER(0) = 0x100;
-    return processor_wait(&ENCODER(0), 0x100, 0, per_ms);
+    was[0] = CLOCKS(0x14);
+    was[1] = CLOCKS(0x18);
+    CLOCKS(0x14) = 0;
+    CLOCKS(0x18) = 0;
+    CLOCKS(0x30) |= bit;
 }
+static void codec_clocks_back(const uint32_t was[2])
+{
+    CLOCKS(0x30) &= ~(1u << 8);
+    CLOCKS(0x30) &= ~(1u << 7);
+    CLOCKS(0x14) = was[0];
+    CLOCKS(0x18) = was[1];
+}
+
+// The encoder and the decoder start and end alike. `events` is where each tells what happened.
+static bool codec_reset(uint32_t base, uint32_t events, uint32_t per_ms)
+{
+    REG(base + 0x118) = 1;
+    if (!processor_wait(&REG(base + events), 0x10000, 0x10000, per_ms)) return false;
+    REG(base + events) = 0x10000;
+    REG(base) = 0x100;
+    return processor_wait(&REG(base), 0x100, 0, per_ms);
+}
+#define encoder_reset(per_ms) codec_reset(0xfff62000, 0x24, per_ms)
+#define decoder_reset(per_ms) codec_reset(0xfff63000, 0x04, per_ms)
+
 static bool scaler_stop(uint32_t per_ms)
 {
     SCALER(0) = 0;
     return processor_wait(&SCALER(0), 0x10000, 0x10000, per_ms);
+}
+
+// How to get from w x h to tw x th: how often the scaler first halves both sides, and its
+// steps across and down in 1/4096 of a pixel. False if it cannot shrink that much.
+static bool scaler_plan(unsigned w, unsigned h, unsigned tw, unsigned th, uint32_t plan[3])
+{
+    unsigned skip = 0;
+    while (skip < 2 && w >> (skip + 1) >= tw && h >> (skip + 1) >= th) skip++;
+    plan[0] = skip;
+    plan[1] = divide(((w >> skip) - 1) << 12, tw - 1);
+    plan[2] = divide(((h >> skip) - 1) << 12, th - 1);
+    return plan[1] <= 5 << 11 && plan[2] < 0x4200;
+}
+
+// Pixels at `from`, w x h, become tw x th at `to`, or go to the encoder if that is 0. The
+// widths and `pitch`, from line to line, are multiples of 16.
+static bool scaler_setup(uint32_t from, unsigned pitch, unsigned w, unsigned h, uint32_t to, unsigned tw, unsigned th)
+{
+    uint32_t plan[3];
+    if (!scaler_plan(w, h, tw, th, plan)) return false;
+    uint32_t skip = plan[0], last = ((h >> skip) - 1) << skip << 16 | ((w >> skip) - 1) << skip;
+    SCALER(0x04) = to ? 0 : 0x40;
+    SCALER(0x34) = skip;
+    SCALER(0x38) = plan[1] == 0x1000 ? 0xfff : plan[1];
+    SCALER(0x3c) = plan[2] == 0x1000 ? 0xfff : plan[2];
+    SCALER(0x10) = from;
+    SCALER(0x14) = pitch;
+    SCALER(0x18) = h << 16 | w;
+    SCALER(0x1c) = to;
+    SCALER(0x20) = tw;
+    SCALER(0x24) = 0;
+    SCALER(0x28) = ((th + 7) & ~7u) << 16 | tw;
+    SCALER(0x2c) = skip == 2;
+    SCALER(0x30) = 0;
+    SCALER(0x50) = last;
+    SCALER(0x54) = (th - 1) << 16 | (tw - 1);
+    SCALER(0x40) = 0x1000;
+    SCALER(0x44) = 0x1000;
+    SCALER(0x48) = 0;
+    SCALER(0x4c) = 0x10001;
+    SCALER(0x58) = last;
+    for (uint32_t at = 0x60; at <= 0xd8; at += 4) SCALER(at) = 0x10000;
+    return true;
 }
 
 // The picture as a JPEG at `to`, a multiple of 16: all of the file from the tables to the end,
@@ -296,43 +361,19 @@ static bool scaler_stop(uint32_t per_ms)
 // file. Returns the bytes with those two, 0 if they are more than `room`, or below 0.
 static int32_t processor_encode(uint32_t to, uint32_t room, const uint8_t quantizers[2][64], uint32_t per_ms)
 {
-    uint32_t was[2] = { CLOCKS(0x14), CLOCKS(0x18) }, size = KZ_PHOTO_H << 16 | KZ_PHOTO_W;
-    uint32_t last = (KZ_PHOTO_H - 1) << 16 | (KZ_PHOTO_W - 1), status = 0;
+    uint32_t was[2], status = 0;
     int32_t bytes = -1;
-    CLOCKS(0x14) = 0;
-    CLOCKS(0x18) = 0;
-    CLOCKS(0x30) |= 1 << 8;
+    codec_clocks(1 << 8, was);
     bool fine = scaler_stop(per_ms);
     SCALER(0x144) = 0x3f;
     CLOCKS(0x30) |= 1 << 7;
-    fine = fine && encoder_reset(per_ms);
+    fine = fine && encoder_reset(per_ms) &&
+           scaler_setup(PROCESSOR_PICTURE, PROCESSOR_PITCH, KZ_PHOTO_W, KZ_PHOTO_H, 0, KZ_PHOTO_W, KZ_PHOTO_H);
     if (fine) {
-        SCALER(0x04) = 0x40;                            // to the encoder
-        SCALER(0x34) = 0;
-        SCALER(0x38) = 0xfff;                           // every pixel
-        SCALER(0x3c) = 0xfff;
-        SCALER(0x10) = PROCESSOR_PICTURE;
-        SCALER(0x14) = PROCESSOR_PITCH;
-        SCALER(0x18) = size;
-        SCALER(0x1c) = 0;
-        SCALER(0x20) = KZ_PHOTO_W;
-        SCALER(0x24) = 0;
-        SCALER(0x28) = size;
-        SCALER(0x2c) = 0;
-        SCALER(0x30) = 0;
-        SCALER(0x50) = last;
-        SCALER(0x54) = last;
-        SCALER(0x40) = 0x1000;
-        SCALER(0x44) = 0x1000;
-        SCALER(0x48) = 0;
-        SCALER(0x4c) = 0x10001;
-        SCALER(0x58) = last;
-        for (uint32_t at = 0x60; at <= 0xd8; at += 4) SCALER(at) = 0x10000;
-
         ENCODER(0) = 4;
         ENCODER(0x28) = 0xfd0000;
         ENCODER(0x40) = 1;
-        ENCODER(0x44) = size;
+        ENCODER(0x44) = KZ_PHOTO_H << 16 | KZ_PHOTO_W;
         ENCODER(0x48) = 0;
         ENCODER(0x4c) = 0;
         ENCODER(0x50) = 0;
@@ -362,13 +403,61 @@ static int32_t processor_encode(uint32_t to, uint32_t room, const uint8_t quanti
     }
     scaler_stop(per_ms);
     encoder_reset(per_ms);
-    CLOCKS(0x30) &= ~(1u << 8);
-    CLOCKS(0x30) &= ~(1u << 7);
-    CLOCKS(0x14) = was[0];
-    CLOCKS(0x18) = was[1];
+    codec_clocks_back(was);
     ENCODER_WAITS = 1 << 13;
     barrier();
     return bytes;
+}
+
+// The JPEG at `from`, a multiple of 128, becomes pixels at `to`, like PROCESSOR_PICTURE's. The
+// hardware reads the size from the file. Its lines are filled up to a multiple of 16 pixels.
+static bool processor_decode(uint32_t from, uint32_t bytes, uint32_t to, uint32_t room, uint32_t per_ms)
+{
+    uint32_t was[2], status = 0;
+    codec_clocks(1 << 7, was);
+    if (decoder_reset(per_ms)) {
+        DECODER(0x08) = 0xfd0020;
+        DECODER(0xa0) = 0;                              // at full size
+        DECODER(0x100) = PAST_CACHE(to);
+        DECODER(0x104) = room;
+        DECODER(0x10c) = PAST_CACHE(from);
+        DECODER(0x110) = bytes;
+        for (uint32_t at = 0x11c; at <= 0x128; at += 4) DECODER(at) = 0;
+        barrier();
+        DECODER(0) |= 1;
+        processor_wait(&DECODER(4), 0x10, 0x10, per_ms);
+        status = DECODER(4);
+        DECODER(4) = status;
+        DECODER(0x14) = DECODER(0x14);
+    }
+    bool done = decoder_reset(per_ms) && (status & 0x10);
+    codec_clocks_back(was);
+    ENCODER_WAITS = 1 << 12;
+    barrier();
+    return done;
+}
+
+// Pixels at `from`, w x h, become tw x th at `to`.
+static bool processor_shrink(uint32_t from, unsigned w, unsigned h, uint32_t to, unsigned tw, unsigned th, uint32_t per_ms)
+{
+    uint32_t was[2];
+    codec_clocks(1 << 8, was);
+    bool done = scaler_stop(per_ms);
+    SCALER(0x144) = 0x3f;
+    if (done && (done = scaler_setup(from, w, w, h, to, tw, th))) {
+        SCALER(0x140) = 0;
+        SCALER(0x148) = 0x21;
+        barrier();
+        SCALER(0) = 0x10001;
+        done = processor_wait(&SCALER(0x144), 0x20, 0x20, per_ms);
+        SCALER(0x144) = 0x20;
+    }
+    done = scaler_stop(per_ms) && done;
+    SCALER(0x148) = 0;
+    codec_clocks_back(was);
+    ENCODER_WAITS = 1 << 10;
+    barrier();
+    return done;
 }
 #undef NEXT
 #undef SAME

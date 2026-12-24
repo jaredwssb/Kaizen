@@ -34,6 +34,63 @@ static void entry(uint8_t *e, const char name[12], unsigned first, unsigned size
     put(e + 28, size);
 }
 
+// A card where each byte tells its place, and only the FAT means anything.
+enum { FAT_AT = 8, DATA_AT = 40, CLUSTER = 4 };
+static uint32_t chain[128];
+static unsigned runs, failing;
+static uint8_t content(uint32_t lba, unsigned i) { return (uint8_t)(lba * 7 + i + i / 256 * 3); }
+static bool plain(void *device, uint32_t lba, uint8_t *out)
+{
+    (void)device;
+    for (unsigned i = 0; i < 512; i++) out[i] = lba == FAT_AT ? (uint8_t)(chain[i / 4] >> 8 * (i % 4)) : content(lba, i);
+    return true;
+}
+static bool run(void *device, uint32_t lba, uint32_t count, uint8_t *out)
+{
+    if (++runs == failing) return false;
+    while (count--) {
+        assert(plain(device, lba++, out));
+        out += 512;
+    }
+    return true;
+}
+
+static void loading(void)
+{
+    static struct kz_card c;
+    static uint8_t memory[512 + 24 * 512 + 1];
+    static const uint32_t order[6] = {10, 11, 12, 20, 21, 5};
+    for (unsigned i = 0; i < 5; i++) chain[order[i]] = order[i + 1];
+    chain[5] = 0x0fffffff;
+    c = (struct kz_card){ .read = plain, .fat = FAT_AT, .data = DATA_AT, .last = 127, .per_cluster = CLUSTER, .count = 1 };
+    struct kz_stream s;
+    // Every length around the ends of sectors and clusters, from the start and from inside the file.
+    for (unsigned size = 1; size <= 24 * 512; size += size % 512 < 3 || size % 512 > 508 ? 1 : 101)
+        for (unsigned skip = 0; skip < size && skip < 2300; skip = skip * 2 + 148) {
+            c.files[0] = (struct kz_file){1, 10, size, KZ_JPG, 0};
+            assert(kz_open(&s, &c, 0) && kz_read(&s, NULL, skip) == skip);
+            memset(memory, 0xa5, sizeof memory);
+            runs = 0;
+            uint8_t *from = kz_load(&s, memory + 512, 24 * 512, run);
+            assert(from && from <= memory + 512 && from >= memory && runs <= 3 && !s.remaining);
+            assert((unsigned)(memory + 512 - from) % 512 == (skip % 512 ? (size - skip < 512 - skip % 512 ? size - skip : 512 - skip % 512) : 0));
+            for (unsigned i = skip; i < size; i++)
+                assert(from[i - skip] == content(DATA_AT + (order[i / 2048] - 2) * CLUSTER + i / 512 % 4, i % 512));
+            assert(memory[sizeof memory - 1] == 0xa5);
+        }
+    c.files[0].size = 24 * 512;
+    assert(kz_open(&s, &c, 0) && !kz_load(&s, memory + 512, 24 * 512 - 1, run));   // no room
+    for (failing = 1; failing <= 3; failing++) {
+        runs = 0;
+        assert(kz_open(&s, &c, 0) && !kz_load(&s, memory + 512, 24 * 512, run));
+    }
+    failing = 0;
+    c.files[0].size++;                                  // longer than its chain
+    assert(kz_open(&s, &c, 0) && !kz_load(&s, memory, 25 * 512, run));
+    c.files[0] = (struct kz_file){1, 10, 600, KZ_JPG, memory};
+    assert(kz_open(&s, &c, 0) && !kz_load(&s, memory + 512, 24 * 512, run));        // that is in memory already
+}
+
 int test_media(void)
 {
     struct kz_store store = {{0, 0}};
@@ -100,6 +157,7 @@ int test_media(void)
     put(fat + 2 * 4, 2);
     calls = 0;
     assert(!kz_scan(&c, sector, NULL, SECTORS) && !c.count && calls <= 8193);
+    loading();
     puts("PASS  Fragmented FAT32, malformed chains and preference rollover (host)");
     return 0;
 }

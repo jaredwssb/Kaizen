@@ -6,6 +6,7 @@
 // Read-only FAT32, short DCF names. Keep the highest numbered 256 exposures.
 enum { KZ_SECTOR = 512, KZ_ALBUM = 256 };
 typedef bool (*kz_read_block)(void *, uint32_t, uint8_t *);
+typedef bool (*kz_read_run)(void *, uint32_t sector, uint32_t count, uint8_t *);
 enum kz_kind { KZ_JPG, KZ_RAF, KZ_DNG };
 // `memory` holds a photo that is not on the card yet.
 struct kz_file { uint32_t number, first, size; enum kz_kind kind; const uint8_t *memory; };
@@ -33,4 +34,8 @@ unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n);
 unsigned kz_block(struct kz_stream *s, const uint8_t **data);
 // Follows the file's clusters without reading what is in between.
 bool kz_skip(struct kz_stream *s, uint32_t n);
+// The rest of a file on the card, with as many sectors at once as follow each other. The next
+// sector goes to `to`, and what is left of the current one right in front of it. Returns where
+// the rest starts, or NULL. The stream has nothing more then.
+uint8_t *kz_load(struct kz_stream *s, uint8_t *to, uint32_t room, kz_read_run run);
 #endif

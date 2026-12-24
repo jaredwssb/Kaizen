@@ -20,7 +20,10 @@ struct kz_decoder {
 // Fixed 720 x 480 screen. Call in the media worker, never on the input path.
 bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
                uint32_t *screen);
+// Something faster for a whole JPEG. It gets the stream at the start and draws all of the tile, or
+// returns false.
+typedef bool (*kz_draw_whole)(struct kz_decoder *d, struct kz_stream *s);
 // Display the embedded preview first, then refine directly in 0xRRGGBBAA order.
 bool kz_panel_photo(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
-                    uint32_t *screen, void (*preview_ready)(void));
+                    uint32_t *screen, void (*preview_ready)(void), kz_draw_whole whole);
 #endif

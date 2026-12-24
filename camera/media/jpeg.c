@@ -176,7 +176,7 @@ static bool dng_detail(struct kz_decoder *d, const struct kz_dng *photo)
 }
 
 static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
-                   uint32_t *screen, void (*preview_ready)(void))
+                   uint32_t *screen, void (*preview_ready)(void), kz_draw_whole whole)
 {
     d->panel_order = preview_ready != NULL;
     d->screen = screen;
@@ -194,6 +194,7 @@ static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_i
         if (!preview_ready) return true;
         preview_ready();
     }
+    if (whole && open_picture(&d->stream, card, tile->index) && whole(d, &d->stream)) return true;
     if (!open_picture(&d->stream, card, tile->index) ||
         !kz_jpeg_open(&d->jpeg, &d->stream)) return false;
     unsigned wide = d->jpeg.width, high = d->jpeg.height, scale = 0;
@@ -207,11 +208,11 @@ static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_i
 bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
                uint32_t *screen)
 {
-    return decode(d, card, tile, screen, NULL);
+    return decode(d, card, tile, screen, NULL, NULL);
 }
 
 bool kz_panel_photo(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
-                    uint32_t *screen, void (*preview_ready)(void))
+                    uint32_t *screen, void (*preview_ready)(void), kz_draw_whole whole)
 {
-    return preview_ready && decode(d, card, tile, screen, preview_ready);
+    return preview_ready && decode(d, card, tile, screen, preview_ready, whole);
 }
