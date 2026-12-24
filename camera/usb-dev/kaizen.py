@@ -5,7 +5,7 @@ kaizen.py start [SILENCE_SECONDS]   load kaizen.c and take over; it lets go by i
 kaizen.py status                    is Kaizen there, and how is it doing
 kaizen.py read ADDRESS BYTES FILE   copy camera memory to a file
 kaizen.py shot FILE.png             the screen's overlay (menus and icons, without the live picture)
-kaizen.py press CONTROL ...         as if by hand: q left right dial ok back shutter
+kaizen.py press CONTROL ...         as if by hand: q left right up down dial ok back shutter
 kaizen.py brightness AVERAGE        aim the live picture's average at 1 to 255; it starts at Fuji's
 kaizen.py stop                      give the camera back to Fuji's software
 """
@@ -23,12 +23,14 @@ HOME, STATE, ALIAS = 0x398000, 0x395000, 0x40000000
 FRAME, WIDTH, HEIGHT = 0x40C7C1F4, 720, 480
 COUNTS = 3000
 HELLO, LEAVE, PRESS, BRIGHTNESS = 0x4B5A0000, 0x4B5A0001, 0x4B5A0100, 0x4B5A0200
-CONTROLS = {'q': 1, 'ok': 2, 'back': 3, 'left': 4, 'right': 5, 'dial': 6, 'shutter': 7}     # enum kz_control
+CONTROLS = {'q': 1, 'ok': 2, 'back': 3, 'left': 4, 'right': 5, 'dial': 6, 'shutter': 7,
+            'up': 9, 'down': 10}     # enum kz_control
 PHASES = 'off', 'waiting', 'running', 'gone', 'refused'
 REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 'shutter or Fn2 button'}
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
-UI = 'ui menu selected committed steps presses worst_draw_us unrestored luma target rest changes lines look'.split()
+UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma target rest changes lines look '
+      'row iso iso_kept timer timer_kept speed compensation').split()
 STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
 
@@ -42,6 +44,7 @@ class Kaizen:
         raw = await self.camera.read(STATE | ALIAS, STATE_BYTES)
         s = dict(zip(FIELDS, struct.unpack_from('<16I', raw)))
         s |= zip(UI, struct.unpack_from(f'<{len(UI)}I', raw, 0xC8))
+        s['compensation'] -= s['compensation'] >> 31 << 32
         for name in 'worst_loop_us', 'worst_draw_us':
             s[name] = s[name] * 1000 // COUNTS
         s['usb_before'], s['usb_after'] = struct.unpack_from('<8I', raw, 64), struct.unpack_from('<8I', raw, 96)

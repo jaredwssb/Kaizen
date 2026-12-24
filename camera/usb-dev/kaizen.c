@@ -20,6 +20,7 @@ struct kz_state {
     struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
     uint32_t luma, target, rest, changes, lines, look;      /* the gain is 4095 / rest, the time lines * 21.4 us */
+    uint32_t row, iso, iso_kept, timer, timer_kept, speed, compensation;
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -165,8 +166,8 @@ static void publish(void)
     STATE->sent = usb.sent;
     STATE->stalls = usb.stalls;
     STATE->menu = ui.menu.mode;
-    STATE->selected = ui.menu.selected;
-    STATE->committed = ui.menu.committed;
+    STATE->selected = ui.menu.selected[KZ_LOOK];
+    STATE->committed = ui.menu.committed[KZ_LOOK];
     STATE->steps = ui.steps;
     STATE->presses = ui.presses;
     STATE->luma = exposure.luma;
@@ -175,6 +176,13 @@ static void publish(void)
     STATE->changes = exposure.changes;
     STATE->lines = exposure.lines;
     STATE->look = ui.look.on ? 1u + ui.look.shown : 0;
+    STATE->row = ui.menu.row;
+    STATE->iso = ui.menu.selected[KZ_ISO];
+    STATE->iso_kept = ui.menu.committed[KZ_ISO];
+    STATE->timer = ui.menu.selected[KZ_TIMER];
+    STATE->timer_kept = ui.menu.committed[KZ_TIMER];
+    STATE->speed = ui.dials.speed;
+    STATE->compensation = (uint32_t)(int32_t)ui.dials.compensation;
 }
 
 static uint32_t since(uint32_t ms, uint32_t part)
@@ -205,6 +213,7 @@ __attribute__((used)) void kz_loop(void)
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
         }
+        exposure.thirds = STATE->ui ? ui.dials.compensation : 0;
         exposure_step(&exposure, now.ms);
         uint32_t waited = why ? now.ms - since_ms : 0;
         if (why && ui.panel && (!ui_buttons() || waited >= 3000))

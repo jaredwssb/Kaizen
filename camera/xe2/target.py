@@ -23,6 +23,8 @@ CONTROLS = {
     "KEY_CMDL_LEFT": ("command_dial", "CMD_LEFT"),
     "KEY_CMDL_RIGHT": ("command_dial", "CMD_RIGHT"),
     "KEY_CMDL_PUSH": ("command_dial", "CMD_PUSH"),
+    "KEY_UP": ("selector.up", "UP"),
+    "KEY_DOWN": ("selector.down", "DOWN"),
     "KEY_S1": ("shutter_button", "S1"),
     "KEY_S2": ("shutter_button", "S2"),
 }

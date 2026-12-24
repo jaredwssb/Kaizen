@@ -16,6 +16,7 @@ struct exposure {
     uint32_t rest, lines, fuji_rest, fuji_lines, luma, target, changes;
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
     uint32_t row, sum, next;
+    int thirds;                                 /* of a stop, from the compensation dial */
     bool on, sending, waiting;
 };
 
@@ -140,6 +141,15 @@ static void exposure_choose(uint32_t light, uint32_t *lines, uint32_t *rest)
     }
 }
 
+/* The average to reach. A stop more light raises it by about a third, through the picture's curve. */
+static uint32_t exposure_aim(const struct exposure *e)
+{
+    static const uint8_t times[19] = { 25, 28, 31, 34, 38, 42, 47, 52, 58, 64,      /* 64ths, 2 ^ 0.15 a third */
+                                       71, 79, 87, 97, 108, 119, 133, 147, 163 };
+    uint32_t aim = e->target * times[e->thirds + 9] / 64;
+    return aim > 225 ? 225 : aim;
+}
+
 /* A little at a time: one row of the picture per call, then at most one change. */
 static void exposure_step(struct exposure *e, uint32_t ms)
 {
@@ -155,9 +165,10 @@ static void exposure_step(struct exposure *e, uint32_t ms)
     e->next = ms + METER_EVERY;                 /* by then the change shows in the picture */
     if (!e->target)                             /* keep what Fuji aimed for, within reason */
         e->target = e->luma < 60 ? 60 : e->luma > 130 ? 130 : e->luma;
-    if (e->luma * 16 < e->target * 15 || e->luma * 16 > e->target * 17) {
+    uint32_t aim = exposure_aim(e);
+    if (e->luma * 16 < aim * 15 || e->luma * 16 > aim * 17) {
         uint32_t lines, rest, light = divide(e->lines * 16 * REST_MOST, e->rest);
-        exposure_choose(divide(light * (e->target + 1), e->luma + 1), &lines, &rest);
+        exposure_choose(divide(light * (aim + 1), e->luma + 1), &lines, &rest);
         if (rest != e->rest || lines != e->lines) {
             exposure_set(e, lines, rest, ms);
             e->changes++;

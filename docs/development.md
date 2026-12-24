@@ -9,7 +9,7 @@ shooting. Verify the saved result as well as the live preview.
 
 The [X-E2 adapter](../camera/xe2/input.c) identifies native events. The
 [menu](../camera/menu.c) owns selection and confirmation. The
-[renderer](../camera/strip.c) draws the Q strip. The browser supplies the
+[renderer](../camera/strip.c) draws the shooting line and the Q strip. The browser supplies the
 camera shell, hit targets, sample picture, simulated focus and film effects.
 
 ## Native strip
@@ -17,15 +17,16 @@ camera shell, hit targets, sample picture, simulated focus and film effects.
 The [surface contract](../camera/strip.h) uses a 720 × 160 logical overlay.
 Pixels are straight-alpha RGBA bytes on little-endian hosts. The caller
 provides a buffer, capacity, width, height and stride, all measured in pixels,
-and seven prepared 90 × 72 thumbnails. The packed strip takes 460,800 bytes
-and thumbnails take 181,440 bytes. These dimensions are prototype choices.
-The X-E2 graphics plane still needs verification.
+and seven prepared 72 × 48 thumbnails. The packed strip takes 460,800 bytes
+and thumbnails take 96,768 bytes. The X-E2's screen also blends straight alpha.
 
 Zero-initialize one `kz_strip` per surface and reset it if the buffer or
 thumbnails change. Call `kz_draw_strip` after input and preview completions.
-On success, copy only the reported rectangles to the display. Closing clears
-the overlay to transparent. The renderer uses fixed glyphs and needs no heap,
-filesystem or image processing during a dial step.
+On success, copy only the reported rectangles to the display. Closing Q brings
+back the shooting line over a soft shade. The letters are Inter, drawn ahead of
+time by [type.py](../camera/type/type.py); run it after changing the size or the
+characters. The renderer needs no heap, filesystem or image processing during a
+dial step.
 
 `make test` [checks the pixels](../camera/tests/strip.c) after wraparound,
 reversal, error, recovery and close. It compares the persistent surface and
@@ -142,15 +143,16 @@ beside this repository and ignored build products under `build/kaizen/`.
 - `second.py [HOLD_MS ...]`: runs `second.c`, which stops both cores and uses each
   kernel's own time to show that they stopped and went on. Also `--linked`.
 - `kaizen.py start|status|press|brightness|shot|read|stop`: `kaizen.c` takes both cores and
-  USB from Fuji's running software and keeps them, with the Q menu (`ui.h`) on
-  the camera's own dial and buttons. The shutter, the Fn2 button, `stop`,
+  USB from Fuji's running software and keeps them, with the shooting line and Q
+  (`ui.h`) on the camera's own dials and buttons. The shutter, the Fn2 button, `stop`,
   unplugging or a silent host gives the camera back, and Fuji's software carries
   on. It changes no settings. `link.h` is its USB connection. The hardware
   keeps the live picture moving by itself; `exposure.h` holds its brightness with
   the sensor's gain at 1/100 s, then with a shorter time in bright light or a
   longer one, up to the 1/55 s frame, in the dark. `look.h` colors it: turning
   the dial changes the live picture itself, and the strip shows the scene in
-  every look. Photos keep Fuji's settings. Build it with
+  every look. The compensation dial changes the brightness. ISO and timer start
+  from Fuji's and are only choices so far. Photos keep Fuji's settings. Build it with
   `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
 The looks are in [looks.py](../camera/xe2/looks.py). Edit the contrast, color,

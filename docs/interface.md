@@ -1,71 +1,83 @@
 # The Kaizen interface
 
-**Proposal, not yet agreed.** Only the Q strip's Look row exists. It works on a
-real X-E2 while Kaizen holds the camera; photos keep Fuji's settings.
+Follows the owner's decisions of 23 December 2026. Shoot and Q work on a real X-E2 while
+Kaizen holds the camera. Photos are still Fuji's and do not use Kaizen's choices.
 
 ## Rules
 
-1. **The picture is the interface.** A strip along the bottom is the most that
-   ever covers it. Every change shows in the live picture first.
-2. **One grammar.** The dial changes, OK or a dial press keeps, BACK undoes.
-   Up and down choose which thing changes.
-3. **Half-press always shoots.** From any screen, at once, with the last kept
-   settings. Nothing unconfirmed reaches a photo.
-4. **A real dial is never repeated on screen.** Shutter speed, aperture, exposure
-   compensation and S/C/M focus have their own controls. The screen shows their
-   values and nothing sets them twice.
-5. **No modes to remember.** Four places: Shoot, Q, Review, Setup. Each is one
-   press from Shoot, and BACK or a half-press returns.
+1. **The picture is the interface.** One line at the bottom while shooting, a
+   strip while Q is open. Every change shows in the live picture first.
+2. **Nothing by accident.** Outside a menu the rear dial does nothing.
+3. **One grammar.** Up and down choose the row, the dial changes it, OK or a dial
+   press keeps everything, BACK undoes everything.
+4. **Half-press always shoots.** From any screen, at once, with the last kept
+   choices. Nothing on trial reaches a photo.
+5. **A real dial is never repeated on screen.** Shutter speed, aperture,
+   compensation and S/C/M focus have their own controls. The screen only shows them.
+6. **A look is a film.** Its color, tone, white balance, sharpness and grain belong
+   to it. The camera offers no controls for them.
+7. **Few settings on the camera.** The rest is set up in the companion app.
 
 ## The four places
 
 | Place | Opened by | Dial | Up / down | OK or dial press | BACK |
 | --- | --- | --- | --- | --- | --- |
-| Shoot | half-press, from anywhere | ISO | move the focus point, with left / right | dial press: magnify; OK: Setup | more or less information |
-| Q strip | Q | try the next value | Look, ISO, White balance, Drive | keep and close | undo and close |
-| Review | Play | previous or next photo | zoom | mark a favorite | back to Shoot |
+| Shoot | half-press, from anywhere | nothing | not decided | OK: Setup | not decided |
+| Q | Q | try the next choice | Look, ISO, Timer | keep and close | undo and close |
+| Review | Play | previous or next photo | a row up or down in the grid | closer: grid, photo, 100 % | further out, then Shoot |
 | Setup | MENU/OK | change the value | choose the line | keep | back to Shoot |
 
-- DRIVE opens the strip at its Drive row. Q in Review opens the Look row on the
-  photo, to develop its RAW file again in another look.
-- Setup is one list without tabs: things set once, such as the date, file format,
-  screen brightness and what the Fn buttons do.
-- Fn buttons, AE-L and AF-L can each open one strip row or lock one thing.
+- **Q** has three rows: the seven looks; ISO Auto and 200 to 6400 in whole stops;
+  self-timer off, 2 s or 10 s. It always opens at Look.
+- **Review** has a grid of twelve, like a contact sheet, and the single photo.
+- **Setup** has five lines: files, screen brightness, format the card, connect to
+  the app, about.
+
+## How it looks
+
+Timeless and functional, without belonging to a period or style.
+
+- One typeface at one size: Inter SemiBold, 26 pixels, drawn once by
+  [`camera/type/type.py`](../camera/type/type.py).
+- One grid on the 720 by 480 screen: margins of 24, and seven columns of 72 from
+  144, every 80. Small pictures keep the 3:2 of the photo.
+- Black, white and gray. Color only means something: **orange** is on trial and not
+  kept, **green** is focus confirmed.
+- A white bar marks what is kept. No boxes, icons or decoration.
+- Only what is set is shown: no compensation of zero, no timer that is off, and
+  nothing that Kaizen does not know.
 
 ## What has to exist
 
 | Part | State |
 | --- | --- |
-| Looks, live and in the strip | works on the camera |
-| Automatic exposure for the live picture | works; daylight untested |
-| Q, dial, MENU/OK, DISP/BACK, shutter, Fn2 | read by Kaizen on the camera |
-| Selector, Play, DRIVE, AE-L, AF-L, speed and compensation dials | pins and ranges known from Fuji's software; not read by Kaizen yet |
-| Kaizen's own Shoot screen | missing; Fuji's last screen stays frozen underneath |
-| White balance | the registers are known and used by the looks; Kaizen has no automatic one yet |
-| Aperture and focus | through the lens; not started, needs the owner's agreement first |
+| Shoot line: speed dial, compensation, ISO, timer, look | works on the camera |
+| Q with its three rows, up and down | works on the camera |
+| Looks and compensation in the live picture | work; daylight untested |
+| ISO and timer | choices only; nothing uses them until photos do |
+| Aperture, focus, battery and photos left | not known to Kaizen yet, so not shown |
+| Play, DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
+| White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
 | Taking a photo | only Fuji's software can, after Kaizen hands the camera back |
-| Review and Setup | not started; need card reading and settings storage |
+| Review, Setup and the companion app | not started; need card reading and settings storage |
 
 ## Taking photos
 
-Autofocus, the shutter, RAW files and JPEGs are the largest part of a camera and
-the riskiest to replace. The proposal is to **shoot through Fuji's software first**:
+Fuji's software takes the photos for now. Kaizen's own pipeline replaces it later.
 
-1. A half-press hands the camera back. Kaizen now leaves within about 10 ms once
-   the button is up, and has to learn to leave while it is held.
+1. A half-press hands the camera back. Kaizen leaves within about 15 ms once the
+   button is up, and has to learn to leave while it is held.
 2. Fuji focuses, exposes and saves.
 3. Kaizen takes the camera again when the photo is written.
 
-The photo must also get the look. The photo engine takes the same values as the
-live picture in another block, but Fuji fills that block for every shot, so this
-needs a way in. Until it works, the Shoot screen should say that the photo will
-use Fuji's look, rather than imply otherwise.
+The photo must also get the look, ISO and timer. The photo engine takes the same
+look values as the live picture in another block, but Fuji fills that block for
+every shot, so this needs a way in.
 
 ## Order of work
 
-1. **Shoot screen:** Kaizen's own, with shutter speed, compensation, ISO, look and
-   battery, in place of Fuji's frozen one.
-2. **More rows in the strip:** up and down, then ISO and White balance.
-3. **The photo round trip:** half-press, Fuji takes it, Kaizen returns.
-4. **The look in the photo**, starting with the RAW and JPEG compared.
-5. **Review, then Setup.**
+1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns.
+2. **Kaizen's ISO, timer and look in that photo.**
+3. **Review**, with the grid. **Then Setup.**
+4. **The companion app**, over USB first.
+5. **Kaizen's own photo pipeline.**

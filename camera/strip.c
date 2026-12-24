@@ -1,79 +1,48 @@
 #include "strip.h"
+#include "type/type.h"
 
-#define PANEL  0xed100e0cu
-#define INK    0xff101010u
-#define GOLD   0xff22daffu
-#define WHITE  0xffffffffu
-#define SILVER 0xffe0dfdeu
-#define ALERT  0xff889dffu
-
-enum { BORDER = 3, BADGE = 24 };
+// One typeface at one size, on one set of columns. Black, white and gray, and
+// orange only for what is on trial and not kept yet.
+enum { FIRST_LINE = 43, MIDDLE_LINE = 90, LAST_LINE = KZ_STRIP_H - KZ_MARGIN }; // Baselines.
+enum { BAR_Y = 118, BAR_H = 4 };
+enum { FADE_Y = 64, FADE_H = 48, SHADE = 144 }; // Behind the shooting line, for bright pictures.
 enum { NORMAL, APPLYING, FAILED };
 
-_Static_assert(KZ_TILE_X >= BORDER && KZ_TILE_Y >= BORDER &&
-               KZ_TILE_X + (KZ_RECIPE_COUNT - 1) * KZ_TILE_STEP +
-                   KZ_THUMB_W + BORDER <= KZ_STRIP_W &&
-               KZ_TILE_Y + KZ_THUMB_H + BORDER <= KZ_STRIP_H,
-               "Tile bounds must fit the overlay");
+_Static_assert(KZ_CELL_X + (KZ_RECIPE_COUNT - 1) * KZ_CELL_STEP + KZ_CELL_W == KZ_STRIP_W - KZ_MARGIN &&
+               KZ_CELL_Y + KZ_THUMB_H < BAR_Y, "The columns end at the margin");
+
+#define BLACK 0xff000000u
+#define WHITE 0xff, 0xff, 0xff
+#define GRAY 0x8e, 0x8e, 0x8e
+#define ORANGE 0xff, 0x6a, 0x13
+// The color of ink that covers k fifteenths of a pixel, over black with opacity a.
+#define OPACITY(a, k) ((a) + (255 - (a)) * (k) / 15)
+#define PART(v, a, k) ((uint32_t)((v) * (k) * 17 / (OPACITY(a, k) ? OPACITY(a, k) : 1)))
+#define MIX(r, g, b, a, k) ((uint32_t)OPACITY(a, k) << 24 | PART(b, a, k) << 16 | PART(g, a, k) << 8 | PART(r, a, k))
+#define INK(...) INK_(__VA_ARGS__)
+#define INK_(r, g, b, a) { MIX(r,g,b,a,0), MIX(r,g,b,a,1), MIX(r,g,b,a,2), MIX(r,g,b,a,3), MIX(r,g,b,a,4), \
+    MIX(r,g,b,a,5), MIX(r,g,b,a,6), MIX(r,g,b,a,7), MIX(r,g,b,a,8), MIX(r,g,b,a,9), MIX(r,g,b,a,10), \
+    MIX(r,g,b,a,11), MIX(r,g,b,a,12), MIX(r,g,b,a,13), MIX(r,g,b,a,14), MIX(r,g,b,a,15) }
+static const uint32_t white[16] = INK(WHITE, 255), gray[16] = INK(GRAY, 255), orange[16] = INK(ORANGE, 255);
+static const uint32_t white_on_picture[16] = INK(WHITE, SHADE), orange_on_picture[16] = INK(ORANGE, SHADE);
 
 // Kaizen's own looks, never firmware setting numbers. The X-E2's are in xe2/looks.py.
-static const struct {
-    const char *name, *detail;
-} recipes[KZ_RECIPE_COUNT] = {
-    {"Daylight",    "NATURAL COLOR"},
-    {"Chrome",      "MUTED COLOR HARD TONE"},
-    {"Golden Hour", "WARM LIGHT"},
-    {"Alpine",      "VIVID COLOR"},
-    {"Pastel",      "SOFT TONE PALE COLOR"},
-    {"Silver",      "BLACK AND WHITE"},
-    {"Amber",       "TONED BLACK AND WHITE"},
+static const char *const choices[KZ_ROWS][KZ_RECIPE_COUNT] = {
+    {"Daylight", "Chrome", "Golden Hour", "Alpine", "Pastel", "Silver", "Amber"},
+    {"Auto", "200", "400", "800", "1600", "3200", "6400"},
+    {"Off", "2 s", "10 s"},
 };
+static const char *const row_names[KZ_ROWS] = {"Look", "ISO", "Timer"};
+static const char *const speeds[KZ_SPEED_COUNT] = {
+    "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
+    "1/1000", "1/2000", "1/4000", "A"
+};
+static const char *const stops[10] = {"", "0.3", "0.7", "1", "1.3", "1.7", "2", "2.3", "2.7", "3"};
 
-const char *kz_recipe_name(unsigned slot)
+const char *kz_choice_name(unsigned row, unsigned choice)
 {
-    return slot < KZ_RECIPE_COUNT ? recipes[slot].name : NULL;
+    return choice < kz_row_count(row) ? choices[row][choice] : NULL;
 }
-
-// Original 5x7 capitals. Each byte is a row, high bit of the five on the left.
-static const uint8_t glyphs['Z' - ' ' + 1][7] = {
-    ['/' - ' '] = {1,1,2,4,8,16,16},
-    ['0' - ' '] = {14,17,19,21,25,17,14},
-    ['1' - ' '] = {4,12,4,4,4,4,14},
-    ['2' - ' '] = {14,17,1,2,4,8,31},
-    ['3' - ' '] = {30,1,1,14,1,1,30},
-    ['4' - ' '] = {2,6,10,18,31,2,2},
-    ['5' - ' '] = {31,16,16,30,1,1,30},
-    ['6' - ' '] = {6,8,16,30,17,17,14},
-    ['7' - ' '] = {31,1,2,4,8,8,8},
-    ['8' - ' '] = {14,17,17,14,17,17,14},
-    ['9' - ' '] = {14,17,17,15,1,2,12},
-    ['A' - ' '] = {14,17,17,31,17,17,17},
-    ['B' - ' '] = {30,17,17,30,17,17,30},
-    ['C' - ' '] = {14,17,16,16,16,17,14},
-    ['D' - ' '] = {30,17,17,17,17,17,30},
-    ['E' - ' '] = {31,16,16,30,16,16,31},
-    ['F' - ' '] = {31,16,16,30,16,16,16},
-    ['G' - ' '] = {14,17,16,23,17,17,14},
-    ['H' - ' '] = {17,17,17,31,17,17,17},
-    ['I' - ' '] = {14,4,4,4,4,4,14},
-    ['J' - ' '] = {7,2,2,2,2,18,12},
-    ['K' - ' '] = {17,18,20,24,20,18,17},
-    ['L' - ' '] = {16,16,16,16,16,16,31},
-    ['M' - ' '] = {17,27,21,21,17,17,17},
-    ['N' - ' '] = {17,25,25,21,19,19,17},
-    ['O' - ' '] = {14,17,17,17,17,17,14},
-    ['P' - ' '] = {30,17,17,30,16,16,16},
-    ['Q' - ' '] = {14,17,17,17,21,18,13},
-    ['R' - ' '] = {30,17,17,30,20,18,17},
-    ['S' - ' '] = {15,16,16,14,1,1,30},
-    ['T' - ' '] = {31,4,4,4,4,4,4},
-    ['U' - ' '] = {17,17,17,17,17,17,14},
-    ['V' - ' '] = {17,17,17,17,17,10,4},
-    ['W' - ' '] = {17,17,17,21,21,21,10},
-    ['X' - ' '] = {17,17,10,4,10,17,17},
-    ['Y' - ' '] = {17,17,10,4,4,4,4},
-    ['Z' - ' '] = {31,1,2,4,8,16,31},
-};
 
 struct brush {
     const struct kz_surface *surface;
@@ -90,115 +59,158 @@ static void box(struct brush b, int x, int y, int w, int h, uint32_t color)
     }
 }
 
-static void text(struct brush b, int x, int y, const char *s, int scale, uint32_t color)
+static const struct glyph *glyph(char c)
 {
-    for (; *s && x + 5 * scale <= KZ_STRIP_W - KZ_TILE_X; s++, x += 6 * scale) {
-        unsigned c = (unsigned char)*s;
-        if (c >= 'a' && c <= 'z')
-            c -= 'a' - 'A';
-        if (c < ' ' || c > 'Z')
-            continue;
-        const uint8_t *rows = glyphs[c - ' '];
-        for (int row = 0; row < 7; row++)
-            for (int col = 0; col < 5; col++)
-                if (rows[row] & (16 >> col))
-                    box(b, x + col * scale, y + row * scale, scale, scale, color);
-    }
+    return &type_glyphs[c >= ' ' && c <= 'z' ? c - ' ' : 0];
 }
 
-static void title(struct brush b, int slot, int status)
+static int width(const char *s)
 {
-    const char *detail = status == FAILED ? "PREVIEW FAILED / OK RETRY" :
-                         status == APPLYING ? "APPLYING" : recipes[slot].detail;
-    int right = KZ_STRIP_W - KZ_TILE_X + 2;
-    for (const char *c = detail; *c; c++)
-        right -= 12;
-    char label[] = {'C', (char)('1' + slot), 0};
-    box(b, KZ_TILE_X, 16, 48, 34, GOLD);
-    text(b, KZ_TILE_X + 8, 22, label, 3, INK);
-    text(b, 80, 22, recipes[slot].name, 3, WHITE);
-    text(b, right, 26, detail, 2, status == FAILED ? ALERT : SILVER);
+    int w = 0;
+    for (; *s; s++)
+        w += glyph(*s)->advance;
+    return w;
 }
 
-static void tile(struct brush b, const uint32_t *image, int slot, bool selected,
-                 bool saved, bool full, bool erase_check)
+// Returns where the next text would go.
+static int text(struct brush b, int x, int baseline, const char *s, const uint32_t ink[16])
 {
-    const int x = KZ_TILE_X + slot * KZ_TILE_STEP, y = KZ_TILE_Y;
-    const int w = KZ_THUMB_W, h = KZ_THUMB_H;
-    uint32_t edge = selected ? GOLD : PANEL;
-    uint32_t badge = selected ? GOLD : INK;
-    uint32_t ink = selected ? INK : WHITE;
-    box(b, x - BORDER, y - BORDER, w + 2 * BORDER, BORDER, edge);
-    box(b, x - BORDER, y + h, w + 2 * BORDER, BORDER, edge);
-    box(b, x - BORDER, y, BORDER, h, edge);
-    box(b, x + w, y, BORDER, h, edge);
-
-    // A dial step only changes the outline and badges. Restore a removed
-    // checkmark directly from the thumbnail without reprocessing the photo.
-    if (full || erase_check) {
-        int first = full ? 0 : w - BADGE;
-        int rows = full ? h : BADGE;
-        for (int row = 0; row < rows; row++) {
-            uint32_t *dst = b.surface->pixels + (y + row) * b.surface->stride + x;
-            for (int col = first; col < w; col++)
-                dst[col] = image[row * w + col];
+    for (; *s; s++) {
+        const struct glyph *g = glyph(*s);
+        const uint8_t *dots = type_dots + g->at;
+        if (x + g->left < 0 || x + g->left + g->w > KZ_STRIP_W)
+            break;
+        for (int row = 0, at = 0; row < g->h; row++) {
+            uint32_t *dst = b.surface->pixels + (baseline + g->top + row) * b.surface->stride + x + g->left;
+            for (int col = 0; col < g->w; col++, at++) {
+                int cover = dots[at >> 1] >> (at & 1 ? 4 : 0) & 15;
+                if (cover) {
+                    dst[col] = ink[cover];
+                    b.strip->writes++;
+                }
+            }
         }
-        b.strip->writes += rows * (w - first);
+        x += g->advance;
     }
-    char label[] = {'C', (char)('1' + slot), 0};
-    box(b, x, y, 31, BADGE, badge);
-    text(b, x + 4, y + 5, label, 2, ink);
-    if (saved) {
-        int left = x + w - BADGE;
-        box(b, left, y, BADGE, BADGE, badge);
-        for (int i = 0; i < 5; i++)
-            box(b, left + 4 + i, y + 11 + i, 3, 3, ink);
-        for (int i = 1; i <= 10; i++)
-            box(b, left + 8 + i, y + 15 - i, 3, 3, ink);
-    }
+    return x;
 }
 
-bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out,
-                   const struct kz_menu *menu, const struct kz_thumbnails *thumbs)
+// Only what is set, at the bottom of the picture: nothing for a compensation of
+// zero or a timer that is off.
+static void shooting(struct brush b, const struct kz_menu *m, const struct kz_dials *dials, int status)
 {
-    if (!s || !out || !out->pixels || !menu || !thumbs ||
-        menu->selected >= KZ_RECIPE_COUNT || menu->committed >= KZ_RECIPE_COUNT ||
+    const char *look = choices[KZ_LOOK][m->committed[KZ_LOOK]];
+    int thirds = dials->compensation, x = KZ_CELL_X;
+    box(b, 0, 0, KZ_STRIP_W, FADE_Y, 0);
+    for (int i = 0; i < FADE_H; i++)
+        box(b, 0, FADE_Y + i, KZ_STRIP_W, 1, (uint32_t)(SHADE / FADE_H * i) << 24);
+    box(b, 0, FADE_Y + FADE_H, KZ_STRIP_W, KZ_STRIP_H - FADE_Y - FADE_H, (uint32_t)SHADE << 24);
+    text(b, KZ_MARGIN, LAST_LINE, speeds[dials->speed], white_on_picture);
+    if (thirds)
+        x = text(b, x, LAST_LINE, thirds < 0 ? "-" : "+", white_on_picture);
+    text(b, x, LAST_LINE, stops[thirds < 0 ? -thirds : thirds], white_on_picture);
+    x = text(b, KZ_CELL_X + KZ_CELL_STEP, LAST_LINE, row_names[KZ_ISO], white_on_picture);
+    text(b, x + glyph(' ')->advance, LAST_LINE, choices[KZ_ISO][m->committed[KZ_ISO]], white_on_picture);
+    if (m->committed[KZ_TIMER])
+        text(b, KZ_CELL_X + 3 * KZ_CELL_STEP, LAST_LINE, choices[KZ_TIMER][m->committed[KZ_TIMER]],
+             white_on_picture);
+    text(b, KZ_STRIP_W - KZ_MARGIN - width(look), LAST_LINE, look,
+         status == FAILED ? orange_on_picture : white_on_picture);
+}
+
+// The name of the look, which its picture cannot say. Numbers name themselves.
+static struct kz_rect name(struct brush b, const struct kz_menu *m, int status)
+{
+    const struct kz_rect r = {KZ_CELL_X, KZ_MARGIN - 4, KZ_STRIP_W - KZ_MARGIN - KZ_CELL_X, 32};
+    const char *message = status == FAILED ? "Not applied" : status == APPLYING ? "Applying" : "";
+    box(b, r.x, r.y, r.w, r.h, BLACK);
+    text(b, r.x, FIRST_LINE, choices[KZ_LOOK][m->selected[KZ_LOOK]], white);
+    text(b, r.x + r.w - width(message), FIRST_LINE, message, status == FAILED ? orange : gray);
+    return r;
+}
+
+// A white bar marks the choice that is kept, an orange one the choice on trial.
+static struct kz_rect cell(struct brush b, const struct kz_menu *m, const struct kz_thumbnails *thumbs, int i)
+{
+    const struct kz_rect r = {KZ_CELL_X + i * KZ_CELL_STEP, KZ_CELL_Y, KZ_CELL_W, BAR_Y + BAR_H - KZ_CELL_Y};
+    bool selected = i == m->selected[m->row], kept = i == m->committed[m->row];
+    if (m->row == KZ_LOOK) {
+        const uint32_t *image = thumbs->slot[i];
+        for (int row = 0; row < KZ_THUMB_H; row++) {
+            uint32_t *dst = b.surface->pixels + (r.y + row) * b.surface->stride + r.x;
+            for (int col = 0; col < KZ_THUMB_W; col++)
+                dst[col] = *image++;
+        }
+        b.strip->writes += KZ_THUMB_W * KZ_THUMB_H;
+        box(b, r.x, r.y + KZ_THUMB_H, r.w, r.h - KZ_THUMB_H, BLACK);
+    } else {
+        box(b, r.x, r.y, r.w, r.h, BLACK);
+        text(b, r.x, MIDDLE_LINE, choices[m->row][i], selected ? white : gray);
+    }
+    if (selected || kept)
+        box(b, r.x, BAR_Y, r.w, BAR_H, kept ? white[15] : orange[15]);
+    return r;
+}
+
+static bool differ(const uint8_t *a, const uint8_t *b)
+{
+    for (int i = 0; i < KZ_ROWS; i++)
+        if (a[i] != b[i])
+            return true;
+    return false;
+}
+
+bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struct kz_menu *m,
+                   const struct kz_dials *dials, const struct kz_thumbnails *thumbs)
+{
+    if (!s || !out || !out->pixels || !m || !dials || !thumbs || m->row >= KZ_ROWS ||
+        dials->speed >= KZ_SPEED_COUNT || dials->compensation < -9 || dials->compensation > 9 ||
         out->width < KZ_STRIP_W || out->height < KZ_STRIP_H || out->stride < out->width ||
         out->stride > (SIZE_MAX / sizeof(uint32_t) - KZ_STRIP_W) / (KZ_STRIP_H - 1) ||
         out->capacity < (KZ_STRIP_H - 1) * out->stride + KZ_STRIP_W)
         return false;
+    for (unsigned i = 0; i < KZ_ROWS; i++)
+        if (m->selected[i] >= kz_row_count(i) || m->committed[i] >= kz_row_count(i))
+            return false;
 
+    static const int lines[KZ_ROWS] = {FIRST_LINE, MIDDLE_LINE, LAST_LINE};
     struct brush b = {out, s};
-    bool visible = menu->mode != KZ_SHOOTING;
-    bool full = !s->valid || visible != s->visible;
-    int status = menu->failed ? FAILED : menu->mode == KZ_CONFIRMING ? APPLYING : NORMAL;
+    bool open = m->mode != KZ_SHOOTING, full = !s->valid || open != s->open;
+    int status = m->failed ? FAILED : m->mode == KZ_CONFIRMING ? APPLYING : NORMAL;
     s->count = 0;
     s->writes = 0;
-    if (full) {
-        box(b, 0, 0, KZ_STRIP_W, KZ_STRIP_H, visible ? PANEL : 0);
+    if (!open) {
+        full = full || differ(s->committed, m->committed) || s->status != status ||
+               s->dials.speed != dials->speed || s->dials.compensation != dials->compensation;
+        if (full)
+            shooting(b, m, dials, status);
+    } else if (full || s->row != m->row) {
+        full = true;
+        box(b, 0, 0, KZ_STRIP_W, KZ_STRIP_H, BLACK);
+        for (int i = 0; i < KZ_ROWS; i++)
+            text(b, KZ_MARGIN, lines[i], row_names[i], i == m->row ? white : gray);
+        if (m->row == KZ_LOOK)
+            name(b, m, status);
+        for (unsigned i = 0; i < kz_row_count(m->row); i++)
+            cell(b, m, thumbs, i);
+    } else {
+        unsigned row = m->row;
+        if (row == KZ_LOOK && (s->selected[row] != m->selected[row] || s->status != status))
+            s->dirty[s->count++] = name(b, m, status);
+        for (unsigned i = 0; i < kz_row_count(row); i++)
+            if ((i == s->selected[row]) != (i == m->selected[row]) ||
+                (i == s->committed[row]) != (i == m->committed[row]))
+                s->dirty[s->count++] = cell(b, m, thumbs, i);
+    }
+    if (full)
         s->dirty[s->count++] = (struct kz_rect){0, 0, KZ_STRIP_W, KZ_STRIP_H};
+    for (int i = 0; i < KZ_ROWS; i++) {
+        s->selected[i] = m->selected[i];
+        s->committed[i] = m->committed[i];
     }
-    if (visible && (full || s->selected != menu->selected || s->status != status)) {
-        if (!full) {
-            box(b, KZ_TILE_X, 16, KZ_STRIP_W - 2 * KZ_TILE_X, 34, PANEL);
-            s->dirty[s->count++] = (struct kz_rect){KZ_TILE_X, 16, KZ_STRIP_W - 2 * KZ_TILE_X, 34};
-        }
-        title(b, menu->selected, status);
-    }
-    for (int i = 0; visible && i < KZ_RECIPE_COUNT; i++) {
-        bool selected = i == menu->selected, saved = i == menu->committed;
-        if (!full && selected == (i == s->selected) && saved == (i == s->committed))
-            continue;
-        tile(b, thumbs->slot[i], i, selected, saved, full, i == s->committed && !saved);
-        if (!full)
-            s->dirty[s->count++] = (struct kz_rect){
-                KZ_TILE_X + i * KZ_TILE_STEP - BORDER, KZ_TILE_Y - BORDER,
-                KZ_THUMB_W + 2 * BORDER, KZ_THUMB_H + 2 * BORDER
-            };
-    }
-    s->selected = menu->selected;
-    s->committed = menu->committed;
-    s->visible = visible;
+    s->dials = *dials;
+    s->row = m->row;
+    s->open = open;
     s->status = status;
     s->valid = true;
     return true;

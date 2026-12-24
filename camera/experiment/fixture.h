@@ -14,17 +14,17 @@ static void prepare(struct kz_thumbnails *thumbs)
     for (unsigned i = 0; i < KZ_RECIPE_COUNT; i++)
         for (unsigned y = 0; y < KZ_THUMB_H; y++)
             for (unsigned x = 0; x < KZ_THUMB_W; x++) {
-                int dx = (int)x - 55, dy = (int)y - 33;
+                int dx = (int)x - 44, dy = (int)y - 14;
                 uint32_t color = skies[i];
                 if (dx * dx + dy * dy < 49)
                     color = 0xfff2ffff;
-                unsigned ridge = x < 74 ? 74 - x : x - 74;
-                if (y > 39 + ridge / 2)
+                unsigned ridge = x < 59 ? 59 - x : x - 59;
+                if (y > 22 + ridge / 2)
                     color = 0xff181818 + ((skies[i] & 0x00fefefe) >> 1);
-                unsigned peak = x < 28 ? 28 - x : x - 28;
-                if (y > 32 + peak * 3 / 4)
+                unsigned peak = x < 22 ? 22 - x : x - 22;
+                if (y > 18 + peak * 3 / 4)
                     color = 0xff101010 + ((skies[i] & 0x00fcfcfc) >> 2);
-                if (y > 60)
+                if (y > 40)
                     color = 0xff241e1a;
                 thumbs->slot[i][y * KZ_THUMB_W + x] = color;
             }

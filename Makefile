@@ -72,7 +72,7 @@ $(OUT)/arm/experiment/start.o: camera/experiment/start.S Makefile
 $(OUT)/arm/kaizen.elf: $(OUT)/arm/experiment/start.o $(GUEST) $(ARM_OBJECTS) camera/experiment/image.ld
 	$(ARM_LD) --nmagic -T camera/experiment/image.ld $(filter %.o,$^) -o $@
 
-$(OUT)/host/reference: $(REFERENCE) $(OUT)/host/strip.o
+$(OUT)/host/reference: $(REFERENCE) $(OUT)/host/strip.o $(OUT)/host/menu.o
 	$(CC) $(LDFLAGS) $^ -o $@
 
 $(HEADER): camera/xe2/target.py catalog/bodies/xe2/body.json \

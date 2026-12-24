@@ -31,15 +31,16 @@ WIDTH, HEIGHT = 720, 160
 FRAME = WIDTH * HEIGHT * 4
 POISON = b"\xa5"
 
-# External scanner events and expected visible slots (selected, confirmed).
-# A closed menu has an entirely transparent frame.
+# External scanner events and the expected state: open, row, selected, confirmed.
 STEPS = [
-    (49, (1, 1)),  # Q
-    (44, (2, 1)),  # clockwise
-    (1, ()),  # OK
-    (49, (2, 2)),  # reopen
-    (43, (1, 2)),  # reverse
-    (9, ()),  # BACK
+    (49, (1, 0, 0, 0)),  # Q
+    (44, (1, 0, 1, 0)),  # clockwise
+    (3, (1, 1, 0, 0)),  # down, to ISO
+    (2, (1, 0, 1, 0)),  # and back up
+    (1, (0, 0, 1, 1)),  # OK
+    (49, (1, 0, 1, 1)),  # reopen
+    (43, (1, 0, 0, 1)),  # reverse
+    (9, (0, 0, 1, 1)),  # BACK
 ]
 
 

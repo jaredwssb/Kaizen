@@ -12,6 +12,7 @@ int test_input(void)
         {49, KZ_QUICK_MENU}, {1, KZ_MENU_OK},    {9, KZ_DISP_BACK},
         {43, KZ_DIAL_LEFT},  {44, KZ_DIAL_RIGHT}, {42, KZ_DIAL_PRESS},
         {7, KZ_SHUTTER_HALF}, {8, KZ_SHUTTER_FULL},
+        {2, KZ_UP}, {3, KZ_DOWN},
         {0, KZ_UNMAPPED}, {6, KZ_UNMAPPED},  // idle and power
         {0x10031, KZ_UNMAPPED},               // never truncate to KEY_Q
     };

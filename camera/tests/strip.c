@@ -9,6 +9,7 @@ enum { STRIDE = KZ_STRIP_W + 9, GUARD = 17, N = STRIDE * KZ_STRIP_H };
 static uint32_t buffer[GUARD + N + GUARD], reference[KZ_STRIP_W * KZ_STRIP_H];
 static struct kz_thumbnails thumbs;
 static struct kz_strip strip;
+static struct kz_dials dials;
 static const struct kz_surface surface = {
     buffer + GUARD, N, KZ_STRIP_W, KZ_STRIP_H, STRIDE
 };
@@ -19,9 +20,9 @@ static void check_frame(const struct kz_menu *m)
     struct kz_surface expected = {
         reference, KZ_STRIP_W * KZ_STRIP_H, KZ_STRIP_W, KZ_STRIP_H, KZ_STRIP_W
     };
-    assert(kz_draw_strip(&fresh, &expected, m, &thumbs));
-    assert(kz_draw_strip(&strip, &surface, m, &thumbs));
-    assert(strip.count <= 1 + KZ_RECIPE_COUNT);
+    assert(kz_draw_strip(&fresh, &expected, m, &dials, &thumbs));
+    assert(kz_draw_strip(&strip, &surface, m, &dials, &thumbs));
+    assert(strip.count <= KZ_DIRTY_MOST);
     // Reconstruct what a display would see if it copied only reported rectangles.
     static uint32_t display[KZ_STRIP_W * KZ_STRIP_H];
     for (int i = 0; i < strip.count; i++) {
@@ -47,18 +48,62 @@ static void bad_surfaces(void)
     struct kz_menu m = {.mode = KZ_BROWSING};
     struct kz_surface bad = surface;
     bad.capacity = (KZ_STRIP_H - 1) * STRIDE + KZ_STRIP_W - 1;
-    assert(!kz_draw_strip(&strip, &bad, &m, &thumbs));
+    assert(!kz_draw_strip(&strip, &bad, &m, &dials, &thumbs));
     bad = surface;
     bad.stride = KZ_STRIP_W - 1;
-    assert(!kz_draw_strip(&strip, &bad, &m, &thumbs));
+    assert(!kz_draw_strip(&strip, &bad, &m, &dials, &thumbs));
     bad.stride = SIZE_MAX;
-    assert(!kz_draw_strip(&strip, &bad, &m, &thumbs));
+    assert(!kz_draw_strip(&strip, &bad, &m, &dials, &thumbs));
     bad = surface;
     bad.height--;
-    assert(!kz_draw_strip(&strip, &bad, &m, &thumbs));
-    m.selected = KZ_RECIPE_COUNT;
-    assert(!kz_draw_strip(&strip, &surface, &m, &thumbs));
+    assert(!kz_draw_strip(&strip, &bad, &m, &dials, &thumbs));
+    for (int i = 0; i < KZ_ROWS; i++) {
+        m = (struct kz_menu){.mode = KZ_BROWSING};
+        m.selected[i] = (uint8_t)kz_row_count(i);
+        assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
+    }
+    m = (struct kz_menu){.row = KZ_ROWS};
+    assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
+    m.row = 0;
+    dials.speed = KZ_SPEED_COUNT;
+    assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
+    dials = (struct kz_dials){.compensation = 10};
+    assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
+    dials.compensation = 0;
     assert(!strip.valid);
+}
+
+static uint32_t at(int x, int y) { return reference[y * KZ_STRIP_W + x]; }
+
+// The mark under column i of the open row: 0 none, 1 kept, 2 on trial.
+static int mark(int i)
+{
+    uint32_t color = at(KZ_CELL_X + i * KZ_CELL_STEP + KZ_CELL_W / 2, 120);
+    assert(color == 0xff000000u || color == 0xffffffffu || color == 0xff136affu);
+    return color == 0xffffffffu ? 1 : color == 0xff136affu ? 2 : 0;
+}
+
+static void shooting_line(void)
+{
+    struct kz_menu m = {0};
+    static uint32_t before[KZ_STRIP_W * KZ_STRIP_H];
+    check_frame(&m);
+    for (int y = 0; y < KZ_STRIP_H; y++) // Black that only ever gets stronger, clear above.
+        assert(at(0, y) == (at(0, y) & 0xff000000u) && (y < 60 ? !at(0, y) : at(0, y) >= at(0, y - 1)));
+    for (int speed = 1; speed < KZ_SPEED_COUNT; speed++)
+        for (int thirds = -9; thirds <= 9; thirds++) {
+            memcpy(before, reference, sizeof before);
+            dials = (struct kz_dials){(uint8_t)speed, (int8_t)thirds};
+            check_frame(&m);
+            assert(strip.count == 1 && memcmp(before, reference, sizeof before));
+        }
+    memcpy(before, reference, sizeof before);
+    m.committed[KZ_TIMER] = m.selected[KZ_TIMER] = 2;
+    check_frame(&m);
+    assert(memcmp(before, reference, sizeof before));
+    check_frame(&m);
+    assert(!strip.count && !strip.writes);
+    dials = (struct kz_dials){0};
 }
 
 int test_strip(void)
@@ -66,27 +111,40 @@ int test_strip(void)
     memset(buffer, 0xa5, sizeof buffer);
     bad_surfaces();
     for (int i = 0; i < KZ_RECIPE_COUNT; i++) {
-        assert(kz_recipe_name(i));
+        assert(kz_choice_name(KZ_LOOK, i));
         for (int j = 0; j < KZ_THUMB_W * KZ_THUMB_H; j++)
             thumbs.slot[i][j] = 0xff000000u | ((unsigned)i << 16) | j;
     }
+    shooting_line();
     struct kz_menu m = {0};
     kz_menu_press(&m, KZ_QUICK_MENU);
     check_frame(&m);
     unsigned open_writes = strip.writes;
-    assert(reference[KZ_TILE_Y * KZ_STRIP_W + KZ_TILE_X - 1] == 0xff22daffu);
-    int row = KZ_TILE_Y + 36;
-    assert(reference[row * KZ_STRIP_W + KZ_TILE_X] == thumbs.slot[0][36 * KZ_THUMB_W]);
+    assert(mark(0) == 1 && !mark(1));
+    assert(at(KZ_CELL_X, KZ_CELL_Y + 40) == thumbs.slot[0][40 * KZ_THUMB_W]);
+    assert(at(KZ_STRIP_W - KZ_MARGIN - 1, KZ_CELL_Y) == thumbs.slot[6][KZ_THUMB_W - 1]);
     check_frame(&m);
     assert(!strip.count && !strip.writes);
     unsigned maximum = 0;
-    for (int i = 0; i < KZ_RECIPE_COUNT * 2; i++) {
-        kz_menu_press(&m, i < KZ_RECIPE_COUNT ? KZ_DIAL_RIGHT : KZ_DIAL_LEFT);
+    for (int row = 0; row < KZ_ROWS; row++) {
+        int count = (int)kz_row_count(row);
+        for (int i = 0; i < count * 2; i++) {
+            int before = m.selected[row];
+            kz_menu_press(&m, i < count ? KZ_DIAL_RIGHT : KZ_DIAL_LEFT);
+            check_frame(&m);
+            assert(strip.count == (before == m.selected[row] ? 0 : row == KZ_LOOK ? 3 : 2));
+            assert(strip.writes < KZ_STRIP_W * KZ_STRIP_H / 3);
+            for (int j = 0; j < count; j++)
+                assert(mark(j) == (j == m.committed[row] ? 1 : j == m.selected[row] ? 2 : 0));
+            if (strip.writes > maximum)
+                maximum = strip.writes;
+        }
+        kz_menu_press(&m, KZ_DOWN);
         check_frame(&m);
-        assert(strip.count == 3 && strip.writes < KZ_STRIP_W * KZ_STRIP_H / 3);
-        if (strip.writes > maximum)
-            maximum = strip.writes;
+        assert(strip.count == (row < KZ_ROWS - 1));
     }
+    kz_menu_press(&m, KZ_DISP_BACK);
+    kz_menu_press(&m, KZ_QUICK_MENU);
     kz_menu_press(&m, KZ_DIAL_RIGHT);
     uint32_t token = kz_menu_request(&m);
     kz_menu_press(&m, KZ_MENU_OK);
@@ -100,12 +158,11 @@ int test_strip(void)
     // The caller can coalesce a close and reopen before the next display tick.
     kz_menu_press(&m, KZ_QUICK_MENU);
     check_frame(&m);
-    assert(m.committed == 1);
+    assert(m.committed[KZ_LOOK] == 1 && mark(1) == 1);
     kz_menu_press(&m, KZ_DISP_BACK);
     check_frame(&m);
-    for (int i = 0; i < KZ_STRIP_W * KZ_STRIP_H; i++)
-        assert(reference[i] == 0);
-    printf("PASS  Q strip: %u pixel writes on open, %u max per dial step, 0 idle\n",
+    assert(!at(KZ_CELL_X, 0)); // The picture again.
+    printf("PASS  Strip: %u pixel writes to open Q, %u at most for a dial step, 0 idle\n",
            open_writes, maximum);
     return 0;
 }

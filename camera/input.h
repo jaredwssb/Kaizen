@@ -14,6 +14,8 @@ enum kz_control {
     KZ_DIAL_PRESS,
     KZ_SHUTTER_HALF,
     KZ_SHUTTER_FULL,
+    KZ_UP,
+    KZ_DOWN,
 };
 
 enum kz_control kz_xe2_control(uint32_t native_event);

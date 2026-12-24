@@ -14,14 +14,18 @@ BUTTON(back, XE2_KEY_DISP_BACK)
 BUTTON(left, XE2_KEY_CMDL_LEFT)
 BUTTON(right, XE2_KEY_CMDL_RIGHT)
 BUTTON(push, XE2_KEY_CMDL_PUSH)
+BUTTON(up, XE2_KEY_UP)
+BUTTON(down, XE2_KEY_DOWN)
 BUTTON(half, XE2_KEY_S1)
 
 EXPORT(count) int count(void) { return KZ_RECIPE_COUNT; }
+EXPORT(choices) int choices(void) { return kz_row_count(menu.row); }
+EXPORT(row) int row(void) { return menu.row; }
 EXPORT(active) int active(void) { return menu.mode != KZ_SHOOTING; }
 EXPORT(confirming) int confirming(void) { return menu.mode == KZ_CONFIRMING; }
-EXPORT(selected) int selected(void) { return menu.selected; }
+EXPORT(selected) int selected(void) { return menu.selected[menu.row]; }
 EXPORT(applied) int applied(void) { return menu.applied; }
-EXPORT(committed) int committed(void) { return menu.committed; }
+EXPORT(committed) int committed(void) { return menu.committed[menu.row]; }
 EXPORT(busy) int busy(void) { return menu.busy; }
 EXPORT(failed) int failed(void) { return menu.failed; }
 EXPORT(request) uint32_t request(void) { return kz_menu_request(&menu); }
@@ -35,14 +39,15 @@ EXPORT(complete) void complete(uint32_t token, int success)
 // buffer and its geometry so the host needs no second copy of the layout.
 _Static_assert(sizeof(struct kz_rect) == 4 * sizeof(uint16_t), "Unexpected rectangle layout");
 static struct kz_strip strip;
+static const struct kz_dials dials = {KZ_SPEED_A, 0};
 static struct kz_thumbnails thumbs;
 static uint32_t pixels[KZ_STRIP_W * KZ_STRIP_H];
 static const uint16_t geometry[] = {
-    KZ_STRIP_W, KZ_STRIP_H, KZ_THUMB_W, KZ_THUMB_H, KZ_TILE_X, KZ_TILE_Y, KZ_TILE_STEP
+    KZ_STRIP_W, KZ_STRIP_H, KZ_THUMB_W, KZ_THUMB_H, KZ_CELL_X, KZ_CELL_Y, KZ_CELL_STEP
 };
 
 EXPORT(layout) const uint16_t *layout(void) { return geometry; }
-EXPORT(label) const char *label(unsigned slot) { return kz_recipe_name(slot); }
+EXPORT(label) const char *label(unsigned slot) { return kz_choice_name(menu.row, slot); }
 EXPORT(thumbnails) struct kz_thumbnails *thumbnails(void) { return &thumbs; }
 EXPORT(frame) uint32_t *frame(void) { return pixels; }
 EXPORT(dirty) const struct kz_rect *dirty(void) { return strip.dirty; }
@@ -51,7 +56,7 @@ EXPORT(draw) int draw(void)
     const struct kz_surface surface = {
         pixels, KZ_STRIP_W * KZ_STRIP_H, KZ_STRIP_W, KZ_STRIP_H, KZ_STRIP_W
     };
-    if (!kz_draw_strip(&strip, &surface, &menu, &thumbs))
+    if (!kz_draw_strip(&strip, &surface, &menu, &dials, &thumbs))
         __builtin_trap();
     return strip.count;
 }

@@ -13,9 +13,9 @@
       <span class="brand">KAIZEN</span>
       <span class="model">X-E2</span>
       <div class="roller" title="Rear dial · Scroll, drag, or press">
-        <button data-key="left" aria-label="Previous recipe"></button>
+        <button data-key="left" aria-label="Previous choice"></button>
         <button class="wheel" data-key="push" aria-label="Press rear dial to set"></button>
-        <button data-key="right" aria-label="Next recipe"></button>
+        <button data-key="right" aria-label="Next choice"></button>
       </div>
     </header>
     <div class="back">
@@ -23,19 +23,10 @@
         <section class="lcd" aria-label="Camera display">
           <img id="scene" src="data:image/webp;base64,__PHOTO__" alt="Hay wagon and tractor under a blue sky" draggable="false">
           <div class="hud">
-            <div class="bar">
-              <span id="mode">Q</span>
-              <span id="heading">FILM RECIPE</span>
-              <span class="battery" aria-hidden="true"></span>
-            </div>
             <div id="focus" hidden></div>
             <div id="menu">
               <canvas id="overlay" aria-hidden="true"></canvas>
-              <div id="strip" role="group" aria-label="Recipe previews"></div>
-            </div>
-            <div id="shoot" hidden>
-              <div id="look"></div>
-              <div class="exposure"><b>1/500</b><b>F5.6</b><span class="meter"></span><b><small>ISO</small> 200</b></div>
+              <div id="strip" role="group" aria-label="Choices"></div>
             </div>
             <div id="message" hidden></div>
           </div>
@@ -44,12 +35,12 @@
       <div class="controls">
         <button class="key q" data-key="quick" title="Open or close the Q menu (Q)" aria-label="Q menu">Q</button>
         <div class="pad">
-          <button data-key="left" aria-label="Turn left"></button>
-          <button class="key ok" data-key="ok" title="Confirm recipe (Enter)" aria-label="Set recipe"><span>MENU</span>OK</button>
-          <button data-key="right" aria-label="Turn right"></button>
+          <button class="step" data-key="up" title="Row above (Up)" aria-label="Row above"></button>
+          <button class="key ok" data-key="ok" title="Keep (Enter)" aria-label="Keep"><span>MENU</span>OK</button>
+          <button class="step" data-key="down" title="Row below (Down)" aria-label="Row below"></button>
         </div>
         <div class="pair">
-          <button class="key cancel" data-key="back" title="Cancel (Escape)" aria-label="Cancel"><span>DISP</span>BACK</button>
+          <button class="key cancel" data-key="back" title="Undo (Escape)" aria-label="Undo"><span>DISP</span>BACK</button>
           <button class="key af" data-key="half" title="Half-press shutter (Space)" aria-label="Half-press shutter">AF</button>
         </div>
       </div>
@@ -58,8 +49,9 @@
   <div class="guide">
     <span><kbd>Q</kbd>Menu</span>
     <span><kbd>← →</kbd>Dial</span>
-    <span><kbd>Enter</kbd>Set</span>
-    <span><kbd>Esc</kbd>Back</span>
+    <span><kbd>↑ ↓</kbd>Row</span>
+    <span><kbd>Enter</kbd>Keep</span>
+    <span><kbd>Esc</kbd>Undo</span>
     <span><kbd>Space</kbd>Half-press</span>
   </div>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs id="grades"></defs></svg>

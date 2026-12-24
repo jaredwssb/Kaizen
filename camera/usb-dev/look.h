@@ -6,8 +6,8 @@
 #define LOOK_REGISTER(o) REG(0xfff19000u + (o))
 #define FUJI_LOOK(o) (((const volatile uint32_t *)0x1545398u)[(o) / 4])
 #define FUJI_HOLDS_LOOK REG(0x1545564u)         /* not 0 while live view keeps the block running */
-#define LOOK_CURVES ((uint8_t (*)[1024])0x540000)       /* free RAM past the menu's */
-#define LOOK_POINTS ((uint32_t (*)[KZ_THUMB_W])0x542000)
+#define LOOK_CURVES ((uint8_t (*)[1024])0x5da000)       /* free RAM past the menu's */
+#define LOOK_POINTS ((uint32_t (*)[KZ_THUMB_W])0x5dc000)
 
 enum { LOOK_COUNT = sizeof looks / sizeof *looks, LOOK_SHOWS = 45 /* ms until the whole picture has it */ };
 _Static_assert(LOOK_COUNT == KZ_RECIPE_COUNT, "one look for each recipe");
@@ -97,14 +97,14 @@ static uint32_t look_byte(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
 static bool look_reversible(const struct look_state *l) { return l->on && looks[l->shown].back[0]; }
 
-/* Take a point of the live picture for each pixel of a small one: 600x480 from the middle. A pair
- * of pixels is 4 bytes. Needs look_reversible. */
+/* Take a point of the live picture for each pixel of a small one, a tenth of its size. A pair of
+ * pixels is 4 bytes. Needs look_reversible. */
 static void look_take(struct look_state *l)
 {
     const uint8_t *curve = LOOK_CURVES[l->shown];
     for (int y = 0; y < KZ_THUMB_H; y++) {
-        const volatile uint32_t *row = (const volatile uint32_t *)(l->picture + y * 20 / 3 * 1440) + 30;
-        for (int x = 0; x < KZ_THUMB_W; x++) LOOK_POINTS[y][x] = row[x * 10 / 3];
+        const volatile uint32_t *row = (const volatile uint32_t *)(l->picture + (y * 10 + 5) * 1440);
+        for (int x = 0; x < KZ_THUMB_W; x++) LOOK_POINTS[y][x] = row[x * 5 + 2];
     }
     for (int v = 0, at = 0; v < 256; v++) {
         while (at < 1023 && curve[at] < v) at++;

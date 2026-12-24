@@ -4,12 +4,14 @@
 #include "menu.h"
 #include <stddef.h>
 
-// Logical overlay geometry. The output format is straight 0xAABBGGRR
-// (RGBA bytes on little-endian targets), independent of panel scanout.
+// Everything Kaizen puts over the picture is in this strip at the bottom: one
+// line of values while shooting, the rows of the Q menu while that is open.
+// The output format is straight 0xAABBGGRR (RGBA bytes on little-endian
+// targets), independent of panel scanout.
 enum {
-    KZ_STRIP_W = 720, KZ_STRIP_H = 160,
-    KZ_TILE_X = 18, KZ_TILE_Y = 70, KZ_TILE_STEP = 99,
-    KZ_THUMB_W = 90, KZ_THUMB_H = 72,
+    KZ_STRIP_W = 720, KZ_STRIP_H = 160, KZ_MARGIN = 24,
+    KZ_CELL_X = 144, KZ_CELL_Y = 64, KZ_CELL_W = 72, KZ_CELL_STEP = 80, // The seven columns of a row.
+    KZ_THUMB_W = KZ_CELL_W, KZ_THUMB_H = 48,
 };
 
 struct kz_surface {
@@ -22,21 +24,33 @@ struct kz_thumbnails {
     uint32_t slot[KZ_RECIPE_COUNT][KZ_THUMB_W * KZ_THUMB_H];
 };
 
+// What the camera's own dials say. Zero-initialize for not known and zero.
+enum { KZ_SPEED_UNKNOWN, KZ_SPEED_B, KZ_SPEED_T, KZ_SPEED_4, KZ_SPEED_8, KZ_SPEED_15, KZ_SPEED_30,
+       KZ_SPEED_60, KZ_SPEED_125, KZ_SPEED_180, KZ_SPEED_250, KZ_SPEED_500, KZ_SPEED_1000,
+       KZ_SPEED_2000, KZ_SPEED_4000, KZ_SPEED_A, KZ_SPEED_COUNT };
+struct kz_dials {
+    uint8_t speed;
+    int8_t compensation; // Thirds of a stop, -9 to 9.
+};
+
 struct kz_rect {
     uint16_t x, y, w, h;
 };
 
 // One zero-initialized cache per surface. Reset when replacing the pixels or
 // thumbnails. On return, dirty[0..count) covers all writes for this update.
+enum { KZ_DIRTY_MOST = 5 };
 struct kz_strip {
-    struct kz_rect dirty[1 + KZ_RECIPE_COUNT];
+    struct kz_rect dirty[KZ_DIRTY_MOST];
     uint32_t writes; // Includes overdraw.
-    uint8_t count, selected, committed, status;
-    bool valid, visible;
+    uint8_t selected[KZ_ROWS], committed[KZ_ROWS];
+    struct kz_dials dials;
+    uint8_t count, row, status;
+    bool valid, open;
 };
 
-const char *kz_recipe_name(unsigned slot);
-bool kz_draw_strip(struct kz_strip *strip, const struct kz_surface *surface,
-                   const struct kz_menu *menu, const struct kz_thumbnails *thumbs);
+const char *kz_choice_name(unsigned row, unsigned choice); // NULL past the end.
+bool kz_draw_strip(struct kz_strip *strip, const struct kz_surface *surface, const struct kz_menu *menu,
+                   const struct kz_dials *dials, const struct kz_thumbnails *thumbs);
 
 #endif

@@ -1,6 +1,6 @@
 // This file is only a display and simulated image service. All menu decisions
-// go through the compiled C adapter, including clicks on recipe thumbnails.
-type Button = 'quick' | 'ok' | 'push' | 'back' | 'left' | 'right' | 'half';
+// go through the compiled C adapter, including clicks on the choices.
+type Button = 'quick' | 'ok' | 'push' | 'back' | 'left' | 'right' | 'up' | 'down' | 'half';
 type Menu = Record<Button, () => void> & {
   memory: WebAssembly.Memory;
   layout(): number;
@@ -10,6 +10,8 @@ type Menu = Record<Button, () => void> & {
   dirty(): number;
   draw(): number;
   count(): number;
+  choices(): number;
+  row(): number;
   active(): number;
   confirming(): number;
   selected(): number;
@@ -65,7 +67,7 @@ const quick = document.querySelector<HTMLButtonElement>('.q')!;
 const controls = document.querySelectorAll<HTMLButtonElement>('button[data-key]');
 const canvas = element('overlay') as HTMLCanvasElement;
 const memory = menu.memory.buffer;
-const [width, height, thumbW, thumbH, tileX, tileY, step] = new Uint16Array(
+const [width, height, thumbW, thumbH, cellX, cellY, step] = new Uint16Array(
   memory,
   menu.layout(),
   7,
@@ -78,27 +80,32 @@ const frame = new ImageData(
   width,
   height,
 );
-const rects = new Uint16Array(memory, menu.dirty(), (menu.count() + 1) * 4);
-const names = grades.map((_, i) => {
+const rects = new Uint16Array(memory, menu.dirty(), 5 * 4); // KZ_DIRTY_MOST
+const label = (_: unknown, i: number) => {
   const bytes = new Uint8Array(memory, menu.label(i));
   return new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)));
-});
+};
+const looks = grades.map(label);
 element('grades').innerHTML = grades.join('');
 
 // Only the hit targets and accessible names live in the DOM.
-const tiles = names.map((name, index) => {
-  const tile = document.createElement('button');
-  tile.className = 'thumb';
-  tile.setAttribute('aria-pressed', 'false');
-  tile.setAttribute('aria-label', `Preview C${index + 1} ${name}`);
-  tile.style.left = `${(100 * (tileX + step * index)) / width}%`;
-  tile.style.top = `${(100 * tileY) / height}%`;
-  tile.style.width = `${(100 * thumbW) / width}%`;
-  tile.style.height = `${(100 * thumbH) / height}%`;
-  tile.onclick = () => turn(index - menu.selected());
-  element('strip').append(tile);
-  return tile;
-});
+let names: string[] = [];
+let tiles: HTMLButtonElement[] = [];
+function showRow() {
+  names = Array.from({ length: menu.choices() }, label);
+  tiles = names.map((name, index) => {
+    const tile = document.createElement('button');
+    tile.className = 'thumb';
+    tile.setAttribute('aria-label', `Try ${name}`);
+    tile.style.left = `${(100 * (cellX + step * index)) / width}%`;
+    tile.style.top = `${(100 * cellY) / height}%`;
+    tile.style.width = `${(100 * thumbW) / width}%`;
+    tile.style.height = `${(100 * thumbH) / height}%`;
+    tile.onclick = () => turn(index - menu.selected());
+    return tile;
+  });
+  element('strip').replaceChildren(...tiles);
+}
 
 async function prepareThumbnails() {
   const scratch = document.createElement('canvas');
@@ -122,9 +129,8 @@ async function prepareThumbnails() {
 }
 
 let failOnce = new URLSearchParams(location.search).get('fail') === '1';
-let previousSelection = -1;
+let previousRow = -1;
 let previousApplied = -1;
-let previousCommit = -1;
 function refresh() {
   const token = menu.request();
   if (token) {
@@ -140,31 +146,23 @@ function refresh() {
   const selected = menu.selected();
   const applied = menu.applied();
   const committed = menu.committed();
-  const name = names[selected];
+  const row = menu.row();
+  if (previousRow !== row) showRow();
+  previousRow = row;
   const count = menu.draw();
   for (let i = 0; i < count * 4; i += 4)
     context.putImageData(frame, 0, 0, rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
   if (quick.getAttribute('aria-expanded') !== String(active)) {
     quick.setAttribute('aria-expanded', String(active));
-    element('heading').textContent = active ? 'FILM RECIPE' : 'AF-S';
-    element('mode').textContent = active ? 'Q' : 'A';
-    element('menu').hidden = !active;
-    element('shoot').hidden = active;
+    element('strip').hidden = !active;
     element('focus').hidden = active;
   }
-  if (previousSelection !== selected) {
-    tiles[previousSelection]?.setAttribute('aria-pressed', 'false');
-    tiles[selected].setAttribute('aria-pressed', 'true');
-    previousSelection = selected;
-  }
-  if (previousCommit !== committed) {
-    tiles[previousCommit]?.removeAttribute('aria-current');
-    tiles[committed].setAttribute('aria-current', 'true');
-    previousCommit = committed;
-  }
+  tiles.forEach((tile, i) => {
+    tile.setAttribute('aria-pressed', String(i === selected));
+    tile.toggleAttribute('aria-current', i === committed);
+  });
   if (previousApplied !== applied) {
     scene.style.filter = applied === 0 ? 'none' : `url(#grade${applied})`;
-    element('look').textContent = `C${applied + 1}  ${names[applied]}`;
     previousApplied = applied;
   }
   let message = '';
@@ -176,7 +174,7 @@ function refresh() {
     element('message').hidden = active || !message;
     element('message').textContent = message;
   }
-  const status = message || `${active ? 'Preview' : 'Shooting'} C${selected + 1} ${name}`;
+  const status = message || (active ? names[selected] : `Shooting, ${looks[applied]}`);
   if (element('announce').textContent !== status) element('announce').textContent = status;
 }
 
@@ -250,6 +248,8 @@ const shortcuts: Record<string, Button> = {
   q: 'quick',
   ArrowLeft: 'left',
   ArrowRight: 'right',
+  ArrowUp: 'up',
+  ArrowDown: 'down',
   Enter: 'ok',
   Escape: 'back',
   ' ': 'half',

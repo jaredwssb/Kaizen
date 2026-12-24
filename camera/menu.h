@@ -5,29 +5,35 @@
 
 #include <stdbool.h>
 
-enum { KZ_RECIPE_COUNT = 7 };
+enum kz_row { KZ_LOOK, KZ_ISO, KZ_TIMER, KZ_ROWS };
+enum { KZ_RECIPE_COUNT = 7, KZ_ISO_COUNT = 7, KZ_TIMER_COUNT = 3 };
 enum kz_menu_mode { KZ_SHOOTING, KZ_BROWSING, KZ_CONFIRMING };
 
-// Zero-initialize for C1. Slots are zero-based. The service must start with
-// applied == selected == committed. Call from a single event loop.
+// Zero-initialize for the first choice in every row. Choices are zero-based.
+// Only looks need the service, which must start with applied == selected ==
+// committed. Call from a single event loop.
 struct kz_menu {
     uint32_t serial;
     enum kz_menu_mode mode;
-    uint8_t committed;  // Last confirmed recipe.
-    uint8_t selected;   // Latest dial position, or committed after cancellation.
-    uint8_t applied;    // Last successful service completion.
-    uint8_t target;     // Immutable while a request is in flight.
+    uint8_t row;                // The dial changes this one while the menu is open.
+    uint8_t committed[KZ_ROWS]; // Last confirmed choices.
+    uint8_t selected[KZ_ROWS];  // Latest dial positions, or committed after cancellation.
+    uint8_t applied;            // Look of the last successful service completion.
+    uint8_t target;             // Look, immutable while a request is in flight.
     bool busy;
     bool failed;
 };
 
+unsigned kz_row_count(unsigned row);
+
 // Feed press edges and individual dial steps. False passes the input through,
-// including shutter events that dismiss the menu.
+// including shutter events that dismiss the menu. Only Q does anything while
+// shooting: a dial is too easy to turn by accident.
 bool kz_menu_press(struct kz_menu *menu, enum kz_control control);
 
 // After each event or completion, take at most one request. A nonzero token
 // requests applying menu->target. Complete it once, even after cancellation.
-// Failure must leave the previous applied recipe intact.
+// Failure must leave the previous applied look intact.
 uint32_t kz_menu_request(struct kz_menu *menu);
 void kz_menu_complete(struct kz_menu *menu, uint32_t token, bool success);
 

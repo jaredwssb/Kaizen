@@ -4,11 +4,12 @@ Kaizen aims to build a small, hardware-native camera OS for the **Fujifilm
 X-E2**. We want fast startup, immediate dial feedback and a clear path from
 half-press to photograph. Firmware 4.11 is our reference for how the body works.
 
-**Current state** — The input adapter, menu logic and incremental recipe strip
-renderer are portable C. The browser runs them through WebAssembly. A separate
+**Current state** — The input adapter, menu logic and screen renderer are
+portable C. The browser runs them through WebAssembly. A separate
 [ARM experiment](docs/development.md#independent-arm-execution) runs the same
 code without Fuji tasks on an emulated CPU. Its devices are synthetic.
-Booting on the X-E2 and controlling a real photograph remain open.
+On a real X-E2, [a program loaded over USB](docs/development.md) runs the same
+screens over the live picture. Controlling a real photograph remains open.
 
 ## Start here
 
@@ -41,11 +42,11 @@ offline. Building it needs Clang with WebAssembly support, `wasm-ld` and
 Node 22.18+ or 24+. See the [setup notes](docs/development.md#browser-prototype)
 for sparse checkouts and tool paths.
 
-The demo starts with Q open. Click a thumbnail, drag the top dial or use
-**← →** to preview. Yellow marks the selection. The checkmark stays on the
-confirmed recipe until you press **Enter** or **MENU/OK**. **Esc** cancels.
-**Space** or **AF** simulates a half-press and returns to shooting. Press
-**Q** to reopen. Reloading resets the session to C1.
+The demo starts with Q open. **↑ ↓** choose between Look, ISO and Timer. Click a
+choice, drag the top dial or use **← →** to try one. An orange bar marks the choice
+on trial. The white bar stays on the kept one until you press **Enter** or
+**MENU/OK**. **Esc** undoes. **Space** or **AF** simulates a half-press and returns
+to shooting, where the dial does nothing. Press **Q** to reopen.
 
 For a layout edit, open [the renderer](camera/strip.c) beside
 [its tests](camera/tests/strip.c). Run `make test` while editing. Rebuild
@@ -59,7 +60,7 @@ checks which recipe a shutter press would capture.
 | [camera/](camera/) | Kaizen C code, X-E2 adapter and host tests |
 | [X-E2 body](catalog/bodies/xe2/) and [firmware](catalog/firmware/xe2/4.11/) | Board wiring, update identity and native control records |
 | [X-E2 run](configurations/emulator/xe2-411/run.json) and [emulator](crates/emulator/README.md) | Optional host-side hardware models and execution tools |
-| [Interface proposal](docs/interface.md) | Screens, controls, how photos are taken and the order of work |
+| [Interface](docs/interface.md) | Screens, controls, visual style, how photos are taken and the order of work |
 | [Development guide](docs/development.md) | Architecture, milestones, local checks and hardware validation |
 | [Agent instructions](AGENTS.md) | Shared working rules for Codex and Claude |
 

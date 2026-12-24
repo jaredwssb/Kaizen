@@ -1,14 +1,19 @@
-/* The Q menu on the panel of an X-E2 4.11 that Kaizen holds: the dial and buttons from their
- * pins, the strip over Fuji's frozen screen. Q opens and closes, the dial selects, pressing it
- * or MENU/OK confirms, DISP/BACK cancels. The live picture changes with the selection; photos do not. */
+/* Kaizen's screen on an X-E2 4.11 that Kaizen holds: the live picture with one line of values, and
+ * the Q menu. The buttons and dials are read from their pins. Fuji's icons go away and come back on
+ * leaving. In Q the dial tries a choice, up and down change the row, OK or a dial press keeps it and
+ * BACK undoes it. The live picture follows; photos do not. */
 #include "../strip.c"
 #include "../menu.c"
 #include "look.h"
 
-enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H };
+enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H, SCREEN = W * H };
 #define PORT(n) REG(0xfff89014u + (n) * 0x40u)
 #define VOLTAGE(n) REG(0xfff8a030u + (n) * 4)  /* the converter runs by itself: 0 to 1023 */
 #define FRAME_POINTER REG(0x40c7c1f4u)
+#define SPEED_RANGES ((const volatile uint16_t (*)[2])0x4206b700u)          /* of this camera: highest, */
+#define COMPENSATION_RANGES ((const volatile uint16_t (*)[2])0x4206b740u)   /* lowest voltage per place */
+#define FUJI_ISO REG(0x40cbf18cu)
+#define FUJI_TIMER REG(0x40cbf268u)
 #define ROOM ((uint32_t *)0x400000)         /* RAM that stock never loads or touches */
 
 struct ui {
@@ -16,6 +21,8 @@ struct ui {
     struct kz_menu menu;
     struct kz_strip strip;
     struct look_state look;
+    struct kz_dials dials, turning;         /* the top dials: shown, last seen and from when */
+    uint32_t turned_at;
     uint32_t opens;                         /* when the menu can open, if it is opening */
     int row;                                /* of the small pictures, 0 before the scene is taken */
     bool opening;
@@ -28,17 +35,36 @@ struct ui {
 };
 #define UI_DRAWN ROOM
 #define UI_SAVED (ROOM + STRIP)
-#define UI_PICTURES ((struct kz_thumbnails *)(ROOM + 2 * STRIP))
-_Static_assert(2 * STRIP * 4 + sizeof(struct kz_thumbnails) <= 0x240000, "must fit the unused RAM");
+#define UI_PICTURES ((struct kz_thumbnails *)(ROOM + STRIP + SCREEN))
+_Static_assert(0x400000 + (STRIP + SCREEN) * 4 + sizeof(struct kz_thumbnails) <= 0x5da000, "look.h is next");
 
-/* Bits: 0 Q, 1 dial press, 2 shutter half, 3 shutter full, 4 Fn2, 5 MENU/OK, 6 DISP/BACK. Pins
- * read low when pressed. The last two share one voltage with AE-L and AF-L; the ranges are Fuji's. */
+/* Bits: 0 Q, 1 dial press, 2 shutter half, 3 shutter full, 4 Fn2, 5 MENU/OK, 6 DISP/BACK, 7 up,
+ * 8 down. Pins read low when pressed. The last four share two voltages with AE-L, AF-L, left and
+ * right; the ranges are Fuji's. */
 static uint32_t ui_buttons(void)
 {
-    uint32_t zero = ~PORT(0), two = ~PORT(2), four = ~PORT(4), shared = VOLTAGE(9);
+    uint32_t zero = ~PORT(0), two = ~PORT(2), four = ~PORT(4), shared = VOLTAGE(9), selector = VOLTAGE(8);
     return (four >> 5 & 1) | (zero >> 10 & 1) << 1 | (zero >> 2 & 1) << 2 | (zero >> 3 & 1) << 3 |
            (two >> 9 & 1) << 4 | (uint32_t)(shared < 256) << 5 |
-           (uint32_t)(shared >= 597 && shared < 725) << 6;
+           (uint32_t)(shared >= 597 && shared < 725) << 6 |
+           (uint32_t)(selector < 256) << 7 | (uint32_t)(selector >= 256 && selector < 597) << 8;
+}
+
+static int ui_place(const volatile uint16_t (*ranges)[2], int places, uint32_t voltage)
+{
+    for (int i = 0; i < places; i++)
+        if (voltage <= ranges[i][0] && voltage >= ranges[i][1]) return i;
+    return -1;
+}
+
+/* The shutter speed and compensation dials. Between two places the last one counts. */
+static struct kz_dials ui_top(struct kz_dials was)
+{
+    int speed = ui_place(SPEED_RANGES, KZ_SPEED_A, VOLTAGE(3));
+    int compensation = ui_place(COMPENSATION_RANGES, 19, VOLTAGE(4));
+    if (speed >= 0) was.speed = speed + 1;
+    if (compensation >= 0) was.compensation = compensation - 9;
+    return was;
 }
 
 /* Follow the two-wire dial. A click ends at rest, with both wires high. */
@@ -75,26 +101,32 @@ static bool ui_start(struct ui *u, struct clock *c)
     uint32_t frame = FRAME_POINTER & 0x3fffffff;
     if (frame < 0x2000000 || frame > 0x4000000)
         return false;
-    *u = (struct ui){ .clock = c, .panel = (volatile uint32_t *)(frame | 0x40000000) + STRIP_Y * W,
+    /* Fuji's list: Auto with six limits, then thirds of a stop from 64 to 6400 and more. */
+    static const uint8_t isos[26] = { 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5,
+                                       5, 6, 6 };
+    uint32_t iso = FUJI_ISO, timer = FUJI_TIMER;
+    *u = (struct ui){ .clock = c, .panel = (volatile uint32_t *)(frame | 0x40000000),
                       .phase = PORT(3) >> 8 & 3, .remote = KZ_UNMAPPED, .redraw = true };
     u->held = u->candidate = ui_buttons();
+    u->dials = u->turning = ui_top(u->dials);
+    u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
+    u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
     look_start(&u->look);
-    for (int i = 0; i < STRIP; i++) {
+    for (int i = 0; i < SCREEN; i++) {
         UI_SAVED[i] = u->panel[i];
+        if (i < STRIP_Y * W) u->panel[i] = 0;   /* only the picture */
         if (i % W == 0) tick(c);
     }
-    u->opens = tick(c) + LOOK_SHOWS;            /* show that Kaizen is here */
-    u->opening = true;
     return true;
 }
 
 /* Kaizen draws 0xAABBGGRR; the panel takes 0xRRGGBBAA. Keeps an eye on the dial and
  * the clock meanwhile. */
-static void ui_show(struct ui *u, struct kz_rect r, bool open)
+static void ui_show(struct ui *u, struct kz_rect r)
 {
     for (int y = r.y; y < r.y + r.h; y++) {
         for (int at = y * W + r.x, end = at + r.w; at < end; at++)
-            u->panel[at] = open ? __builtin_bswap32(UI_DRAWN[at]) : UI_SAVED[at];
+            u->panel[STRIP_Y * W + at] = __builtin_bswap32(UI_DRAWN[at]);
         ui_dial(u);
         tick(u->clock);
     }
@@ -122,8 +154,8 @@ static void ui_opening(struct ui *u)
 {
     if (!u->row && look_reversible(&u->look)) {
         look_take(&u->look);
-        if (u->look.shown != u->menu.committed)
-            look_show(&u->look, u->menu.committed);
+        if (u->look.shown != u->menu.committed[KZ_LOOK])
+            look_show(&u->look, u->menu.committed[KZ_LOOK]);
     } else if (!u->row) {
         uint32_t *pixel = UI_PICTURES->slot[0];
         for (uint32_t i = 0; i < sizeof(struct kz_thumbnails) / 4; i++) pixel[i] = 0xff404040;
@@ -158,6 +190,17 @@ static bool ui_step(struct ui *u, uint32_t ms)
         else if (pressed & 2) ui_control(u, KZ_DIAL_PRESS);
         else if (pressed & 0x20) ui_control(u, KZ_MENU_OK);
         else if (pressed & 0x40) ui_control(u, KZ_DISP_BACK);
+        else if (pressed & 0x80) ui_control(u, KZ_UP);
+        else if (pressed & 0x100) ui_control(u, KZ_DOWN);
+    }
+    struct kz_dials top = ui_top(u->turning);
+    if (top.speed != u->turning.speed || top.compensation != u->turning.compensation) {
+        u->turning = top;
+        u->turned_at = ms;
+    } else if ((top.speed != u->dials.speed || top.compensation != u->dials.compensation) &&
+               ms - u->turned_at >= 60) {
+        u->dials = top;
+        u->redraw = true;
     }
     if (u->remote != KZ_UNMAPPED) {
         enum kz_control control = u->remote;
@@ -170,9 +213,9 @@ static bool ui_step(struct ui *u, uint32_t ms)
     if (u->redraw) {
         struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
         u->redraw = false;
-        kz_draw_strip(&u->strip, &out, &u->menu, UI_PICTURES);
+        kz_draw_strip(&u->strip, &out, &u->menu, &u->dials, UI_PICTURES);
         for (int i = 0; i < u->strip.count; i++)
-            ui_show(u, u->strip.dirty[i], u->menu.mode != KZ_SHOOTING);
+            ui_show(u, u->strip.dirty[i]);
     }
     return false;
 }
@@ -181,11 +224,11 @@ static bool ui_step(struct ui *u, uint32_t ms)
 static uint32_t ui_stop(struct ui *u)
 {
     uint32_t wrong = 0;
-    for (int i = 0; i < STRIP; i++) {
+    for (int i = 0; i < SCREEN; i++) {
         u->panel[i] = UI_SAVED[i];
         if (i % W == 0) tick(u->clock);
     }
-    for (int i = 0; i < STRIP; i++) wrong += u->panel[i] != UI_SAVED[i];
+    for (int i = 0; i < SCREEN; i++) wrong += u->panel[i] != UI_SAVED[i];
     tick(u->clock);
     u->panel = 0;
     return wrong;
