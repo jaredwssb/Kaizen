@@ -59,6 +59,7 @@ checks which recipe a shutter press would capture.
 | [camera/](camera/) | Kaizen C code, X-E2 adapter and host tests |
 | [X-E2 body](catalog/bodies/xe2/) and [firmware](catalog/firmware/xe2/4.11/) | Board wiring, update identity and native control records |
 | [X-E2 run](configurations/emulator/xe2-411/run.json) and [emulator](crates/emulator/README.md) | Optional host-side hardware models and execution tools |
+| [Interface proposal](docs/interface.md) | Screens, controls, how photos are taken and the order of work |
 | [Development guide](docs/development.md) | Architecture, milestones, local checks and hardware validation |
 | [Agent instructions](AGENTS.md) | Shared working rules for Codex and Claude |
 
