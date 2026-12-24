@@ -138,6 +138,9 @@ beside this repository and ignored build products under `build/kaizen/`.
 - `screen.py SPINS [pause]`: shows `screen.c`, a test card with the C Q strip,
   then restores Fuji's screen. `pause` turns interrupts off on the calling
   core meanwhile. Build `screen.c` with `build.py --linked`.
+- `qmenu.py [IDLE [TOTAL]]`: runs `qmenu.c`, the Q menu, on the camera's own
+  dial and buttons while Fuji's software is paused. It changes no settings.
+  Build it with `build.py --linked` too.
 
 Taking the battery out is the only full restart. The power switch only sleeps
 the camera, so RAM contents survive it.

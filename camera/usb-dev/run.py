@@ -13,7 +13,7 @@ TABLE = 0x41657F3C               # query callback table pointer; slot at +12
 STOCK = 0x1106A00                # stock query callback
 OUTPUTS = 0x17F77B8              # the callback's two output words
 CLEAN, INVALIDATE, DSB, ISB = 0x4263C, 0x42720, 0x43B34, 0x42624
-WRITE = 1                        # bytes per write request this firmware is known to take
+WRITE = 256                      # largest write the stock command accepts (checked on an X-E2)
 VOID_STATUS = (1, 0xFFFF)        # reply when a void routine leaves r0 nonzero
 
 
