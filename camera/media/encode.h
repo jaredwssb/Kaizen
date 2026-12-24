@@ -15,6 +15,8 @@ struct kz_encoder {
 };
 enum { KZ_ENCODE_COARSEST = 4, KZ_ENCODE_SLACK = 8192 };
 
+// The quantizers in the order of the file, for brightness (0) or color (1).
+void kz_encode_quantizers(uint8_t to[64], unsigned table, unsigned coarse);
 // The headers from the quantizers to the start of the picture. Each step of `coarse`
 // doubles the quantizers. `restart` is in units, 0 for none.
 bool kz_encode_start(struct kz_encoder *e, uint8_t *to, uint8_t *end, unsigned w, unsigned h,

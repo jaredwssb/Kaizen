@@ -231,7 +231,7 @@ __attribute__((used)) void kz_loop(void)
         // A press can come between the still's look at the buttons and the UI's. The UI
         // must not take what it saw then for a steady press of its own later.
         if (still_busy) ui.candidate = ui.held = ui_buttons() & 12;
-        develop_service();
+        develop_service(STATE->per_ms);
         if (STATE->ui && !why && !still_busy) {
             if (!still_off(tick(&now)))
                 why = still_storable(&ui, now.ms) ? KZ_STORING : 0;
@@ -240,7 +240,7 @@ __attribute__((used)) void kz_loop(void)
             since_ms = now.ms;
         }
 #else
-        const bool still_busy = false;
+        const bool still_busy = false, unfinished = false;
 #endif
         if (STATE->ui && !why && !still_busy) {
             uint32_t ms = tick(&now), from = now.part, took;
@@ -271,8 +271,12 @@ __attribute__((used)) void kz_loop(void)
         uint32_t waited = why ? now.ms - since_ms : 0;
         if (why && ui.panel && (why == KZ_SHUTTER || !ui_buttons() || waited >= 3000))
             STATE->unrestored = ui_stop(&ui);
+#ifdef KZ_XE2_EMULATOR
+        // Fuji's hardware is quick to develop what is waiting, but only as long as Kaizen has it.
+        bool unfinished = why == KZ_BUTTON && waited < 3000 && shot_oldest(SHOT_TAKEN) >= 0;
+#endif
         STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED :
-                        why && !ui.panel && (link_idle(&usb) || waited >= 3500) ? why :
+                        why && !unfinished && !ui.panel && (link_idle(&usb) || waited >= 3500) ? why :
                         STATE->silence_ms && began - heard >= STATE->silence_ms ? KZ_SILENT : 0;
         STATE->loops++;
         publish();

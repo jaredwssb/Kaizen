@@ -98,6 +98,11 @@ static uint8_t *write_codes(uint8_t *to, unsigned id, const uint8_t counts[16], 
     return to;
 }
 
+void kz_encode_quantizers(uint8_t to[64], unsigned table, unsigned coarse)
+{
+    for (unsigned k = 0; k < 64; k++) to[k] = (uint8_t)(quantizers[table][scan_order[k]] << coarse);    // at most 12 * 16
+}
+
 bool kz_encode_start(struct kz_encoder *e, uint8_t *to, uint8_t *end, unsigned w, unsigned h,
                      unsigned coarse, unsigned restart)
 {
@@ -105,10 +110,9 @@ bool kz_encode_start(struct kz_encoder *e, uint8_t *to, uint8_t *end, unsigned w
     to = write_pair(write_pair(to, 0xffdb), 2 + 2 * 65);
     for (unsigned i = 0; i < 2; i++) {
         *to++ = (uint8_t)i;
-        for (unsigned k = 0; k < 64; k++) {
-            *to++ = (uint8_t)(quantizers[i][scan_order[k]] << coarse);      // at most 12 * 16
-            e->step[i][k] = steps[i][k] >> coarse;
-        }
+        kz_encode_quantizers(to, i, coarse);
+        to += 64;
+        for (unsigned k = 0; k < 64; k++) e->step[i][k] = steps[i][k] >> coarse;
     }
     to = write_pair(write_pair(to, 0xffc0), 17);
     *to++ = 8;

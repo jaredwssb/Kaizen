@@ -68,7 +68,7 @@ uint8_t *kz_photo_exif(uint8_t *file, uint8_t *end, const struct kz_dng *photo, 
     const struct tag second[EXIF_IFD1_TAGS] = {
         {259, TAG_SHORT, 1, 6}, {282, TAG_RATIONAL, 1, EXIF_DENSITY}, {283, TAG_RATIONAL, 1, EXIF_DENSITY},
         {296, TAG_SHORT, 1, 2}, {513, TAG_LONG, 1, EXIF_THUMB}, {514, TAG_LONG, 1, (uint32_t)(done - thumb)} };
-    while (done < tiff + EXIF_LEAST) *done++ = 0;
+    while (done < tiff + EXIF_LEAST || (done - file) % 16 != 2) *done++ = 0;
     for (uint8_t *p = file; p < thumb; p++) *p = 0;
     unsigned length = (unsigned)(done - file) - 4;
     static const uint8_t start[10] = { 0xff, 0xd8, 0xff, 0xe1, 0, 0, 'E', 'x', 'i', 'f' };

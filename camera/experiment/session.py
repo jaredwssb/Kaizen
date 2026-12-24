@@ -116,7 +116,7 @@ class Camera:
         struct.pack_into("<4I", state, 0, 0x4b5a4e52, 0, 3000, 0)
         struct.pack_into("<I", state, 0xc8 + 4 * kaizen.UI.index("stay"), 1)
         self.b.write_memory(kaizen.STATE, bytes(state))
-        self.b.write_memory(TRACE, bytes(92))
+        self.b.write_memory(TRACE, bytes(100))
         self.b.write_memory(0x391000, (OUT / "launch.bin").read_bytes())
         self.b.write_memory(0x393000, struct.pack("<2I", electronic, 0))
         branch = 0xea000000 | (((0x391000 - 0xf9ecf4 - 8) >> 2) & 0xffffff)
@@ -450,6 +450,13 @@ class Stills:
         self.stored = 0
         self.native(True)
 
+    def hardware(self, longest):
+        """TRACE 24: the longest JPEG that Fuji's hardware may make, without its tags. 0 for its own limit, 1 for none."""
+        self.camera.b.write_memory(TRACE + 96, struct.pack("<I", longest))
+
+    def by_hardware(self):
+        return self.camera.word(TRACE + 92)
+
     def native(self, on):
         self.camera.b.write_memory(TRACE + 76, struct.pack("<I", on))
 
@@ -565,21 +572,25 @@ def still_review():
 
 
 def still_jpeg():
-    """Kaizen's JPEG next to its own DNG and to Fuji's JPEG of the same light, with two looks."""
+    """Kaizen's JPEG next to its own DNG and to Fuji's JPEG of the same light, with two looks.
+    First from Fuji's hardware, then Kaizen's own work."""
     camera = Camera()
     camera.launch(electronic=True)
     stills = Stills(camera)
     camera.setup("both")
     camera.speed("125")
-    for number, look in ((1, 0), (3, 4)):
-        if look:
+    for number, look, hardware in ((1, 0, 1), (3, 4, 1), (5, 4, 0)):
+        stills.hardware(0 if hardware else 1)
+        if look and hardware:
             camera.quick_menu(0)
             camera.dial(look)
             camera.key(100)
             camera.advance(900)
         start = camera.b.virtual_ticks
+        before = stills.by_hardware()
         ours, dng = stills.take(number, ("JPG", "DNG"))
-        print(f"Live view after {camera.word(TRACE + 88)} ms, both files after "
+        assert stills.by_hardware() - before == hardware
+        print(f"{'Fuji hardware' if hardware else 'Kaizen alone'}: live view after {camera.word(TRACE + 88)} ms, both files after "
               f"{(camera.b.virtual_ticks - start) / 12e6 - 0.2:.1f} s", flush=True)
         stills.native(False)
         camera.shutter(True, timeout_ms=12000)
@@ -607,9 +618,9 @@ def still_jpeg():
         verify(small.crop((0, 7, 160, 113)), picture.convert("RGB"))
         print(f"{len(ours)} bytes, Fuji's {len(camera.media.medium().read(f'DCIM/100_FUJI/DSCF{number + 1:04}.JPG'))}", flush=True)
     camera.key(890, 6)
-    verify(camera.screen(1, "still-jpeg", count=4), fuji.convert("RGB"))
+    verify(camera.screen(1, "still-jpeg", count=6), fuji.convert("RGB"))
     camera.dial(1)
-    verify(camera.screen(1, "still-jpeg-own", count=4), picture.convert("RGB"))
+    verify(camera.screen(1, "still-jpeg-own", count=6), picture.convert("RGB"))
     camera.shutter(False)
     check_card(camera.media.medium())
     print("PASS  Kaizen's full-size JPEGs look like Fuji's, with tags, thumbnail and a DNG of the same number")
@@ -680,11 +691,117 @@ def still_press():
     print("PASS  Live view during development, four stills in a row, Review from memory, self-timer and its cancel")
 
 
-def still_leave():
-    """Fuji is needed while a still is developed: a setting, a Bulb exposure, and Fn2."""
+def still_hardware(high):
+    """What Kaizen writes to Fuji's still processor, scaler and JPEG encoder is what Fuji writes for its own
+    photo with the same look, at each ISO. Three of them, with a look each."""
+    camera = Camera()
+    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.setup("jpeg")
+    camera.speed("250")
+    clocks = [0xfff88000 + i for i in (0x10, 0x14, 0x18, 0x2c, 0x30)]
+    blocks = [(0xfff30000, 0xfff47000), (0xfff62000, 0xfff66000), (clocks[0], clocks[-1] + 4)]
+
+    def written(take):
+        native.transaction_watch_begin(blocks, 100000)
+        take()
+        seen = native.transaction_watch_end()
+        seen = json.loads(seen) if isinstance(seen, (str, bytes)) else seen
+        assert not seen["omitted"]
+        return seen["transactions"]
+
+    def settings(seen):
+        """The registers at both starts for the full picture, and the quantizers' number."""
+        now, found, uploads = {}, [], 0
+        for one in seen:
+            at, value = one["address"], one["value"]
+            if one["operation"] != "write":
+                continue
+            now[at] = value
+            uploads = 0 if at == 0xfff62084 and value == 0x100 else uploads + (at == 0xfff6208c)
+            if (at, value) == (0xfff40004, 1) or (at, value) == (0xfff62000, 5) and now[0xfff62044] == 0xcc01320:
+                part = (0xfff30000, 0xfff47000) if at == 0xfff40004 else (0xfff62000, 0xfff66000)
+                found.append({a: v for a, v in now.items() if part[0] <= a < part[1]})
+        assert len(found) == 2 and uploads == 32
+        return found
+
+    own = {0xfff38054, 0xfff38058, 0xfff40050, 0xfff6208c, 0xfff6210c}  # white balance, RAW, quantizers, file
+    number, before = 1, (0, 0)
+    for step, look in ((3, 3), (4, 5), (5, 6)) if high else ((0, 0), (1, 1), (2, 2)):
+        for row, steps in ((1, step - before[0]), (0, look - before[1])):
+            if steps:
+                camera.quick_menu(row)
+                camera.dial(steps)
+                camera.key(100)
+                camera.advance(900)
+        before, iso = (step, look), 200 << step
+        assert camera.field("committed") == look
+        stills.native(False)
+        fuji = written(lambda: camera.shutter(True))
+        stills.native(True)
+        kaizen = written(lambda: stills.take(number + 1, ("JPG",)))
+        assert stills.by_hardware() == (number + 1) // 2
+        for theirs, ours in zip(settings(fuji), settings(kaizen)):
+            different = {f"{a:x}": (theirs.get(a), ours.get(a)) for a in theirs.keys() | ours.keys()
+                         if a not in own and theirs.get(a) != ours.get(a)}
+            assert not different, different
+        # The clocks are as they were, and nothing of it reaches Fuji's software later.
+        for at in clocks:
+            values = [one["value"] for one in kaizen if one["address"] == at]
+            assert values and values[0] == values[-1], hex(at)
+        assert not [one for one in kaizen if one["address"] < clocks[0] and one["pc"] > 0x3f0000]
+        tags = camera.jpeg(number + 1).getexif().get_ifd(34665)
+        assert tags[34855] == camera.jpeg(number).getexif().get_ifd(34665)[34855] == iso
+        print(f"ISO {iso}: {len(settings(kaizen)[0]) + len(settings(kaizen)[1])} registers like Fuji's", flush=True)
+        number += 2
+    print("PASS  Fuji's hardware gets from Kaizen what it gets from Fuji")
+
+
+def still_long():
+    """Files that are too long for the hardware, then leaving right after a series."""
     camera = Camera()
     camera.launch(electronic=True)
     stills = Stills(camera)
+    camera.setup("jpeg")
+    camera.speed("125")
+    # Coarser steps make it fit. If nothing does, Kaizen makes the file without the hardware.
+    full, number = len(stills.take(1, ("JPG",))), 2
+    for longest, hardware in ((full * 2 // 3, True), (20000, False)):
+        before = stills.by_hardware()
+        stills.hardware(longest)
+        size = len(stills.take(number, ("JPG",)))
+        assert stills.by_hardware() - before == hardware and (
+            size < longest + 65536 if hardware else size > full * 0.8)
+        verify(camera.jpeg(number).convert("RGB").resize((1224, 816), Image.Resampling.BOX),
+               camera.jpeg(number - 1).convert("RGB"))
+        print(f"At most {longest} bytes: {size}, {'by the hardware' if hardware else 'by Kaizen'}", flush=True)
+        number += 1
+    stills.hardware(0)
+
+    # Whoever leaves right after a series does not wait long, and Fuji stores finished files.
+    before = stills.by_hardware()
+    for _ in range(3):
+        stills.taken(60)
+    start = camera.b.virtual_ticks
+    camera.pin(9, 0, 2)  # Fn2 exits Kaizen.
+    camera.advance(120)
+    camera.pin(9, 1, 2)
+    camera.advance(20000, lambda: camera.field("phase") == 3)
+    print(f"Three waiting stills stored {(camera.b.virtual_ticks - start) / 12e6:.1f} s after Fn2", flush=True)
+    camera.advance(500)
+    assert stills.by_hardware() == before + 3 and camera.word(TRACE + 80) == stills.stored + 3
+    assert all(camera.jpeg(number + i) for i in range(3)) and not camera.field("unrestored")
+    check_card(camera.media.medium())
+    print("PASS  Files that are too long are made again, and a series is finished before Kaizen leaves")
+
+
+def still_leave():
+    """Fuji is needed while a still is developed without its hardware: a setting, a Bulb exposure, and Fn2."""
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    stills.hardware(1)
     camera.speed("125")
     stills.taken()
     camera.advance(700)
@@ -1111,6 +1228,10 @@ if __name__ == "__main__":
             still_jpeg()
         elif mode == "still-off":
             still_off()
+        elif mode in ("still-hardware-low", "still-hardware-high"):
+            still_hardware(mode == "still-hardware-high")
+        elif mode == "still-long":
+            still_long()
         elif mode == "still-leave":
             still_leave()
         elif mode == "still-press":

@@ -1,8 +1,13 @@
 // X-E2 4.11 emulator only. Kaizen's stills wait in RAM until they are developed
-// and stored. Core 1, which has nothing else to do while Fuji is paused, develops
-// them, so live view and the buttons never wait and the next still can follow.
+// and stored. Core 1, which has nothing else to do while Fuji is paused, does that,
+// so live view and the buttons never wait and the next still can follow. Fuji's own
+// hardware makes the JPEG. Without it, or if it fails, core 1 works it out itself.
 #include "../media/photo.h"
 #include "../xe2/develop.h"
+#include "../xe2/processor.h"
+#define TRACE(n) REG(0x40395400u + 4 * (n))
+// TRACE 23 counts the JPEGs from Fuji's hardware. 24 is the longest one it may make, without
+// its tags. 0 is for its own limit, 1 for none at all.
 
 // RAM that Fuji leaves alone, also for its own photos and bursts.
 enum { SHOT_MOST = 4, SHOT_AT = 0x14000000, SHOT_STEP = 0x2100000, SHOT_JPEG = SHOT_AT + SHOT_MOST * SHOT_STEP,
@@ -22,7 +27,7 @@ struct shot {
     struct kz_dng photo;
 };
 // Both cores use this past their caches. Whole cache lines, so that nothing else is in them.
-static struct shots { struct shot each[SHOT_MOST]; uint32_t stop, taken; } __attribute__((aligned(32))) shots_memory;
+static struct shots { struct shot each[SHOT_MOST]; uint32_t stop, taken, per_ms; } __attribute__((aligned(32))) shots_memory;
 #define SHOTS ((volatile struct shots *)((uint32_t)&shots_memory | 0x40000000u))
 
 // Whoever develops has this in its cache, and writes it back before another core goes on.
@@ -31,6 +36,7 @@ static struct developer {
     struct kz_develop light;
     uint16_t gains[3];
     uint32_t order;             // of the still that `light` and `gains` are for
+    bool hardware, failed;      // may it be used now, and has it ever left us without a picture
     uint32_t stack[2048];
 } __attribute__((aligned(32))) developer;
 
@@ -69,6 +75,32 @@ static void develop_flush(void)
         for (uint32_t set = 0; set <= sets; set++)
             __asm__ volatile("mcr p15, 0, %0, c7, c14, 2" :: "r"(way << shift | set << line) : "memory");
     __asm__ volatile("dsb" ::: "memory");
+}
+
+// The JPEG behind the tags that end at `to`, or 0. Only the first two bytes of the
+// hardware's file are in the way: they fall on the last two of the tags.
+static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t file, uint32_t to, uint32_t coarse)
+{
+    if (!developer.hardware || developer.failed || TRACE(24) == 1 || processor_taken()) return 0;
+    volatile uint8_t *seam = (volatile uint8_t *)PAST_CACHE(to - 2);
+    uint8_t quantizers[2][64], kept[2];
+    uint32_t room = file + JPEG_STEP - to, most = TRACE(24) ? TRACE(24) : PROCESSOR_ROOM;
+    int32_t bytes = 0;
+    develop_flush();
+    for (unsigned i = 0; i < 2; i++) kept[i] = seam[i];
+    if (!processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms)) bytes = -1;
+    for (; !bytes && coarse <= KZ_ENCODE_COARSEST; coarse++) {
+        for (unsigned i = 0; i < 2; i++) kz_encode_quantizers(quantizers[i], i, coarse);
+        bytes = processor_encode(to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
+    }
+    for (unsigned i = 0; i < 2; i++) seam[i] = kept[i];
+    barrier();
+    // Whatever it says, a file ends with its mark.
+    if (bytes > 4 && (seam[bytes - 2] != 0xff || seam[bytes - 1] != 0xd9)) bytes = -1;
+    if (bytes < 0) developer.failed = true;
+    if (bytes <= 4) return 0;
+    TRACE(23)++;
+    return to - 2 + (uint32_t)bytes - file;
 }
 
 static void develop_preview(uint32_t raw, unsigned y, unsigned look)
@@ -121,6 +153,11 @@ static bool develop_next(void)
     if (!s->rows) {
         uint8_t *to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
                                     &developer.encoder, lines->luma[0]);
+        s->bytes = to ? develop_hardware(raw, &photo, file, (uint32_t)to, s->coarse) : 0;
+        if (s->bytes) {
+            s->state = SHOT_READY;
+            return true;
+        }
         if (!to || !kz_encode_start(&developer.encoder, to, end, KZ_PHOTO_W, KZ_PHOTO_H, s->coarse, RESTART_UNITS)) {
             s->files = 1;                   // the DNG has everything too
             return true;
@@ -148,6 +185,7 @@ static bool develop_next(void)
 static void fuji_delay(uint32_t ticks);
 static void develop_rest(void)
 {
+    developer.hardware = false;             // it is Fuji's again
     develop_flush();
     for (bool more = true; more; fuji_delay(1))
         for (uint32_t began = TICKS_CORE0; more && TICKS_CORE0 - began < 10;) more = develop_next();
@@ -157,6 +195,7 @@ static void develop_rest(void)
 // On core 1, with its interrupts off.
 static void develop_work(void)
 {
+    developer.hardware = true;
     develop_flush();
     while (!SHOTS->stop && develop_next()) {}
     develop_flush();
@@ -164,10 +203,11 @@ static void develop_work(void)
 
 static bool develop_busy(void) { return SECOND->work != 0; }
 
-static void develop_service(void)
+static void develop_service(uint32_t per_ms)
 {
     if (develop_busy() || shot_oldest(SHOT_TAKEN) < 0) return;
     SHOTS->stop = 0;
+    SHOTS->per_ms = per_ms;
     SECOND->stack = (uint32_t)(developer.stack + sizeof developer.stack / 4);
     barrier();
     SECOND->work = (uint32_t)develop_work;

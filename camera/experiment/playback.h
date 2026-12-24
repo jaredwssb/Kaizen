@@ -2,7 +2,6 @@
 #include "../media/jpeg.h"
 #define SD(o) REG(0xfff50000u + (o))
 #define SD16(o) (*(volatile uint16_t *)(0xfff50000u + (o)))
-#define TRACE(n) REG(0x40395400u + 4 * (n))
 enum { AHEAD_MOST = 64, CARD_SECTORS = 16777216 };
 static struct kz_card album;
 static struct kz_decoder decoder;

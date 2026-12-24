@@ -130,7 +130,7 @@ card-run: $(OUT)/arm/card.elf
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
 SESSION_MODES ?= jpeg raw both sequence brightness restart long preview handoff timers native-burst electronic burst-low burst-high \
-	still still-review still-jpeg still-press still-leave still-off still-card still-failure
+	still still-review still-jpeg still-hardware-low still-hardware-high still-long still-press still-leave still-off still-card still-failure
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)

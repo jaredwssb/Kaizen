@@ -137,7 +137,7 @@ int test_photo(void)
     for (unsigned i = 0; i < sizeof preview; i++) preview[i] = (uint8_t)(i % 3 == 0 ? 200 : i % 3 == 1 ? 120 : 40);
     uint8_t *start = kz_photo_exif(file, file + sizeof file, &photo, preview, &encoder, luma[0]);
     assert(start && at(file, 4) == 0xe1ffd8ff && !memcmp(file + 6, "Exif\0\0II*", 10));
-    assert(start - file == 4 + (file[4] << 8 | file[5]) && start - file >= 4096);
+    assert(start - file == 4 + (file[4] << 8 | file[5]) && start - file >= 4096 && (start - file) % 16 == 2);
     kz_photo_date(file, "2026:12:24 10:30:00");
     const uint8_t *tiff = file + 12;
     unsigned directory = at(tiff + 4, 4), exif = 0, thumb = 0, thumb_bytes = 0;
