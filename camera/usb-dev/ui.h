@@ -1,8 +1,9 @@
 /* The Q menu on the panel of an X-E2 4.11 that Kaizen holds: the dial and buttons from their
  * pins, the strip over Fuji's frozen screen. Q opens and closes, the dial selects, pressing it
- * or MENU/OK confirms, DISP/BACK cancels. No camera setting changes yet. */
+ * or MENU/OK confirms, DISP/BACK cancels. The live picture changes with the selection; photos do not. */
 #include "../strip.c"
 #include "../menu.c"
+#include "look.h"
 
 enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H };
 #define PORT(n) REG(0xfff89014u + (n) * 0x40u)
@@ -14,6 +15,10 @@ struct ui {
     struct clock *clock;
     struct kz_menu menu;
     struct kz_strip strip;
+    struct look_state look;
+    uint32_t opens;                         /* when the menu can open, if it is opening */
+    int row;                                /* of the small pictures, 0 before the scene is taken */
+    bool opening;
     volatile uint32_t *panel;
     uint32_t held, candidate, since;        /* buttons: accepted, last seen and from when */
     uint32_t phase, steps, presses;
@@ -53,17 +58,15 @@ static void ui_dial(struct ui *u)
     }
 }
 
-static void ui_pictures(struct kz_thumbnails *t)
+/* The small pictures need the scene in color, so black and white gives way for a moment. */
+static void ui_open(struct ui *u, uint32_t ms)
 {
-    static const uint32_t tint[KZ_RECIPE_COUNT] = { 0xffd09040, 0xff508090, 0xff30a0f0, 0xff40b040,
-                                                    0xffd0b0f0, 0xffb0b0b0, 0xff3070c0 };
-    for (int i = 0; i < KZ_RECIPE_COUNT; i++)
-        for (int y = 0; y < KZ_THUMB_H; y++)
-            for (int x = 0; x < KZ_THUMB_W; x++) {
-                int hill = y > 40 + ((x * (i + 3)) & 31) / 2;
-                t->slot[i][y * KZ_THUMB_W + x] =
-                    0xff000000 | (hill ? (tint[i] >> 1) & 0x7f7f7f : tint[i] & 0xffffff);
-            }
+    bool wait = u->look.on && !look_reversible(&u->look);
+    if (wait)
+        look_show(&u->look, 0);
+    u->opens = ms + (wait ? LOOK_SHOWS : 0);
+    u->row = 0;
+    u->opening = true;
 }
 
 /* With Fuji paused. False if its screen is not where it should be. */
@@ -75,12 +78,13 @@ static bool ui_start(struct ui *u, struct clock *c)
     *u = (struct ui){ .clock = c, .panel = (volatile uint32_t *)(frame | 0x40000000) + STRIP_Y * W,
                       .phase = PORT(3) >> 8 & 3, .remote = KZ_UNMAPPED, .redraw = true };
     u->held = u->candidate = ui_buttons();
-    ui_pictures(UI_PICTURES);
+    look_start(&u->look);
     for (int i = 0; i < STRIP; i++) {
         UI_SAVED[i] = u->panel[i];
         if (i % W == 0) tick(c);
     }
-    kz_menu_press(&u->menu, KZ_QUICK_MENU);     /* show that Kaizen is here */
+    u->opens = tick(c) + LOOK_SHOWS;            /* show that Kaizen is here */
+    u->opening = true;
     return true;
 }
 
@@ -99,9 +103,39 @@ static void ui_show(struct ui *u, struct kz_rect r, bool open)
 static void ui_control(struct ui *u, enum kz_control control)
 {
     uint32_t token;
+    if (u->menu.mode == KZ_SHOOTING && control == KZ_QUICK_MENU) {
+        if (!u->opening)
+            ui_open(u, u->clock->ms);
+        return;
+    }
     kz_menu_press(&u->menu, control);
-    while ((token = kz_menu_request(&u->menu)))
-        kz_menu_complete(&u->menu, token, true);        /* nothing to apply yet */
+    while ((token = kz_menu_request(&u->menu))) {
+        if (u->look.on)
+            look_show(&u->look, u->menu.target);
+        kz_menu_complete(&u->menu, token, u->look.on);
+    }
+    u->redraw = true;
+}
+
+/* Take the scene, then make one row of the small pictures per call, then open. */
+static void ui_opening(struct ui *u)
+{
+    if (!u->row && look_reversible(&u->look)) {
+        look_take(&u->look);
+        if (u->look.shown != u->menu.committed)
+            look_show(&u->look, u->menu.committed);
+    } else if (!u->row) {
+        uint32_t *pixel = UI_PICTURES->slot[0];
+        for (uint32_t i = 0; i < sizeof(struct kz_thumbnails) / 4; i++) pixel[i] = 0xff404040;
+        u->row = KZ_THUMB_H;
+    }
+    if (u->row < KZ_THUMB_H)
+        look_row(&u->look, UI_PICTURES, u->row++);
+    if (u->row < KZ_THUMB_H)
+        return;
+    u->opening = false;
+    kz_menu_press(&u->menu, KZ_QUICK_MENU);
+    u->strip.valid = false;                     /* new small pictures */
     u->redraw = true;
 }
 
@@ -110,7 +144,7 @@ static bool ui_step(struct ui *u, uint32_t ms)
 {
     uint32_t now = ui_buttons();
     ui_dial(u);
-    for (; u->clicks; u->clicks += u->clicks > 0 ? -1 : 1, u->steps++)
+    for (; u->clicks && !u->opening; u->clicks += u->clicks > 0 ? -1 : 1, u->steps++)
         ui_control(u, u->clicks > 0 ? KZ_DIAL_RIGHT : KZ_DIAL_LEFT);
     if (now != u->candidate) {
         u->candidate = now;
@@ -131,6 +165,8 @@ static bool ui_step(struct ui *u, uint32_t ms)
         if (control == KZ_SHUTTER_HALF) return true;
         ui_control(u, control);
     }
+    if (u->opening && (int32_t)(ms - u->opens) >= 0)
+        ui_opening(u);
     if (u->redraw) {
         struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
         u->redraw = false;

@@ -16,17 +16,17 @@ _Static_assert(KZ_TILE_X >= BORDER && KZ_TILE_Y >= BORDER &&
                KZ_TILE_Y + KZ_THUMB_H + BORDER <= KZ_STRIP_H,
                "Tile bounds must fit the overlay");
 
-// These are demo slots, never firmware setting numbers.
+// Kaizen's own looks, never firmware setting numbers. The X-E2's are in xe2/looks.py.
 static const struct {
     const char *name, *detail;
 } recipes[KZ_RECIPE_COUNT] = {
-    {"Daylight",    "PROVIA / 5500K"},
-    {"Chrome",      "CLASSIC CHROME / 5200K"},
-    {"Golden Hour", "ASTIA / 7200K"},
-    {"Alpine",      "VELVIA / 4700K"},
-    {"Pastel",      "PRO NEG STD / 6100K"},
-    {"Silver",      "MONOCHROME / AUTO"},
-    {"Amber",       "SEPIA / AUTO"},
+    {"Daylight",    "NATURAL COLOR"},
+    {"Chrome",      "MUTED COLOR HARD TONE"},
+    {"Golden Hour", "WARM LIGHT"},
+    {"Alpine",      "VIVID COLOR"},
+    {"Pastel",      "SOFT TONE PALE COLOR"},
+    {"Silver",      "BLACK AND WHITE"},
+    {"Amber",       "TONED BLACK AND WHITE"},
 };
 
 const char *kz_recipe_name(unsigned slot)

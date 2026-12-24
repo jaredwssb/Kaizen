@@ -2,8 +2,8 @@
  * software and keeps them until someone presses the shutter or Fn2, the host says leave or falls
  * silent, or the cable goes. Fuji then carries on. RAM only. Build: build.py --linked=0x398000 */
 #include "link.h"
-#include "ui.h"
 #include "exposure.h"
+#include "ui.h"
 
 enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
        KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
@@ -19,7 +19,7 @@ struct kz_state {
     uint32_t usb_before[8], usb_after[8];
     struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
-    uint32_t luma, target, rest, changes, lines;            /* the gain is 4095 / rest, the time lines * 21.4 us */
+    uint32_t luma, target, rest, changes, lines, look;      /* the gain is 4095 / rest, the time lines * 21.4 us */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -174,6 +174,7 @@ static void publish(void)
     STATE->rest = exposure.rest;
     STATE->changes = exposure.changes;
     STATE->lines = exposure.lines;
+    STATE->look = ui.look.on ? 1u + ui.look.shown : 0;
 }
 
 static uint32_t since(uint32_t ms, uint32_t part)
@@ -312,6 +313,7 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     kz_on_own_stack();
     if (ui.panel)
         STATE->unrestored = ui_stop(&ui);
+    look_stop(&ui.look);
     if (!exposure_stop(&exposure, &now))
         STATE->unrestored |= 0x80000000;
     link_leave(STATE->reason == KZ_UNPLUGGED);
