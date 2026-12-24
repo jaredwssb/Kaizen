@@ -249,7 +249,8 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `brightness` and `restart`. Each starts with a fresh virtual board.
+`both`, `brightness`, `restart`, `long` and `preview`. Each starts with a fresh
+virtual board. Continuous drive has a separate diagnostic below.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -278,8 +279,7 @@ the X-E2 setting after each return. In the emulator, Fuji option 52 accepts
 keys 0 to 10 and stores them in the low nibble at `0xcb6906`. Kaizen uses
 keys 3 to 7 around the default of 5. Values beyond that range display at
 the nearest endpoint and stay untouched when changing file type alone.
-The test measures firmware state. Actual panel luminance and live preview
-exposure remain unverified.
+This checks firmware state. Physical panel luminance remains unverified.
 
 The restart test confirms RAW and LCD +2 together, then lets Fuji take a
 photo. Fn2 exits Kaizen before the checked stock power-off sequence runs.
@@ -287,6 +287,41 @@ Only the emulated NAND and SD media carry over to a fresh board. The runner
 checks both settings before loading Kaizen again. It compares the retained
 RAF byte for byte, reviews it and requests a second exposure. No CPU or
 RAM checkpoint is involved.
+
+### Exposure and continuous drive
+
+The `preview` test checks the live image itself. With both Fuji cores paused,
+the modeled sensor kept reporting new exposure times and gain while the
+720 × 480 picture at Fuji's live pointer retained its old pixels. The
+emulator-only resident briefly returns control to Fuji when a shutter dial
+change settles for 350 ms or the user confirms a new ISO. This can make the
+stock overlay visible during the handoff. It also means a shutter press
+during that interval can reach Fuji before Kaizen applies its look.
+
+The runner averages the Y samples in the live buffer, checks Kaizen's meter
+against that average and verifies that faster shutter speeds darken the
+reference scene. It cancels one ISO change and confirms another, then checks
+the JPEG's EXIF for ISO 800 and 1/60 s. This tests the direction of the
+brightness change, without assuming a match between preview and JPEG tone.
+
+The `long` test changes the dial under Kaizen, fully decodes each saved JPEG
+and checks its exposure time. With the reference settings, 4 gives 1/4 s
+and T gives 2 s. Bulb follows 2.5 s and 5 s holds. A final 1/125 s shot
+checks recovery. The runner verifies one return to Kaizen per shutter cycle
+and checks both temporary firmware branches after return.
+
+Run `make session-run SESSION_MODES="burst-low burst-high"` separately.
+The runner selects continuous drive in Fuji's DRIVE menu before launching
+Kaizen and requests the electronic shutter through Fuji option 612. A
+1.75 s hold produced four and ten JPEGs respectively in the reference run.
+The test matches the photo callback count to the files and decodes each one.
+
+**Open issue.** After release, Fuji can leave bit 3 at `0xcd3e78` set even
+after the files close. A stock-only trial also left this bit set. The runner
+reports `OPEN` and leaves Kaizen waiting. It attaches the idle SD medium to
+a fresh board and checks the grid against the JPEGs. A passing grid check
+establishes card recovery only. An uninterrupted return to shooting requires
+the separate continuous-drive return check to pass.
 
 ## Independent ARM execution
 

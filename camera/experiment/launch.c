@@ -9,6 +9,8 @@ __attribute__((used)) void launch_resident(void)
     void (*apply)(void) = (void *)0x105caf8;
     unsigned char (*start)(uint32_t) = (void *)0x398000;
     set_option(0xab, 0); // Release without a lens.
+    if (*(volatile uint32_t *)0x40393000 == 1)
+        set_option(612, 1); // Electronic shutter for the continuous-drive rehearsal.
     apply();
     *(volatile uint32_t *)0x40393004 = 100 + start(0);
 }

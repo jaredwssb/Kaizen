@@ -24,6 +24,7 @@ struct ui {
     uint8_t files;
     int8_t brightness;
     bool scan;
+    uint8_t initial_speed;
 #endif
     struct kz_strip strip;
     struct look_state look;
@@ -141,6 +142,7 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
     u->iso = u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
     u->timer = u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
 #ifdef KZ_XE2_EMULATOR
+    u->initial_speed = u->dials.speed;
     uint32_t files = REG(0x40cbf170u);
     u->files = u->views.kept.files = files <= 2 ? files : 0;
     // X-E2 UI_SETP_LCD_BRIGHTNESS stores its menu key in the low nibble.

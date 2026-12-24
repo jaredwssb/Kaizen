@@ -223,9 +223,14 @@ __attribute__((used)) void kz_loop(void)
                 why = KZ_SHUTTER;
                 since_ms = tick(&now);
             }
-            // Give the recorder a quiet interval to adopt the new file format
-            // before it samples the next shutter press.
-            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness)) {
+            // The emulated sensor keeps running, but Fuji has to publish the
+            // next live buffer. Let a dial sweep settle before handing back.
+            bool refresh = ui.views.view == KZ_LIVE && ui.menu.mode == KZ_SHOOTING &&
+                           !ui.opening && !ui_buttons() &&
+                           (ui.menu.committed[KZ_ISO] != ui.iso ||
+                            (ui.initial_speed != ui.dials.speed && ms - ui.turned_at >= 350));
+            if (!why && (refresh || ui.views.kept.files != ui.files ||
+                         ui.views.kept.brightness != ui.brightness)) {
                 why = KZ_SETUP_CHANGED;
                 since_ms = ms;
             }

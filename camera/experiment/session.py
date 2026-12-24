@@ -4,6 +4,7 @@ Run via make session-run. Requires the local reference emulator and private
 firmware inputs. Only the emulated board is accessed.
 """
 import asyncio
+import json
 from io import BytesIO
 from pathlib import Path
 import struct
@@ -32,11 +33,12 @@ FORMATS = ("jpeg", "raw", "both")
 
 
 class Camera:
-    def __init__(self, previous=None):
+    def __init__(self, previous=None, *, card_only=False):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
-            previous.b.retain_persistent_media(board)
+            if not card_only:
+                previous.b.retain_persistent_media(board)
             CardFiles.for_board(board).retain(previous.media.medium(), True, False)
 
         self.b = asyncio.run(strict_rec.boot(
@@ -96,7 +98,7 @@ class Camera:
             self.advance(6)
         self.advance(60)
 
-    def launch(self):
+    def launch(self, *, electronic=False):
         assert self.word(0xf9ecf4) == 0xeaffff23
         self.b.write_memory(kaizen.HOME, (OUT / "resident.bin").read_bytes())
         self.b.write_memory(0x620000, bytes(0x2000))
@@ -106,7 +108,7 @@ class Camera:
         self.b.write_memory(kaizen.STATE, bytes(state))
         self.b.write_memory(TRACE, bytes(40))
         self.b.write_memory(0x391000, (OUT / "launch.bin").read_bytes())
-        self.b.write_memory(0x393004, bytes(4))
+        self.b.write_memory(0x393000, struct.pack("<2I", electronic, 0))
         branch = 0xea000000 | (((0x391000 - 0xf9ecf4 - 8) >> 2) & 0xffffff)
         self.b.write_memory(0xf9ecf4, struct.pack("<I", branch))
         self.pin(2, 0)
@@ -129,18 +131,29 @@ class Camera:
         assert self.word(0xcbf170) == FORMATS.index(mode)
         assert self.word(TRACE) == 0 and not self.field("crashes")
 
-    def shutter(self, capture):
+    def shutter(self, capture, hold_ms=150, timeout_ms=8000):
         returned = self.field("returns")
         self.pin(2, 0)
         self.advance(350)
         if capture:
             self.pin(3, 0)
-            self.advance(150)
+            self.advance(hold_ms)
+            assert self.field("phase") == 5 and self.field("returns") == returned
             self.pin(3, 1)
         self.pin(2, 1)
-        self.advance(8000, lambda: self.field("phase") == 2 and self.field("returns") > returned)
+        self.advance(timeout_ms, lambda: self.field("phase") == 2 and self.field("returns") > returned)
         self.advance(200)
         assert not self.field("crashes") and not self.field("unrestored")
+        assert self.field("returns") == returned + 1
+        assert self.word(0xf9ecf4) == 0xeaffff23 and self.word(0x10e3658) == 0xe92d4830
+        assert not self.media.state()["busy"]
+
+    def jpeg(self, number):
+        data = self.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.JPG")
+        picture = Image.open(BytesIO(data))
+        picture.load()
+        assert picture.size == (4896, 3264)
+        return picture
 
     def screen(self, view, name, count=1):
         self.advance(30000, lambda: self.word(TRACE) == view)
@@ -199,8 +212,137 @@ def run(mode):
         verify(camera.screen(3, "raw-detail"), photo, detail=True)
     camera.shutter(False)
     assert camera.media.medium().revision == medium.revision
-    assert camera.word(0xf9ecf4) == 0xeaffff23 and camera.word(0x10e3658) == 0xe92d4830
     print(f"PASS  {mode} capture, SD playback, grid and shutter return", flush=True)
+
+
+def preview():
+    camera = Camera()
+    camera.launch()
+
+    def mean_y():
+        # Read both Y samples in each YYCbCr pair. Sensor settings alone do
+        # not establish that the displayed buffer has changed.
+        address = camera.word(0xc7c180) & 0x3ffffff0
+        frame = camera.b.read_memory(address, 720 * 480 * 2)
+        mean = (sum(frame[::4]) + sum(frame[1::4])) / (720 * 480)
+        assert abs(mean - camera.field("luma")) < 5
+        return mean
+
+    def refreshed(previous, label):
+        camera.advance(4000, lambda: camera.field("phase") == 2 and camera.field("returns") > previous)
+        camera.advance(250)
+        assert camera.field("returns") == previous + 1 and not camera.field("trouble")
+        assert not camera.field("crashes") and not camera.field("unrestored")
+        mean = mean_y()
+        print(f"{label}, mean Y {mean:.1f}", flush=True)
+        return mean
+
+    # Pass through 1/250 without stopping. Only the final detent should
+    # cause a handoff. The shutter stays up until the final capture.
+    returned = camera.field("returns")
+    camera.b.session.set_position("shutter_speed_dial", "250")
+    camera.advance(120)
+    camera.b.session.set_position("shutter_speed_dial", "125")
+    mid = refreshed(returned, "1/125 ISO 200")
+    camera.b.session.set_position("shutter_speed_dial", "1000")
+    dark = refreshed(returned + 1, "1/1000 ISO 200")
+    camera.b.session.set_position("shutter_speed_dial", "60")
+    light = refreshed(returned + 2, "1/60 ISO 200")
+    assert dark + 10 < mid < light - 10
+
+    for confirm in (False, True):
+        camera.pin(5, 0, 4)
+        camera.advance(60)
+        camera.pin(5, 1, 4)
+        camera.advance(500)
+        camera.key(400, 8)
+        camera.dial(2)
+        assert camera.field("iso") == 3 and camera.field("iso_kept") == 1
+        camera.key(100 if confirm else 650)
+        if not confirm:
+            camera.advance(550)
+            assert camera.field("returns") == returned + 3 and camera.field("iso") == 1
+            assert abs(mean_y() - light) < 2
+    bright = refreshed(returned + 3, "1/60 ISO 800")
+    assert bright > light + 15 and camera.field("iso_kept") == 3
+    assert "DSCF" not in camera.media.medium().tree()
+    camera.shutter(True)
+    tags = camera.jpeg(1).getexif().get_ifd(34665)
+    assert tags[34855] == 800 and abs(float(tags[33434]) - 1 / 60) < 0.001
+    print("PASS  Live pixels follow shutter and confirmed ISO, cancel leaves ISO alone, capture agrees")
+
+
+def burst(high):
+    camera = Camera()
+    # Navigate stock DRIVE before starting the resident. Both rows use the
+    # same continuous drive, with the faster rate one step to the right.
+    camera.b.session.press("drive_button")
+    camera.advance(90)
+    camera.b.session.release("drive_button")
+    camera.advance(400)
+    assert camera.word(0xca7e28) and not camera.word(0xcbf114)
+    for value in ([675, 400, 835] if high else [675, 400]):
+        camera.key(value, 8)
+        camera.advance(400)
+    camera.key(100)
+    camera.advance(400)
+    assert not camera.word(0xca7e28) and camera.word(0xcbf114) == 1
+    camera.launch(electronic=True)
+    camera.pin(2, 0)
+    camera.advance(400)
+    camera.pin(3, 0)
+    camera.advance(1750)
+    assert camera.field("phase") == 5
+    camera.pin(3, 1)
+    camera.advance(400)
+    camera.pin(2, 1)
+    camera.advance(5000)
+    count = camera.field("photos")
+    assert 2 <= count <= 12 and not camera.field("crashes")
+    assert not camera.media.state()["busy"]
+    files = json.loads(camera.media.medium().tree())[0]["children"][0]["children"]
+    assert sorted(f["name"] for f in files) == [f"DSCF{i:04}.JPG" for i in range(1, count + 1)]
+    for i in range(1, count + 1):
+        assert camera.jpeg(i).getexif().get_ifd(34665)[33434] > 0
+    name = "burst-high" if high else "burst-low"
+    print(f"{name} saved {count} full-resolution JPEGs", flush=True)
+    if camera.field("phase") == 5:
+        # No forced takeover. A second board reads only the drained SD card.
+        assert camera.word(0xcd3e78) == 8 and not camera.field("returns")
+        print("OPEN  Fuji still has request 0x8 pending after release. Testing card recovery.", flush=True)
+        camera = Camera(previous=camera, card_only=True)
+        camera.launch()
+    else:
+        assert camera.field("phase") == 2 and camera.field("returns") == 1
+        print("PASS  Continuous drive returned to Kaizen", flush=True)
+    camera.key(890, 6)
+    camera.advance(3000, lambda: camera.word(TRACE + 36) > 0)
+    camera.key(650)
+    grid = camera.screen(2, name, count=count)
+    for slot in range(count):
+        x, y = 24 + 170 * (slot % 4), 24 + 122 * (slot // 4)
+        verify(grid.crop((x, y, x + 162, y + 108)), camera.jpeg(count - slot).convert("RGB"))
+    print(f"PASS  {name} file integrity and grid")
+
+
+def long_exposure():
+    camera = Camera()
+    camera.launch()
+    # Dial changes happen under Kaizen. Fuji sees them at shutter handoff.
+    for number, (position, speed, hold, seconds) in enumerate((
+            ("4", 3, 150, 0.25), ("T", 2, 150, 2.0),
+            ("B", 1, 2500, 2.5), ("B", 1, 5000, 5.0),
+            ("125", 8, 150, 1 / 125)), 1):
+        camera.b.session.set_position("shutter_speed_dial", position)
+        camera.advance(250)
+        assert camera.field("speed") == speed
+        camera.shutter(True, hold_ms=hold, timeout_ms=18000)
+        exif = camera.jpeg(number).getexif().get_ifd(34665)
+        actual = float(exif[33434])
+        print(f"Dial {position}, held {hold} ms, EXIF {actual:g} s", flush=True)
+        assert abs(actual - seconds) <= seconds * 0.04
+    assert "DSCF0006" not in camera.media.medium().tree()
+    print("PASS  Fixed, Time and Bulb shutter settings, then return to 1/125")
 
 
 def restart():
@@ -317,7 +459,13 @@ def sequence():
 
 if __name__ == "__main__":
     for mode in sys.argv[1:] or FORMATS:
-        if mode == "restart":
+        if mode == "preview":
+            preview()
+        elif mode in ("burst-low", "burst-high"):
+            burst(mode == "burst-high")
+        elif mode == "long":
+            long_exposure()
+        elif mode == "restart":
             restart()
         elif mode == "brightness":
             brightness()

@@ -55,7 +55,7 @@ Timeless and functional, without belonging to a period or style.
 | Q with its three rows, up and down | works on the camera |
 | Looks and compensation in the live picture | work; daylight untested |
 | Look in the photo | emulator only; JPEG, at a dynamic range of 100 % |
-| Live picture as bright as the photo will be | emulator only; follows the speed dial and ISO |
+| Live exposure preview | Emulator pixels respond after the speed dial settles or ISO is confirmed. Physical behavior remains unverified. |
 | ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings |
 | Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
 | Focus, battery and photos left | not known to Kaizen yet, so not shown |
@@ -78,7 +78,10 @@ Fuji's software takes the photos for now. Kaizen's own pipeline replaces it late
    Look, ISO and timer are as they were.
 
 The emulator saves single shots in JPEG, RAW and RAW+JPEG and can switch
-formats between shots. Bursts, long exposures and physical capture remain untested.
+formats between shots. Time and Bulb exposures through five seconds return
+to Shoot. Both continuous drive rates save JPEGs with electronic shutter,
+but Fuji can leave a request pending after release. The emulator can review
+those files on a fresh boot. Physical capture remains untested.
 
 ISO and timer reach the photo as Fuji's own settings. The look does too: the photo
 engine takes the same values as the live picture, and Kaizen puts them in just before
