@@ -25,6 +25,7 @@ CONTROLS = {
     "KEY_CMDL_PUSH": ("command_dial", "CMD_PUSH"),
     "KEY_UP": ("selector.up", "UP"),
     "KEY_DOWN": ("selector.down", "DOWN"),
+    "KEY_PLAY": ("playback_button", "K_PLAY"),
     "KEY_S1": ("shutter_button", "S1"),
     "KEY_S2": ("shutter_button", "S2"),
 }

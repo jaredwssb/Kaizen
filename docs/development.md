@@ -174,6 +174,28 @@ crash handler or timeout runs, and the battery has to come out.
 Taking the battery out is the only full restart. The power switch only sleeps
 the camera, so RAM contents survive it.
 
+## Review and Setup in the ARM experiment
+
+Run `make review-run` with the same tools as `make arm-run` and the browser
+sample album. The [rehearsal](../camera/experiment/review.py) uses Pillow on
+the host and a simulated 720 × 480 display at `0x220000`. The ARM guest
+[chooses the images and their positions](../camera/views.c) and draws the
+selection bar, count, empty state and Setup. The host reads a bounded list
+of image requests, decodes and places pixels, then checks the presented frames.
+The rehearsal covers a full page, a one-photo page, a centered 1:1 crop,
+an empty album and shutter exits. PNGs go in `build/kaizen/arm/`.
+
+To include JPEGs extracted from a separate X-E2 emulator capture, pass them
+first in the album. Remaining slots are filled from the samples up to 13.
+
+```sh
+uv run --no-project camera/experiment/review.py build/kaizen/arm/kaizen.elf /path/to/DSCF0001.JPG
+```
+
+This is a file handoff between experiments. The resident X-E2 program still
+needs a card reader and decoder for Review. The Setup choices live in RAM
+and have no effect on Fuji's file format or the physical display.
+
 ## Independent ARM execution
 
 Run `make arm-run` with Clang, LLVM's `ld.lld` and `uv`. Override paths with
@@ -199,7 +221,7 @@ the camera-only checkout without the SDK, browser photo or firmware.
   One timer tick represents a 20,000-instruction slice. The first poll is
   empty to exercise the delay between reads. Preview requests complete
   synchronously in this experiment.
-- **Pass condition.** The host sends Q, right, OK, Q, left and BACK. All six
+- **Pass condition.** The host sends Q, right, down, up, OK, Q, left and BACK. All eight
   guest frames must match [native full redraws](../camera/experiment/reference.c)
   for independently specified selections and confirmed slots. The runner
   checks polling and reports the observed stack watermark, which is specific

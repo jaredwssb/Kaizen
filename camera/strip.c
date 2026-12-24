@@ -1,4 +1,4 @@
-#include "strip.h"
+#include "views.h"
 #include "type/type.h"
 
 // One typeface at one size, on one set of columns. Black, white and gray, and
@@ -213,5 +213,65 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
     s->open = open;
     s->status = status;
     s->valid = true;
+    return true;
+}
+
+// Full-screen views reuse the strip's glyphs and straight-alpha pixel format.
+// The caller clears the display to black and supplies the requested pictures.
+static char *decimal(char end[6], unsigned value)
+{
+    char *p = end + 5;
+    *p = 0;
+    do {
+        *--p = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    return p;
+}
+
+bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out)
+{
+    if (!v || !out || !out->pixels || out->width != KZ_STRIP_W || out->height != KZ_DISPLAY_H ||
+        out->stride < out->width || out->stride > out->capacity / KZ_DISPLAY_H || v->view == KZ_LIVE)
+        return false;
+    struct kz_strip scratch;
+    scratch.writes = 0;
+    struct brush b = {out, &scratch};
+    if (v->view == KZ_SETUP) {
+        static const char *const names[] = {"Files", "Screen brightness", "Format card", "Connect to app", "About"};
+        static const char *const files[] = {"JPEG", "RAW", "RAW + JPEG"};
+        static const char *const levels[] = {"-2", "-1", "Normal", "+1", "+2"};
+        if (v->trial.files > 2 || v->trial.brightness < -2 || v->trial.brightness > 2 || v->line >= 5)
+            return false;
+        const char *values[] = {files[v->trial.files], levels[v->trial.brightness + 2],
+                                "Unavailable", "Unavailable", "Kaizen"};
+        text(b, 24, 50, "Setup", white);
+        for (int i = 0; i < 5; i++) {
+            int y = 130 + 64 * i;
+            bool changed = (i == 0 && v->trial.files != v->kept.files) ||
+                           (i == 1 && v->trial.brightness != v->kept.brightness);
+            const uint32_t *ink = i == v->line ? white : gray;
+            text(b, 24, y, names[i], ink);
+            text(b, 696 - width(values[i]), y, values[i], changed ? orange : ink);
+            if (i == v->line) box(b, 24, y + 10, width(names[i]), 4, 0xffffffffu);
+        }
+        text(b, 24, 456, "Emulator", gray);
+    } else if (v->view == KZ_INFO) {
+        text(b, 24, 50, "About", white);
+        text(b, 24, 208, "Kaizen", white);
+        text(b, 24, 256, "Fujifilm X-E2  /  4.11", gray);
+        text(b, 24, 456, "Emulator", gray);
+    } else if (!v->count) {
+        text(b, (720 - width("No photos")) / 2, 248, "No photos", white);
+    } else if (v->view == KZ_GRID) {
+        struct kz_image selected;
+        if (v->index >= v->count) return false;
+        selected = kz_tile(v->index, v->index % KZ_PAGE);
+        box(b, selected.x, selected.y + selected.h + 3, selected.w, 4, 0xffffffffu);
+        char buf[6];
+        int x = text(b, 24, 456, decimal(buf, v->index + 1u), white);
+        x = text(b, x, 456, " / ", gray);
+        text(b, x, 456, decimal(buf, v->count), gray);
+    }
     return true;
 }

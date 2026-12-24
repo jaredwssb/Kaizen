@@ -1,16 +1,34 @@
 #include "fixture.h"
+#include "views.h"
 
 // Fictional peripherals provided by run.py. No physical X-E2 register writes.
 struct devices {
-    uint32_t ticks, input, present;
+    uint32_t ticks, input, present, count, prepare, show;
 };
 static volatile struct devices *const board = (volatile struct devices *)0x30000000;
 static volatile uint32_t period = 2; // Exercise the initialized data copy.
+static struct kz_views views;
 static struct kz_menu menu;
 static struct kz_strip strip;
 static const struct kz_dials dials;
 static struct kz_thumbnails thumbs;
 static uint32_t pixels[KZ_STRIP_W * KZ_STRIP_H];
+
+// A simulated decoder prepares a separate full-screen surface from a bounded
+// list. The host copies only decoded pixels. The guest draws the interface.
+static void review(void)
+{
+    static struct kz_image requests[KZ_PAGE + 1];
+    unsigned i = 0;
+    while (i < KZ_PAGE && kz_image_at(&views, i, &requests[i])) i++;
+    requests[i].w = 0;
+    const struct kz_surface out = {(uint32_t *)0x220000, 720 * 480, 720, 480, 720};
+    __asm__ volatile("" ::: "memory");
+    board->prepare = (uintptr_t)requests;
+    __asm__ volatile("" ::: "memory");
+    if (!kz_draw_view(&views, &out)) __builtin_trap();
+    board->show = (uintptr_t)out.pixels;
+}
 
 void run(void)
 {
@@ -30,7 +48,14 @@ void run(void)
         uint32_t event = board->input;
         if (!event)
             continue;
-        kz_menu_press(&menu, kz_xe2_control(event));
+        enum kz_control key = kz_xe2_control(event);
+        uint16_t count = key == KZ_PLAY ? board->count : 0;
+        if (!kz_navigate(&views, &menu, key, count))
+            kz_menu_press(&menu, key);
+        if (views.view != KZ_LIVE) {
+            review();
+            continue;
+        }
         uint32_t token = kz_menu_request(&menu);
         if (token)
             kz_menu_complete(&menu, token, true); // Synchronous simulated preview.

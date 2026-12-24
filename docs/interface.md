@@ -1,7 +1,7 @@
 # The Kaizen interface
 
 Follows the owner's decisions of 23 December 2026. Shoot and Q work on a real X-E2 while
-Kaizen holds the camera. Photos are still Fuji's and do not use Kaizen's choices.
+Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified the handoff of Kaizen’s choices.
 
 ## Rules
 
@@ -59,10 +59,12 @@ Timeless and functional, without belonging to a period or style.
 | ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings |
 | Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
 | Focus, battery and photos left | not known to Kaizen yet, so not shown |
-| Play, DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
+| DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
 | Taking a photo | Fuji's software does it and Kaizen comes back; emulator only |
-| Review, Setup and the companion app | not started; need card reading and settings storage |
+| Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The host supplies decoded images. |
+| Setup | ARM experiment and browser. File type and brightness are session choices. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
+| Companion app | not started |
 
 ## Taking photos
 
@@ -87,6 +89,6 @@ expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out da
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
-3. **Review**, with the grid. **Then Setup.**
+3. **Review and Setup.** Next, read saved photos from the virtual card directly and connect preferences to camera services.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.**

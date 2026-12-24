@@ -1,0 +1,32 @@
+#ifndef KAIZEN_VIEWS_H
+#define KAIZEN_VIEWS_H
+
+#include "strip.h"
+
+enum kz_view { KZ_LIVE, KZ_PHOTO, KZ_GRID, KZ_DETAIL, KZ_SETUP, KZ_INFO };
+enum { KZ_COLUMNS = 4, KZ_PAGE = 12, KZ_DISPLAY_H = 480 };
+struct kz_preferences {
+    uint8_t files; // JPEG, RAW, both.
+    int8_t brightness; // -2 to +2.
+};
+struct kz_views {
+    enum kz_view view;
+    uint16_t index, count; // Newest first. Stable for one Review session.
+    uint8_t line;
+    struct kz_preferences kept, trial;
+};
+
+// Call before the Q menu. False passes the control through, including both shutter stages.
+bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control key, uint16_t count);
+// Request decoded images by index. A detail request is a centered 1:1 crop.
+// The provider fills these rectangles before painting the overlay, outside the input path.
+struct kz_image {
+    uint16_t index, x, y, w, h, detail;
+};
+static inline struct kz_image kz_tile(unsigned index, unsigned slot)
+{
+    return (struct kz_image){index, 24 + 170 * (slot % 4), 24 + 122 * (slot / 4), 162, 108, 0};
+}
+bool kz_image_at(const struct kz_views *v, unsigned slot, struct kz_image *image);
+bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out);
+#endif

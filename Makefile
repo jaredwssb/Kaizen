@@ -4,8 +4,8 @@
 PYTHON ?= python3
 CLANG ?= clang
 OUT := build/kaizen
-SOURCES := camera/xe2/input.c camera/menu.c camera/strip.c
-TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c
+SOURCES := camera/xe2/input.c camera/menu.c camera/strip.c camera/views.c
+TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c camera/tests/views.c
 HEADER := $(OUT)/xe2_keys.generated.h
 COMMON := -std=c11 -Wall -Wextra -Werror -pedantic -Icamera -I$(OUT)
 HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS))
@@ -32,7 +32,7 @@ ARM_FLAGS := --target=armv7r-none-eabi -marm -mfloat-abi=soft
 $(OUT)/arm/%.o: camera/%.c Makefile $(HEADER)
 	@mkdir -p $(@D)
 	$(CLANG) $(COMMON) $(ARM_FLAGS) \
-		-ffreestanding -Oz -MMD -MP -c $< -o $@
+		-ffreestanding -Os -MMD -MP -c $< -o $@
 
 # Optional single-file preview. Keep Node and the WebAssembly tools off the
 # default path. Prefer PATH, then the optional mise tools profile's linker.
@@ -43,11 +43,13 @@ WASM_LD ?= $(or $(shell command -v wasm-ld),$(wildcard $(LLD_BIN)/wasm-ld),wasm-
 WASM_OBJECTS := $(patsubst camera/%.c,$(OUT)/wasm/%.o,$(SOURCES) camera/host/bridge.c)
 PHOTO := apps/web/public/features/playback/img/85.webp
 
+ALBUM := $(wildcard apps/web/public/features/playback/img/*.webp)
+
 demo: $(OUT)/q-menu.html
 	@echo "Open $< in your browser"
 
-$(OUT)/q-menu.html: $(OUT)/menu.wasm $(PHOTO) camera/host/build.ts camera/host/demo.ts camera/host/demo.html camera/host/demo.css
-	$(NODE) camera/host/build.ts $@ $< $(PHOTO)
+$(OUT)/q-menu.html: $(OUT)/menu.wasm $(ALBUM) camera/host/build.ts camera/host/demo.ts camera/host/demo.html camera/host/demo.css
+	@$(NODE) camera/host/build.ts $@ $< $(PHOTO) $(ALBUM)
 
 $(OUT)/menu.wasm: $(WASM_OBJECTS)
 	$(WASM_LD) --no-entry --strip-all $^ -o $@
@@ -93,10 +95,15 @@ clean:
 help:
 	@echo "make check            Host tests and target checks (default, offline)"
 	@echo "make test             Compile and run only the camera tests"
-	@echo "make demo             Build the standalone interactive Q menu"
+	@echo "make demo             Build the standalone camera demo"
 	@echo "make arm              Cross-compile objects with Clang"
 	@echo "make arm-run          Link and verify the independent ARM experiment"
+	@echo "make review-run       Verify Review and Setup on the emulated ARM CPU"
 	@echo "make verify-firmware  Check FIRMWARE=path against the catalog, read only"
 	@echo "make clean            Remove only build/kaizen"
 
 -include $(HOST_OBJECTS:.o=.d) $(ARM_OBJECTS:.o=.d) $(WASM_OBJECTS:.o=.d) $(GUEST:.o=.d) $(REFERENCE:.o=.d)
+
+.PHONY: review-run
+review-run: $(OUT)/arm/kaizen.elf
+	$(UV) run --no-project camera/experiment/review.py $<

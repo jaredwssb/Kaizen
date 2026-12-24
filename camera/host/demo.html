@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Kaizen · X-E2 Q menu</title>
+  <title>Kaizen · X-E2 simulator</title>
   <style>/* STYLE */</style>
 </head>
 <body>
@@ -30,28 +30,33 @@
             </div>
             <div id="message" hidden></div>
           </div>
+          <canvas id="review" width="720" height="480" hidden></canvas>
         </section>
       </div>
       <div class="controls">
-        <button class="key q" data-key="quick" title="Open or close the Q menu (Q)" aria-label="Q menu">Q</button>
+        <div class="pair">
+          <button class="key play" data-key="play" title="Review (P)" aria-label="Review">&#9654;</button>
+          <button class="key q" data-key="quick" title="Open or close the Q menu (Q)" aria-label="Q menu">Q</button>
+        </div>
         <div class="pad">
           <button class="step" data-key="up" title="Row above (Up)" aria-label="Row above"></button>
-          <button class="key ok" data-key="ok" title="Keep (Enter)" aria-label="Keep"><span>MENU</span>OK</button>
+          <button class="key ok" data-key="ok" title="Menu / OK (Enter)" aria-label="Menu or OK"><span>MENU</span>OK</button>
           <button class="step" data-key="down" title="Row below (Down)" aria-label="Row below"></button>
         </div>
         <div class="pair">
-          <button class="key cancel" data-key="back" title="Undo (Escape)" aria-label="Undo"><span>DISP</span>BACK</button>
+          <button class="key cancel" data-key="back" title="Back (Escape)" aria-label="Back"><span>DISP</span>BACK</button>
           <button class="key af" data-key="half" title="Half-press shutter (Space)" aria-label="Half-press shutter">AF</button>
         </div>
       </div>
     </div>
   </div>
   <div class="guide">
-    <span><kbd>Q</kbd>Menu</span>
+    <span><kbd>Q</kbd>Quick menu</span>
+    <span><kbd>P</kbd>Review</span>
     <span><kbd>← →</kbd>Dial</span>
     <span><kbd>↑ ↓</kbd>Row</span>
-    <span><kbd>Enter</kbd>Keep</span>
-    <span><kbd>Esc</kbd>Undo</span>
+    <span><kbd>Enter</kbd>OK / Setup</span>
+    <span><kbd>Esc</kbd>Back</span>
     <span><kbd>Space</kbd>Half-press</span>
   </div>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs id="grades"></defs></svg>

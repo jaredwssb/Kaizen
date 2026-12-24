@@ -15,6 +15,7 @@ enum kz_control kz_xe2_control(uint32_t native_event)
     case XE2_KEY_S2:         return KZ_SHUTTER_FULL;
     case XE2_KEY_UP:         return KZ_UP;
     case XE2_KEY_DOWN:       return KZ_DOWN;
+    case XE2_KEY_PLAY:       return KZ_PLAY;
     default:                 return KZ_UNMAPPED;
     }
 }

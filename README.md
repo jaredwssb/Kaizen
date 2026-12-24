@@ -24,6 +24,7 @@ make                            # Compile changed C files and run focused checks
 make test                       # Run only the host C tests
 make arm                        # Optional Clang cross-compile for ARMv7-R
 make arm-run                    # Optional CPU experiment with Clang, ld.lld and uv
+make review-run                 # Review and Setup with the sample album and Pillow
 make verify-firmware FIRMWARE=/path/to/FWUP0004.DAT
 ```
 
@@ -31,7 +32,7 @@ The last command checks a local update's size and SHA-256. It never installs
 anything. Keep private inputs in `.local/` or outside the checkout.
 `make clean` removes only `build/kaizen/`.
 
-`make arm-run` compares six guest frames against native redraws and saves
+`make arm-run` compares eight guest frames against native redraws and saves
 the dial frame in `build/kaizen/arm/dial.png`. The first run can download
 the Python dependencies. The experiment never needs camera firmware.
 
@@ -42,11 +43,17 @@ offline. Building it needs Clang with WebAssembly support, `wasm-ld` and
 Node 22.18+ or 24+. See the [setup notes](docs/development.md#browser-prototype)
 for sparse checkouts and tool paths.
 
-The demo starts with Q open. **↑ ↓** choose between Look, ISO and Timer. Click a
+The demo starts in Shoot. Press **Q** for the quick menu. **↑ ↓** choose between Look, ISO and Timer. Click a
 choice, drag the top dial or use **← →** to try one. An orange bar marks the choice
 on trial. The white bar stays on the kept one until you press **Enter** or
 **MENU/OK**. **Esc** undoes. **Space** or **AF** simulates a half-press and returns
 to shooting, where the dial does nothing. Press **Q** to reopen.
+
+From Shoot, press **P** to review photos. **Esc** steps out to a twelve-photo
+grid, then back to Shoot. **Enter** steps in to a photo, then a 100% center
+crop. The dial changes photos. **↑ ↓** move by row in the grid. From Shoot,
+**Enter** opens Setup. The browser simulates screen brightness. File choices
+are session-only and do not change capture. Format and Connect are disabled.
 
 For a layout edit, open [the renderer](camera/strip.c) beside
 [its tests](camera/tests/strip.c). Run `make test` while editing. Rebuild

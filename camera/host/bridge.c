@@ -1,13 +1,23 @@
 // The browser sends controls through the same catalog-backed adapter as the host.
-#include "strip.h"
+#include "views.h"
 #include "xe2_keys.generated.h"
 
 static struct kz_menu menu;
+static struct kz_views views;
+static uint16_t album_size;
+
+static void press(uint32_t event)
+{
+    enum kz_control key = kz_xe2_control(event);
+    if (!kz_navigate(&views, &menu, key, album_size))
+        kz_menu_press(&menu, key);
+}
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 #define BUTTON(name, event) \
-    EXPORT(name) void name(void) { kz_menu_press(&menu, kz_xe2_control(event)); }
+    EXPORT(name) void name(void) { press(event); }
 
+BUTTON(play, XE2_KEY_PLAY)
 BUTTON(quick, XE2_KEY_Q)
 BUTTON(ok, XE2_KEY_OK)
 BUTTON(back, XE2_KEY_DISP_BACK)
@@ -59,4 +69,24 @@ EXPORT(draw) int draw(void)
     if (!kz_draw_strip(&strip, &surface, &menu, &dials, &thumbs))
         __builtin_trap();
     return strip.count;
+}
+
+EXPORT(album) void album(uint16_t count) { album_size = count; }
+EXPORT(view) int view(void) { return views.view; }
+EXPORT(brightness) int brightness(void) { return views.trial.brightness; }
+_Static_assert(sizeof(struct kz_image) == 6 * sizeof(uint16_t), "Unexpected image request layout");
+EXPORT(picture) const struct kz_image *picture(unsigned slot)
+{
+    static struct kz_image request;
+    return kz_image_at(&views, slot, &request) ? &request : NULL;
+}
+EXPORT(overlay) uint32_t *overlay(void)
+{
+    static uint32_t screen[KZ_STRIP_W * KZ_DISPLAY_H];
+    const struct kz_surface out = {
+        screen, KZ_STRIP_W * KZ_DISPLAY_H, KZ_STRIP_W, KZ_DISPLAY_H, KZ_STRIP_W
+    };
+    for (size_t i = 0; i < out.capacity; i++) screen[i] = 0;
+    if (!kz_draw_view(&views, &out)) __builtin_trap();
+    return screen;
 }

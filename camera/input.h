@@ -16,6 +16,7 @@ enum kz_control {
     KZ_SHUTTER_FULL,
     KZ_UP,
     KZ_DOWN,
+    KZ_PLAY,
 };
 
 enum kz_control kz_xe2_control(uint32_t native_event);

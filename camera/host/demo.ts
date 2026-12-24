@@ -1,8 +1,13 @@
 // This file is only a display and simulated image service. All menu decisions
 // go through the compiled C adapter, including clicks on the choices.
-type Button = 'quick' | 'ok' | 'push' | 'back' | 'left' | 'right' | 'up' | 'down' | 'half';
+type Button = 'play' | 'quick' | 'ok' | 'push' | 'back' | 'left' | 'right' | 'up' | 'down' | 'half';
 type Menu = Record<Button, () => void> & {
   memory: WebAssembly.Memory;
+  album(size: number): void;
+  view(): number;
+  brightness(): number;
+  picture(slot: number): number;
+  overlay(): number;
   layout(): number;
   label(slot: number): number;
   thumbnails(): number;
@@ -128,6 +133,41 @@ async function prepareThumbnails() {
   );
 }
 
+const album = ['__ALBUM__'].map((source) => {
+  const image = new Image();
+  image.src = 'data:image/webp;base64,' + source;
+  return image;
+});
+menu.album(album.length);
+const review = element('review') as HTMLCanvasElement;
+const display = review.getContext('2d')!;
+const layer = document.createElement('canvas');
+layer.width = review.width;
+layer.height = review.height;
+const ink = layer.getContext('2d')!;
+
+function showView() {
+  const view = menu.view();
+  review.hidden = !view;
+  review.parentElement!.style.filter = 'brightness(' + (1 + menu.brightness() * 0.15) + ')';
+  if (!view) return;
+  display.fillStyle = 'black';
+  display.fillRect(0, 0, review.width, review.height);
+  for (let slot = 0; ; slot++) {
+    const address = menu.picture(slot);
+    if (!address) break;
+    const [index, x, y, w, h, detail] = new Uint16Array(memory, address, 6);
+    const photo = album[index];
+    const scale = detail ? 1 : Math.max(w / photo.naturalWidth, h / photo.naturalHeight);
+    const sw = w / scale, sh = h / scale;
+    display.drawImage(photo, Math.floor((photo.naturalWidth - sw) / 2),
+      Math.floor((photo.naturalHeight - sh) / 2), sw, sh, x, y, w, h);
+  }
+  const data = new Uint8ClampedArray(memory, menu.overlay(), layer.width * layer.height * 4);
+  ink.putImageData(new ImageData(data, layer.width, layer.height), 0, 0);
+  display.drawImage(layer, 0, 0);
+}
+
 let failOnce = new URLSearchParams(location.search).get('fail') === '1';
 let previousRow = -1;
 let previousApplied = -1;
@@ -142,6 +182,7 @@ function refresh() {
     });
   }
 
+  showView();
   const active = Boolean(menu.active());
   const selected = menu.selected();
   const applied = menu.applied();
@@ -174,7 +215,7 @@ function refresh() {
     element('message').hidden = active || !message;
     element('message').textContent = message;
   }
-  const status = message || (active ? names[selected] : `Shooting, ${looks[applied]}`);
+  const status = ['', 'Photo', 'Grid', 'Actual size', 'Setup', 'About'][menu.view()] || message || (active ? names[selected] : `Shooting, ${looks[applied]}`);
   if (element('announce').textContent !== status) element('announce').textContent = status;
 }
 
@@ -231,7 +272,7 @@ camera.inert = true;
 camera.addEventListener(
   'wheel',
   (event) => {
-    if (!menu.active() || event.ctrlKey) return;
+    if ((!menu.active() && !menu.view()) || event.ctrlKey) return;
     event.preventDefault();
     const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
     if (Math.sign(delta) !== Math.sign(scroll)) scroll = 0;
@@ -245,6 +286,8 @@ camera.addEventListener(
 );
 
 const shortcuts: Record<string, Button> = {
+  p: 'play',
+  P: 'play',
   q: 'quick',
   ArrowLeft: 'left',
   ArrowRight: 'right',
@@ -265,9 +308,9 @@ document.addEventListener('keydown', (event) => {
 });
 
 // Load images once, before the first C draw.
-prepareThumbnails()
+Promise.all([prepareThumbnails(), ...album.map((photo) => photo.decode())])
   .then(() => {
-    press('quick');
+    refresh();
     camera.inert = false;
   })
   .catch((error) => {

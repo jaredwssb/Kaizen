@@ -97,6 +97,8 @@ button[data-key=right]::before { transform: rotate(180deg); }
   box-shadow: 0 0 0 .25cqw #000;
   font-variant-numeric: tabular-nums;
 }
+#review { position: absolute; inset: 0; width: 100%; }
+.play { font-size: 2.4cqw; }
 #scene { position: absolute; bottom: 0; left: -4%; width: 120%; }
 .hud { position: absolute; inset: 0; }
 #menu { position: absolute; bottom: 0; width: 100%; }
