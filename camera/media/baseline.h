@@ -3,7 +3,8 @@
 #include "card.h"
 
 // Baseline JPEG for the panel: a reduced picture, or a part of it at full size.
-// Gray or YCbCr with 8 x 8, 16 x 8, 8 x 16 or 16 x 16 pixels per unit.
+// Gray or YCbCr with 8 x 8, 16 x 8, 8 x 16 or 16 x 16 pixels per unit. The longest panorama has 9600.
+enum { KZ_JPEG_SIDE = 16384 };
 struct kz_huffman {
     uint32_t look[512];             // by the next nine bits, 0 if the code is longer
     int32_t most[17], offset[17];   // highest code of each length and where its values are

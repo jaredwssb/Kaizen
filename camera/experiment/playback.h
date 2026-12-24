@@ -147,19 +147,21 @@ static uint32_t whole_level(int v)
 }
 
 // The open JPEG on the screen, or its middle. It goes there in bytes R G B and one more.
-static bool whole_draw(struct ui *u, bool detail)
+static bool whole_draw(struct ui *u, const struct kz_image *tile)
 {
     uint32_t from = whole.place, pitch = whole.w;
-    if (detail) from += ((whole.h - H) / 2 * pitch + (whole.w - W) / 2) * 2;
+    struct kz_image fit = kz_fit(*tile, whole.w, whole.h);
+    if (tile->detail) from += ((whole.h - H) / 2 * pitch + (whole.w - W) / 2) * 2;
     else {
         from += WHOLE_SMALL;
         pitch = W;
-        if (!processor_shrink(whole.place, whole.w, whole.h, from, W, H, u->clock->per_ms)) return false;
+        if (!processor_shrink(whole.place, whole.w, whole.h, from, W, fit.w, fit.h, u->clock->per_ms)) return false;
     }
-    uint32_t *to = (uint32_t *)u->panel;
-    for (unsigned y = 0; y < H; y++, from += pitch * 2) {
+    kz_place((uint32_t *)u->panel, tile, whole.w, whole.h, 0xff);
+    uint32_t *to = (uint32_t *)u->panel + fit.y * W + fit.x;
+    for (unsigned y = 0; y < fit.h; y++, from += pitch * 2, to += W - fit.w) {
         const struct eight { uint32_t words[8]; } *line = (const struct eight *)PAST_CACHE(from);
-        for (unsigned x = 0; x < W / 16; x++) {
+        for (unsigned x = 0; x < fit.w / 16u; x++) {
             struct eight some = line[x];
             for (unsigned i = 0; i < 8; i++) {
                 uint32_t two = some.words[i];
@@ -199,14 +201,16 @@ static bool whole_open(struct kz_decoder *d, struct kz_stream *s)
     if (!kz_jpeg_open(j, &memory) || j->parts != 3 || j->across != 2 || j->down != 1 || (j->width & 15) ||
         (j->height & 7) || j->width < W || j->height < H || (uint32_t)j->width * j->height * 2 > WHOLE_SMALL) return false;
     uint32_t w = j->width, h = j->height, plan[3];
-    if (!scaler_plan(w, h, W, H, plan) || !develop_pause(u->clock->per_ms) || processor_taken()) return false;
+    struct kz_image fit = kz_fit((struct kz_image){.w = W, .h = H}, w, h);
+    if (!fit.h || !fit.w || (fit.w & 15) || w * scaler_lines(h, fit.h) * 2 > WHOLE_SMALL ||
+        !scaler_plan(w, scaler_lines(h, fit.h), fit.w, scaler_blocks(fit.h), plan) || !develop_pause(u->clock->per_ms) || processor_taken()) return false;
     whole.failures++;
     if (!processor_decode((uint32_t)file & ~PAST_CACHE(0), bytes, place, w * h * 2, u->clock->per_ms)) return false;
     whole.place = place;
     whole.w = w;
     whole.h = h;
     whole.index = d->tile->index;
-    if (!whole_draw(u, d->tile->detail)) {
+    if (!whole_draw(u, d->tile)) {
         whole.place = 0;
         return false;
     }
@@ -217,7 +221,7 @@ static bool whole_open(struct kz_decoder *d, struct kz_stream *s)
 
 static bool playback_photo(struct ui *u, const struct kz_image *tile)
 {
-    return (whole.place && whole.index == tile->index && develop_pause(u->clock->per_ms) && whole_draw(u, tile->detail)) ||
+    return (whole.place && whole.index == tile->index && develop_pause(u->clock->per_ms) && whole_draw(u, tile)) ||
            kz_panel_photo(&decoder, &album, tile, (uint32_t *)u->panel, preview_ready, whole_open);
 }
 

@@ -138,7 +138,7 @@ static bool tables(struct kz_jpeg *j, int length, bool quant)
 static bool frame(struct kz_jpeg *j, int length, uint8_t ids[3])
 {
     int depth = byte(j), high = pair(j), wide = pair(j), parts = byte(j);
-    if (depth != 8 || high <= 0 || wide <= 0 || high > 8192 || wide > 8192 ||
+    if (depth != 8 || high <= 0 || wide <= 0 || high > KZ_JPEG_SIDE || wide > KZ_JPEG_SIDE ||
         (parts != 1 && parts != 3) || length != 6 + 3 * parts) return false;
     j->width = (uint16_t)wide;
     j->height = (uint16_t)high;

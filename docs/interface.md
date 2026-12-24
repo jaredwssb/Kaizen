@@ -40,7 +40,7 @@ Timeless and functional, without belonging to a period or style.
 - One typeface at one size: Inter SemiBold, 26 pixels, drawn once by
   [`camera/type/type.py`](../camera/type/type.py).
 - One grid on the 720 by 480 screen: margins of 24, and seven columns of 72 from
-  144, every 80. Small pictures keep the 3:2 of the photo.
+  144, every 80. Photos keep their shape, in the middle of a 3:2 place on black.
 - Black, white and gray. Color only means something: **orange** is on trial or not
   kept, also a photo that was lost, **green** is focus confirmed.
 - A white bar marks what is kept. No boxes, icons or decoration.

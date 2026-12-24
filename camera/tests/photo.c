@@ -1,5 +1,6 @@
 #include "media/baseline.h"
 #include "media/dng.h"
+#include "media/jpeg.h"
 #include "media/photo.h"
 #include "xe2/develop.h"
 
@@ -61,8 +62,54 @@ static uint8_t *develop(uint8_t *to, uint8_t *end, unsigned coarse)
     return kz_encode_end(&encoder);
 }
 
+// Photos of any shape in tiles of 3:2. The numbers for the camera's shapes are Fuji's.
+static void fitting(void)
+{
+    static const struct { uint16_t w, h, x, y, tw, th; } known[] = {
+        {4896, 3264, 0, 0, 720, 480}, {1920, 1280, 0, 0, 720, 480}, {4896, 2760, 0, 37, 720, 405},
+        {3264, 3264, 120, 0, 480, 480}, {9600, 1440, 0, 186, 720, 108}, {2160, 9600, 306, 0, 108, 480},
+        {1600, 1200, 40, 0, 640, 480}, {16384, 1, 0, 240, 720, 0} };
+    for (unsigned i = 0; i < sizeof known / sizeof *known; i++) {
+        struct kz_image fit = kz_fit((struct kz_image){.w = 720, .h = 480}, known[i].w, known[i].h);
+        assert(fit.x == known[i].x && fit.y == known[i].y && fit.w == known[i].tw && fit.h == known[i].th);
+    }
+    struct kz_image middle = kz_fit((struct kz_image){.w = 720, .h = 480, .detail = 1}, 3264, 3264);
+    assert(middle.w == 720 && middle.h == 480 && !middle.x && !middle.y);
+}
+
+// The picture in `file` and `shown`, five times as wide as high, in a tile of the grid.
+static void in_grid(void)
+{
+    static struct kz_decoder decoder;
+    static uint32_t screen[720 * 480];
+    const struct kz_image tile = kz_tile(0, 6);
+    unsigned error = 0;
+    memset(screen, 0xa5, sizeof screen);
+    assert(kz_decode(&decoder, &card, &tile, screen));
+    for (unsigned y = 0; y < 480; y++)
+        for (unsigned x = 0; x < 720; x++) {
+            uint32_t pixel = screen[y * 720 + x];
+            unsigned left = x - tile.x, top = y - tile.y;
+            if (left >= 162 || top >= 108) assert(pixel == 0xa5a5a5a5);
+            else if (top < 38 || top >= 70) assert(pixel == 0xff000000);
+            else {
+                // At half the size, the nearest pixel of 240 x 48.
+                unsigned from_x = (2 * left + 1) * 240 / 324, from_y = (2 * (top - 38) + 1) * 48 / 64;
+                for (unsigned c = 0; c < 3; c++) {
+                    int sum = 0;
+                    for (unsigned i = 0; i < 4; i++) sum += shown[2 * from_y + i / 2][2 * from_x + i % 2][c];
+                    error += (unsigned)abs(sum / 4 - (int)(pixel >> 8 * c & 255));
+                }
+            }
+        }
+    assert(error < 3 * 3 * 162 * 32);                       // colors blend at the edge
+    const struct kz_image large = {.w = 720, .h = 480};
+    assert(!kz_decode(&decoder, &card, &large, screen));    // it has too few pixels
+}
+
 int test_photo(void)
 {
+    fitting();
     static struct kz_sites sites[36][3];
     static uint8_t curve[1024];
     const uint16_t gains[3] = {579, 302, 567};
@@ -102,6 +149,7 @@ int test_photo(void)
                 for (unsigned x = 0; x < W / 2; x++) assert(!blue[y][x] && !red[y][x]);
         error /= 3.0 * W * H;
         assert(error < 2.5);
+        in_grid();
     }
 
     // The faster average of a color cell is the same one.
@@ -163,6 +211,6 @@ int test_photo(void)
     assert(kz_jpeg_draw(&jpeg, 0, 0, 0, 160, H, draw, NULL));
     assert(shown[2][80][0] < 8 && abs(shown[60][80][0] - 200) < 4 && abs(shown[60][80][1] - 120) < 4 && abs(shown[60][80][2] - 40) < 4);
     assert(!kz_photo_exif(file, file + 1000, &photo, preview, &encoder, luma[0]));
-    puts("PASS  Own JPEG: seven looks, noise, too little room, tags and thumbnail (host)");
+    puts("PASS  Own JPEG: seven looks, noise, too little room, tags, thumbnail and other shapes (host)");
     return 0;
 }

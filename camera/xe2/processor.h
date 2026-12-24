@@ -326,8 +326,9 @@ static bool scaler_plan(unsigned w, unsigned h, unsigned tw, unsigned th, uint32
 }
 
 // Pixels at `from`, w x h, become tw x th at `to`, or go to the encoder if that is 0. The
-// widths and `pitch`, from line to line, are multiples of 16.
-static bool scaler_setup(uint32_t from, unsigned pitch, unsigned w, unsigned h, uint32_t to, unsigned tw, unsigned th)
+// widths and pitches, from line to line, are multiples of 16, and th is one of 8.
+static bool scaler_setup(uint32_t from, unsigned pitch, unsigned w, unsigned h,
+                         uint32_t to, unsigned to_pitch, unsigned tw, unsigned th)
 {
     uint32_t plan[3];
     if (!scaler_plan(w, h, tw, th, plan)) return false;
@@ -340,9 +341,9 @@ static bool scaler_setup(uint32_t from, unsigned pitch, unsigned w, unsigned h, 
     SCALER(0x14) = pitch;
     SCALER(0x18) = h << 16 | w;
     SCALER(0x1c) = to;
-    SCALER(0x20) = tw;
+    SCALER(0x20) = to_pitch;
     SCALER(0x24) = 0;
-    SCALER(0x28) = ((th + 7) & ~7u) << 16 | tw;
+    SCALER(0x28) = th << 16 | tw;
     SCALER(0x2c) = skip == 2;
     SCALER(0x30) = 0;
     SCALER(0x50) = last;
@@ -368,7 +369,8 @@ static int32_t processor_encode(uint32_t to, uint32_t room, const uint8_t quanti
     SCALER(0x144) = 0x3f;
     CLOCKS(0x30) |= 1 << 7;
     fine = fine && encoder_reset(per_ms) &&
-           scaler_setup(PROCESSOR_PICTURE, PROCESSOR_PITCH, KZ_PHOTO_W, KZ_PHOTO_H, 0, KZ_PHOTO_W, KZ_PHOTO_H);
+           scaler_setup(PROCESSOR_PICTURE, PROCESSOR_PITCH, KZ_PHOTO_W, KZ_PHOTO_H,
+                        0, KZ_PHOTO_W, KZ_PHOTO_W, KZ_PHOTO_H);
     if (fine) {
         ENCODER(0) = 4;
         ENCODER(0x28) = 0xfd0000;
@@ -437,14 +439,20 @@ static bool processor_decode(uint32_t from, uint32_t bytes, uint32_t to, uint32_
     return done;
 }
 
-// Pixels at `from`, w x h, become tw x th at `to`.
-static bool processor_shrink(uint32_t from, unsigned w, unsigned h, uint32_t to, unsigned tw, unsigned th, uint32_t per_ms)
+// The scaler makes whole blocks of eight lines. For a height in between Fuji has it go on at the
+// same scale with what is below the picture in RAM, and does not show the lines from there.
+static unsigned scaler_blocks(unsigned th) { return (th + 7) & ~7u; }
+static unsigned scaler_lines(unsigned h, unsigned th) { return divide(h * scaler_blocks(th), th); }
+
+// Pixels at `from`, w x h, become tw x th at `to`, in lines of to_pitch.
+static bool processor_shrink(uint32_t from, unsigned w, unsigned h,
+                             uint32_t to, unsigned to_pitch, unsigned tw, unsigned th, uint32_t per_ms)
 {
     uint32_t was[2];
     codec_clocks(1 << 8, was);
     bool done = scaler_stop(per_ms);
     SCALER(0x144) = 0x3f;
-    if (done && (done = scaler_setup(from, w, w, h, to, tw, th))) {
+    if (done && (done = scaler_setup(from, w, w, scaler_lines(h, th), to, to_pitch, tw, scaler_blocks(th)))) {
         SCALER(0x140) = 0;
         SCALER(0x148) = 0x21;
         barrier();

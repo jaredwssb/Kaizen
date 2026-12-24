@@ -13,10 +13,16 @@ struct kz_decoder {
     uint16_t x[720], y[480], row;           // what each pixel shows, and the next row to draw
     uint32_t *screen;
     const struct kz_image *tile;
+    struct kz_image fit;                    // the part of it that the photo covers
     bool panel_order;
     struct kz_sites sites[36][3];           // for the mosaic of a DNG
     uint8_t curve[1024];
 };
+// The most of the tile that a photo of w x h covers in its own shape, in the middle. A detail
+// covers all of it.
+struct kz_image kz_fit(struct kz_image tile, unsigned w, unsigned h);
+// The same, and the rest of the tile gets this black.
+struct kz_image kz_place(uint32_t *screen, const struct kz_image *tile, unsigned w, unsigned h, uint32_t black);
 // Fixed 720 x 480 screen. Call in the media worker, never on the input path.
 bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
                uint32_t *screen);

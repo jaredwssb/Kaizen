@@ -307,8 +307,16 @@ time, so these numbers will be higher there. The decoder gets files that are 4:2
 whole blocks, as Fuji's cameras make them. Kaizen decodes others itself, as well as all files
 when no place for a still is free or the hardware has failed twice in a row. That takes 1.4 s
 with 3.6 MB or 1.8 s with 5.3 MB, and 0.25 s for the 1:1 crop. The `review-others` test opens
-4:2:0, gray and panoramic files that way. Square and 16:9 photos are still stretched to the
-shape of the screen, with and without the hardware. RAW review
+4:2:0, gray and odd sizes that way, and a panorama of 9600 × 1440, which is more than the
+scaler can shrink.
+
+Photos of another shape keep it, in the middle of the screen or of their place in the grid, with
+black around them. The thumbnail in the file has such bars too; the photo's size in the Exif data
+tells which part of it is the picture. The scaler makes whole blocks of eight lines. For a 16:9
+photo, which takes 405, Fuji has it go on below the picture and hides the rest, and so does
+Kaizen. The `review-shapes` test takes a 16:9 and a square photo, looks at each way to show them and
+compares the register writes with those of Fuji's playback again. A RAF of either shape has a preview of
+the whole 3:2 frame. RAW review
 uses the 1920 × 1280 JPEG embedded in the RAF, including for the 1:1 crop.
 A JPEG and RAF with the same folder and frame number share one slot, with
 the standalone JPEG preferred. The runner compares the panel against Pillow

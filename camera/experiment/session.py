@@ -207,11 +207,21 @@ class Camera:
 
 
 def verify(frame, photo, detail=False):
+    """The middle at 100 %, or all of the photo in its own shape with black around it."""
     if detail:
         x, y = (photo.width - 720) // 2, (photo.height - 480) // 2
         expected = photo.crop((x, y, x + 720, y + 480))
     else:
-        expected = photo.resize(frame.size, Image.Resampling.BOX)
+        wide, high = frame.size
+        size = min(wide, photo.width * high // photo.height), min(high, photo.height * wide // photo.width)
+        if max(wide - size[0], high - size[1]) < 2:  # The frame has the photo's shape already.
+            size = frame.size
+        at = (wide - size[0]) // 2, (high - size[1]) // 2
+        around = frame.copy()
+        around.paste(0, (*at, at[0] + size[0], at[1] + size[1]))
+        assert not around.getbbox(), (size, around.getbbox())
+        expected = Image.new("RGB", frame.size)
+        expected.paste(photo.resize(size, Image.Resampling.BOX), at)
     error = max(ImageStat.Stat(ImageChops.difference(frame, expected)).mean)
     print(f"{frame.size} max channel mean error {error:.2f}", flush=True)
     assert error < 12
@@ -256,10 +266,43 @@ def run(mode):
     print(f"PASS  {mode} capture, SD playback, grid and shutter return", flush=True)
 
 
+def told(camera, act):
+    """What the decoder and the scaler are told, without the places in RAM."""
+    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+    clocks = [0xfff88014, 0xfff88018, 0xfff88030]
+    native.transaction_watch_begin([(0xfff63000, 0xfff63200), (0xfff65000, 0xfff65200),
+                                    *((at, at + 4) for at in clocks)], 100000)
+    act()
+    seen = native.transaction_watch_end()
+    seen = json.loads(seen) if isinstance(seen, (str, bytes)) else seen
+    assert not seen["omitted"]
+    for clock in clocks:  # They are left as they were.
+        values = [one["value"] for one in seen["transactions"] if one["address"] == clock]
+        assert len(set(values)) > 1 and values[0] == values[-1], hex(clock)
+    return [(one["address"], one["value"]) for one in seen["transactions"] if one["operation"] == "write"
+            and one["address"] not in (*clocks, 0xfff63100, 0xfff6310c, 0xfff65010, 0xfff6501c)]
+
+
+def as_told(ours, theirs, data):
+    """Kaizen's writes are among those of Fuji's playback, in the same order."""
+    lengths = [[value for at, value in part if at == 0xfff63110][-1] for part in (ours, theirs)]
+    # Fuji counts a few bytes in front of a RAF's preview too.
+    assert lengths[0] == len(data) and lengths[1] - lengths[0] in range(128)
+    ours, theirs = ([one for one in part if one[0] != 0xfff63110] for part in (ours, theirs))
+    assert len(ours) > 60 and any(theirs[i:i + len(ours)] == ours for i in range(len(theirs))), (len(ours), len(theirs))
+    print(f"{len(data):,} bytes: {len(ours) + 1} writes like Fuji's", flush=True)
+
+
+def leave(camera):
+    camera.pin(9, 0, 2)  # Fn2 exits Kaizen.
+    camera.advance(120)
+    camera.pin(9, 1, 2)
+    camera.advance(3000)
+
+
 def review():
     """Review opens JPEGs and the previews of RAFs with Fuji's hardware, as Fuji's playback does, or without it."""
     camera = Camera()
-    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
     camera.launch(electronic=True)
     camera.speed("30")  # A long file.
     camera.shutter(True)
@@ -271,21 +314,6 @@ def review():
     files = data[start:start + size], medium.read("DCIM/100_FUJI/DSCF0001.JPG")
     photos = [Image.open(BytesIO(data)).convert("RGB") for data in files]
 
-    def written(act):
-        """What the decoder and the scaler are told, without the places in RAM."""
-        clocks = [0xfff88014, 0xfff88018, 0xfff88030]
-        native.transaction_watch_begin([(0xfff63000, 0xfff63200), (0xfff65000, 0xfff65200),
-                                        *((at, at + 4) for at in clocks)], 100000)
-        act()
-        seen = native.transaction_watch_end()
-        seen = json.loads(seen) if isinstance(seen, (str, bytes)) else seen
-        assert not seen["omitted"]
-        for clock in clocks:  # They are left as they were.
-            values = [one["value"] for one in seen["transactions"] if one["address"] == clock]
-            assert len(set(values)) > 1 and values[0] == values[-1], hex(clock)
-        return [(one["address"], one["value"]) for one in seen["transactions"] if one["operation"] == "write"
-                and one["address"] not in (*clocks, 0xfff63100, 0xfff6310c, 0xfff65010, 0xfff6501c)]
-
     def timed(act):
         """Until the sharp picture is there, from the first contact."""
         camera.b.write_memory(TRACE, struct.pack("<I", 255))
@@ -295,9 +323,9 @@ def review():
         return (camera.b.virtual_ticks - begin) / 12000
 
     kaizen, times = [], {}
-    kaizen.append(written(lambda: timed(lambda: camera.key(890, 6))))
+    kaizen.append(told(camera, lambda: timed(lambda: camera.key(890, 6))))
     verify(camera.screen(1, "review-raf", count=2), photos[0])
-    kaizen.append(written(lambda: times.update(hardware=timed(lambda: camera.dial(1)))))
+    kaizen.append(told(camera, lambda: times.update(hardware=timed(lambda: camera.dial(1)))))
     verify(camera.screen(1, "review-jpeg", count=2), photos[1])
     assert opened() == 2
     # To 100 % and back without the card.
@@ -319,25 +347,88 @@ def review():
     verify(camera.screen(3, "review-detail-alone", count=2), photos[1], detail=True)
     assert opened() == 2
     camera.key(890, 6)
-    camera.pin(9, 0, 2)  # Fn2 exits Kaizen.
-    camera.advance(120)
-    camera.pin(9, 1, 2)
-    camera.advance(3000)
+    leave(camera)
 
     def fuji(act):
         act()
         camera.advance(1500)
-    fujis = [written(lambda: fuji(lambda: camera.key(890, 6, hold_ms=300))), written(lambda: fuji(lambda: camera.dial(1)))]
+    fujis = [told(camera, lambda: fuji(lambda: camera.key(890, 6, hold_ms=300))),
+             told(camera, lambda: fuji(lambda: camera.dial(1)))]
     for ours, theirs, data in zip(kaizen, fujis, files):
-        lengths = [[value for at, value in part if at == 0xfff63110][-1] for part in (ours, theirs)]
-        # Fuji counts a few bytes in front of a RAF's preview too.
-        assert lengths[0] == len(data) and lengths[1] - lengths[0] in range(128)
-        ours, theirs = ([one for one in part if one[0] != 0xfff63110] for part in (ours, theirs))
-        assert len(ours) > 60 and any(theirs[i:i + len(ours)] == ours for i in range(len(theirs))), (len(ours), len(theirs))
-        print(f"{len(data):,} bytes: {len(ours) + 1} writes like Fuji's", flush=True)
+        as_told(ours, theirs, data)
     print(f"Next photo sharp after {times['hardware']:.0f} ms, or {times['alone']:.0f} ms without the hardware", flush=True)
     assert times["hardware"] < 200
     print("PASS  Fuji's hardware opens photos in Review, and Kaizen does without it")
+
+
+def review_shapes():
+    """16:9 and square photos keep their shape in Review, as in Fuji's playback."""
+    camera = Camera()
+    camera.launch()  # This lets Fuji take photos without a lens.
+    leave(camera)
+    tree, files = lambda: camera.media.medium().tree(), []
+    for number, shape in enumerate(((4896, 2760), (3264, 3264)), 1):
+        # Fuji's Q menu: the size is the second in the second row, where it opens the next time. A
+        # click goes to the next shape.
+        camera.pin(5, 0, 4)
+        camera.advance(80)
+        camera.pin(5, 1, 4)
+        camera.advance(500)
+        for selector in (400, 835) if number == 1 else ():
+            camera.key(selector, 8, hold_ms=100)  # Fuji does not see every press of 40 ms.
+            camera.advance(300)
+        camera.dial(1)
+        camera.advance(300)
+        camera.pin(2, 0)  # A half-press closes the menu.
+        camera.advance(300)
+        camera.pin(2, 1)
+        camera.advance(600)
+        camera.pin(2, 0)
+        camera.advance(350)
+        camera.pin(3, 0)
+        camera.advance(150)
+        camera.pin(3, 1)
+        camera.pin(2, 1)
+        path = f"DCIM/100_FUJI/DSCF{number:04}.JPG"
+        camera.advance(8000, lambda: path in tree() and not camera.media.state()["busy"])
+        camera.advance(1500)
+        files.append(camera.media.medium().read(path))
+        size = Image.open(BytesIO(files[-1])).size
+        assert size == shape, (number, size)
+    files.reverse()  # The newest is the first.
+    photos = [Image.open(BytesIO(data)).convert("RGB") for data in files]
+    camera.launch()
+
+    def pictures(name):
+        """Thumbnails are checked in the grid, which has nothing else."""
+        seen = []
+        for number, (photo, act) in enumerate(zip(photos, (lambda: camera.key(890, 6), lambda: camera.dial(1)))):
+            camera.b.write_memory(TRACE, struct.pack("<I", 255))
+            seen.append(told(camera, lambda: (act(), camera.advance(6000, lambda: camera.word(TRACE) == 1))) if name == "shape"
+                        else act())
+            verify(camera.screen(1, f"review-{name}-{number}", count=2), photo)
+            camera.key(100)
+            verify(camera.screen(3, f"review-{name}-{number}-detail", count=2), photo, detail=True)
+            camera.key(650)
+            verify(camera.screen(1, f"review-{name}-{number}-back", count=2), photo)
+        camera.key(650)
+        grid = camera.screen(2, f"review-{name}-grid", count=2)
+        for slot, photo in enumerate(photos):
+            verify(grid.crop((24 + 170 * slot, 24, 186 + 170 * slot, 132)), photo)
+        camera.key(650)
+        assert camera.word(TRACE) == 0
+        return seen
+
+    kaizen = pictures("shape")
+    assert camera.word(TRACE + 100) == 2
+    Stills(camera).hardware(1)
+    pictures("shape-alone")
+    assert camera.word(TRACE + 100) == 2
+    leave(camera)
+    for number, (data, ours) in enumerate(zip(files, kaizen)):
+        act = (lambda: camera.dial(1)) if number else lambda: camera.key(890, 6, hold_ms=300)
+        as_told(ours, told(camera, lambda: (act(), camera.advance(1500))), data)
+    print("PASS  16:9 and square photos keep their shape, with and without the hardware and in the grid")
 
 
 def review_others():
@@ -349,7 +440,7 @@ def review_others():
         return image.convert(mode)
 
     made = [(picture(2448, 1632), 2), (picture(6400, 1440), 1), (picture(1600, 1200, "L"), 0), (picture(1620, 1080), 1),
-            (picture(4896, 2760), 1), (picture(3264, 3264), 1)]
+            (picture(4896, 2760), 1), (picture(3264, 3264), 1), (picture(9600, 1440), 1)]
     files = {}
     for number, (image, sampling) in enumerate(made, 1):
         data = BytesIO()
@@ -358,19 +449,19 @@ def review_others():
     camera = Camera(files=files)
     camera.launch()
     opened = 0
-    for number, hardware in ((6, 1), (5, 1), (4, 0), (3, 0), (2, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 1)):
+    for number, hardware in ((7, 0), (6, 1), (5, 1), (4, 0), (3, 0), (2, 1), (1, 0), (2, 1), (3, 0), (4, 0), (5, 1)):
         camera.b.write_memory(TRACE, struct.pack("<I", 255))
-        if not opened:
+        if number == len(made):
             camera.key(890, 6)
         else:
             camera.dial(1 if number < before else -1)
         before, opened = number, opened + hardware
         photo = Image.open(BytesIO(files[f"DCIM/100_FUJI/DSCF{number:04}.JPG"])).convert("RGB")
-        verify(camera.screen(1, f"review-other-{number}", count=6), photo)
+        verify(camera.screen(1, f"review-other-{number}", count=7), photo)
         assert camera.word(TRACE + 100) == opened, number
     camera.key(100)
-    verify(camera.screen(3, "review-other-detail", count=6), photo, detail=True)
-    print("PASS  4:2:0, gray, odd sizes and a panorama open without the hardware, 16:9 and square with it")
+    verify(camera.screen(3, "review-other-detail", count=7), photo, detail=True)
+    print("PASS  4:2:0, gray, odd sizes and the longest panorama open without the hardware, others with it")
 
 
 def handoff():
@@ -1472,6 +1563,8 @@ if __name__ == "__main__":
             handoff()
         elif mode == "review":
             review()
+        elif mode == "review-shapes":
+            review_shapes()
         elif mode == "review-others":
             review_others()
         elif mode == "timers":

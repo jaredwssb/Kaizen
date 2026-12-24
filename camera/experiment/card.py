@@ -98,7 +98,10 @@ def compare(frame, source, detail=False):
             x, y = (image.width - 720) // 2, (image.height - 480) // 2
             expected = image.crop((x, y, x + 720, y + 480))
         else:
-            expected = image.resize(frame.size, Image.Resampling.BOX)
+            expected = Image.new("RGB", frame.size)
+            wide, high = frame.size
+            size = min(wide, image.width * high // image.height), min(high, image.height * wide // image.width)
+            expected.paste(image.resize(size, Image.Resampling.BOX), ((wide - size[0]) // 2, (high - size[1]) // 2))
         diff = ImageChops.difference(frame.convert("RGB"), expected)
         error = max(ImageStat.Stat(diff).mean)
         print(f"  {source.name} {frame.size} maximum channel mean error {error:.2f}", flush=True)
@@ -156,20 +159,25 @@ def preferences(elf, card):
 
 
 def tagged(jpeg, broken):
-    # Build a minimal little-endian IFD0 / IFD1 and a letterboxed thumbnail.
+    # Build a minimal little-endian IFD0 / IFD1 / Exif and a thumbnail with bars.
     with Image.open(jpeg) as photo:
+        size = photo.size
         small = Image.new("RGB", (160, 120))
-        small.paste(photo.resize((160, 106)), (0, 7))
+        inner = min(160, size[0] * 120 // size[1]), min(120, size[1] * 160 // size[0])
+        small.paste(photo.resize(inner), ((160 - inner[0]) // 2, (120 - inner[1]) // 2))
     encoded = BytesIO()
     small.save(encoded, "JPEG", quality=92)
     payload = encoded.getvalue()
     tiff = bytearray(128)
     struct.pack_into("<2sHIH", tiff, 0, b"II", 42, 8, 1)
-    struct.pack_into("<HHIII", tiff, 10, 0x110, 2, 5, 80, 26)
-    struct.pack_into("<H", tiff, 26, 2)
-    struct.pack_into("<HHII", tiff, 28, 0x201, 4, 1, 128)
-    struct.pack_into("<HHII", tiff, 40, 0x202, 4, 1, len(payload))
-    tiff[80:85] = b"X-E2\0"
+    struct.pack_into("<H", tiff, 8, 2)
+    struct.pack_into("<HHII", tiff, 10, 0x110, 2, 5, 120)
+    struct.pack_into("<HHIII", tiff, 22, 0x8769, 4, 1, 72, 40)
+    for at, tags in ((40, ((0x201, 128), (0x202, len(payload)))), (72, ((0xa002, size[0]), (0xa003, size[1])))):
+        struct.pack_into("<H", tiff, at, len(tags))
+        for i, (tag, value) in enumerate(tags):
+            struct.pack_into("<HHII", tiff, at + 2 + 12 * i, tag, 4, 1, value)
+    tiff[120:125] = b"X-E2\0"
     if broken:
         payload = bytes(len(payload))
     data = (b"Exif\0\0" + tiff + payload).ljust(8192, b"\0")
@@ -178,7 +186,10 @@ def tagged(jpeg, broken):
 
 def thumbnail_test(elf, card, tool, source):
     counts = []
-    for broken in (False, True):
+    square = source.with_name("square.jpg")
+    with Image.open(source) as photo:
+        photo.crop((0, 0, photo.height, photo.height)).save(square, quality=95)
+    for source, broken in ((source, False), (source, True), (square, False), (square, True)):
         tagged_file = source.with_name("tagged.jpg")
         tagged_file.write_bytes(tagged(source, broken))
         tool("mcopy", "-o", str(tagged_file), "::DCIM/101_FUJI/DSCF0013.JPG")
@@ -189,7 +200,7 @@ def thumbnail_test(elf, card, tool, source):
             grid = board.press(9)
             counts.append(board.reads - before)
             compare(grid.crop((24, 24, 186, 132)), source)
-    assert counts[0] < counts[1], counts
+    assert counts[0] < counts[1] and counts[2] < counts[3], counts
     print("PASS  Embedded thumbnail and damaged thumbnail fallback")
 
 
