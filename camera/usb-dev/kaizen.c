@@ -1,0 +1,263 @@
+/* Kaizen resident on an X-E2 4.11: takes both cores and the USB connection from Fuji's running
+ * software and keeps them until the host says leave, the host falls silent or the cable goes.
+ * Fuji then carries on. RAM only. Build: build.py --linked=0x398000 */
+#include "link.h"
+
+enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001 };      /* query tags */
+enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED };
+enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED };
+
+/* At a fixed place, uncached: the host reads it in every phase, through Fuji or Kaizen. */
+struct kz_state {
+    uint32_t magic, silence_ms, per_ms, go;                 /* in */
+    uint32_t phase, reason, second, ms, commands, crashes;  /* out */
+    uint32_t loops, worst_loop_us, core1_ms, packets_in, sent, stalls;
+    uint32_t usb_before[8], usb_after[8];
+    struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
+};
+#define STATE ((volatile struct kz_state *)0x40395000u)
+#define CRASH 0x40395080u
+#define STACK_TOP 0x3f0000
+#define VECTOR(n) REG(0x20u + 4 * (n))      /* 1 undefined, 2 SVC, 3 prefetch abort, 4 data abort */
+
+static struct link usb;
+extern uint32_t __bss_start[], __bss_end[];
+
+void *memcpy(void *to, const void *from, size_t n)
+{
+    uint8_t *d = to; const uint8_t *s = from;
+    while (n--) *d++ = *s++;
+    return to;
+}
+void *memset(void *to, int v, size_t n)
+{
+    uint8_t *d = to;
+    while (n--) *d++ = (uint8_t)v;
+    return to;
+}
+
+/* Run fn on Kaizen's own stack. A crash comes back here too, with the stack emptied. */
+void kz_on_own_stack(void);
+void kz_undefined(void), kz_svc(void), kz_prefetch_abort(void), kz_data_abort(void);
+#define STR2(x) #x
+#define STR(x) STR2(x)
+#define CRASHED(name, back, kind) \
+    name ":\n" \
+    "   movw sp, #:lower16:" STR(CRASH_AT) "\n   movt sp, #:upper16:" STR(CRASH_AT) "\n" \
+    "   stm sp, {r0-r12}\n" \
+    "   sub r0, lr, #" back "\n   str r0, [sp, #52]\n" \
+    "   mrs r0, spsr\n   str r0, [sp, #56]\n" \
+    "   mov r1, #" kind "\n   b kz_crashed\n"
+#define CRASH_AT 0x40395080
+_Static_assert(CRASH_AT == CRASH && offsetof(struct kz_state, crash) == 0x80, "crash record");
+__asm__(".pushsection .text.crash,\"ax\",%progbits\n.balign 4\n"
+        CRASHED("kz_undefined", "4", "1")
+        CRASHED("kz_svc", "4", "2")
+        CRASHED("kz_prefetch_abort", "4", "3")
+        CRASHED("kz_data_abort", "8", "4")
+        "kz_crashed:\n"
+        "   str r1, [sp, #68]\n"
+        "   mrc p15, 0, r0, c5, c0, 0\n   str r0, [sp, #60]\n"
+        "   mrc p15, 0, r0, c6, c0, 0\n   str r0, [sp, #64]\n"
+        "   cpsid if, #0x13\n"
+        "   ldr sp, =" STR(STACK_TOP) "\n"
+        "   bl kz_recover\n"
+        "   b 1f\n"
+        "kz_on_own_stack:\n"
+        "   push {r4-r11, lr}\n"
+        "   ldr r0, =kz_home\n   str sp, [r0]\n"
+        "   ldr sp, =" STR(STACK_TOP) "\n"
+        "   bl kz_loop\n"
+        "1: ldr r0, =kz_home\n   ldr sp, [r0]\n"
+        "   pop {r4-r11, pc}\n"
+        ".ltorg\n.popsection\n");
+uint32_t kz_home;
+static struct clock now;
+static uint32_t heard;      /* when the host last said something */
+
+static uint32_t word(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
+static void put(uint8_t *b, uint32_t v) { for (int i = 0; i < 4; i++) b[i] = (uint8_t)(v >> 8 * i); }
+
+/* Aligned words where possible: registers want them. */
+static void copy(uint32_t to, uint32_t from, uint32_t n)
+{
+    if (!((to | from | n) & 3))
+        for (; n; n -= 4, to += 4, from += 4) REG(to) = REG(from);
+    else
+        for (; n; n--, to++, from++) *(volatile uint8_t *)to = *(volatile uint8_t *)from;
+}
+
+static void link_send_copy(struct link *l, uint32_t from, uint32_t bytes)
+{
+    l->copying = true;
+    copy((uint32_t)LINK_OUT(l), from, bytes);
+    l->copying = false;
+    link_send(l, (uint32_t)l->out, bytes);
+}
+
+/* Fuji's debug commands, in its own format. Returns true to leave. */
+static bool command(struct link *l)
+{
+    uint8_t *in = l->in, *out = LINK_OUT(l);
+    uint32_t code = word(in), size = l->want, function = word(in + 16);
+    uint32_t address = word(in + 28), length = word(in + 32), reply = 20;
+    bool leave = false;
+
+    l->busy = true;
+    l->commands++;
+    for (uint32_t i = 0; i < 9; i++) put(out + 4 * i, i == 1 ? 1 : 0);      /* refused, unless ... */
+    put(out, code);
+    put(out + 16, function);
+    if (code == 0x200001 && (function == 2 || function == 3) && size >= 36) {
+        for (int i = 20; i < 36; i++) out[i] = in[i];
+        reply = 36;
+        if (function == 2 && length <= LINK_ADVERTISED) {
+            copy((uint32_t)(out + 36), address, length);
+            put(out + 4, 0);
+            reply += length;
+        } else if (function == 3 && size == 36 + length) {
+            copy(address, (uint32_t)(in + 36), length);
+            put(out + 4, 0);
+        }
+    } else if (code == 0x450006 && size >= 32) {
+        reply = 32;
+        if (function == KZ_HELLO || function == KZ_LEAVE) {
+            put(out + 4, 0);
+            put(out + 16, KZ_HELLO);
+            put(out + 20, now.ms);
+            leave = function == KZ_LEAVE;
+        } else {        /* the call run.py arranged by replacing the callback */
+            uint32_t slot = (REG(0x41657f3c) & 0x3fffffff) + 12;
+            uint32_t (*call)(uint32_t) = (uint32_t (*)(uint32_t))REG(slot);
+            uint32_t status = (uint32_t)call == 0x1106a00 ? 1 : call(function) & 0xff;
+            put(out + 4, status != 0);
+            put(out + 8, status ? 0xffff : 0);
+        }
+    }
+    l->busy = false;
+    link_reply(l, reply);
+    return leave;
+}
+
+static void publish(void)
+{
+    STATE->ms = now.ms;
+    STATE->commands = usb.commands;
+    STATE->packets_in = usb.packets_in;
+    STATE->sent = usb.sent;
+    STATE->stalls = usb.stalls;
+}
+
+__attribute__((used)) void kz_loop(void)
+{
+    bool leaving = false;
+    for (;;) {
+        uint32_t began = tick(&now), part = now.part;
+        enum link_event event = link_poll(&usb);
+        if (event != LINK_NOTHING)
+            heard = began;
+        if (event == LINK_GOT_COMMAND)
+            leaving |= command(&usb);
+        STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED : leaving && link_idle(&usb) ? KZ_ASKED :
+                        STATE->silence_ms && began - heard >= STATE->silence_ms ? KZ_SILENT : 0;
+        STATE->loops++;
+        publish();
+        tick(&now);
+        uint32_t took = (now.ms - began) * now.per_ms + now.part - part;
+        if (took > STATE->worst_loop_us) STATE->worst_loop_us = took;       /* counts; host converts */
+        if (STATE->reason)
+            return;
+    }
+}
+
+/* After a crash: tell the host its command failed and carry on. */
+__attribute__((used)) void kz_recover(void)
+{
+    uint8_t *out = LINK_OUT(&usb);
+    STATE->crashes++;
+    if (usb.copying) {      /* a bulk read: end it at once */
+        usb.copying = false;
+        link_send(&usb, 0, 0);
+    }
+    if (usb.busy) {
+        usb.busy = false;
+        for (int i = 0; i < 9; i++) put(out + 4 * i, 0);
+        put(out, word(usb.in));
+        put(out + 4, 2);
+        put(out + 8, STATE->crashes);
+        put(out + 16, word(usb.in + 16));
+        link_reply(&usb, word(usb.in) == 0x450006 ? 32 : 20);
+    }
+    usb.want = usb.got = 0;
+    kz_loop();
+}
+
+static void registers(volatile uint32_t *to)
+{
+    static const uint16_t at[8] = { 0x2c, 0x30, 0x34, 0x40, 0x44, 0x48, 0x70, 0x04 };
+    for (int i = 0; i < 8; i++) to[i] = USB16(at[i]);
+}
+
+/* A job on Fuji's core 0 worker, so the call that asked for it can finish first. */
+static uint32_t resident(uint32_t payload, uint32_t size)
+{
+    void (*delay)(uint32_t) = (void (*)(uint32_t))0x9cf9e0;     /* 10 ms ticks */
+    uint32_t cpsr, core1, saved[5], tries = 0;
+
+    (void)payload; (void)size;
+    while (!STATE->go)          /* the host has put everything back */
+        if (delay(1), ++tries > 300) {
+            STATE->phase = KZ_REFUSED;
+            return 0;
+        }
+    delay(5);                   /* and has its answer */
+    STATE->second = stop_second(STATE->per_ms, 200);
+    if (STATE->second != SECOND_OK) {
+        STATE->phase = KZ_REFUSED;
+        return 0;
+    }
+    __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
+    __asm__ volatile("cpsid i" ::: "memory");
+    core1 = TICKS_CORE1;
+    for (int i = 1; i < 5; i++) saved[i] = VECTOR(i);
+    VECTOR(1) = (uint32_t)kz_undefined;
+    VECTOR(2) = (uint32_t)kz_svc;
+    VECTOR(3) = (uint32_t)kz_prefetch_abort;
+    VECTOR(4) = (uint32_t)kz_data_abort;
+    barrier();
+    link_irq(false);
+    registers(STATE->usb_before);
+    now = start_clock(STATE->per_ms);
+    heard = 0;
+    STATE->phase = KZ_RUNNING;
+    kz_on_own_stack();
+    link_leave(STATE->reason == KZ_UNPLUGGED);
+    registers(STATE->usb_after);
+    for (int i = 1; i < 5; i++) VECTOR(i) = saved[i];
+    STATE->core1_ms = TICKS_CORE1 - core1;
+    STATE->second = release_second(STATE->per_ms, 100);
+    STATE->phase = KZ_GONE;
+    barrier();
+    if (!(cpsr & 0x80))
+        __asm__ volatile("cpsie i" ::: "memory");
+    return 0;
+}
+
+/* Called once through run.py's callback. */
+__attribute__((section(".text.entry"))) unsigned char kaizen_main(uint32_t unused)
+{
+    enum { CORE0_FREE = 181 };
+    int (*take)(uint32_t) = (int (*)(uint32_t))0x9d07d0;
+    int (*give)(uint32_t) = (int (*)(uint32_t))0x9d08f8;
+    void (*submit)(uint32_t, uint32_t, uint32_t, const void *, uint32_t) =
+        (void (*)(uint32_t, uint32_t, uint32_t, const void *, uint32_t))0x950cb4;
+
+    if (STATE->magic != 0x4b5a4e52 || !STATE->per_ms || !PERIOD || take(CORE0_FREE))
+        return 1;
+    give(CORE0_FREE);
+    for (uint32_t *p = __bss_start; p < __bss_end; p++) *p = 0;
+    ((void (*)(uint32_t))0x4263c)(0);       /* clean the data cache: `usb.out` is used past it */
+    STATE->phase = KZ_WAITING;
+    submit(0, 1, (uint32_t)resident, &unused, sizeof unused);
+    return 0;
+}
