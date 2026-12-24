@@ -208,10 +208,15 @@ def fixture(elf, directory):
         assert empty.getpixel((0, 0)) == (0, 0, 0, 255)
     album = ROOT / "apps/web/public/features/playback/img"
     files = []
+    # Every sampling the decoder knows, with and without restart marks.
+    kinds = [{}, {"subsampling": 0}, {"subsampling": 1, "restart_marker_blocks": 4}, {"gray": True},
+             {"restart_marker_rows": 1}, {"subsampling": 0, "restart_marker_blocks": 7, "optimize": True}]
     for i, src in enumerate(sorted(album.glob("*.webp"))[:13]):
         jpeg = directory / f"DSCF{i+1:04d}.JPG"
         with Image.open(src) as pic:
-            pic.convert("RGB").resize((720, 480)).save(jpeg, quality=83)
+            kind = dict(kinds[i % len(kinds)])
+            pic = pic.convert("L" if kind.pop("gray", False) else "RGB")
+            pic.resize((1500, 1000) if i % 5 == 4 else (720, 480)).save(jpeg, quality=83, **kind)
         files.append(jpeg)
     assert len(files) == 13
     # Deliberately copy out of order and include files the scanner must skip.

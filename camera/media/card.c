@@ -8,11 +8,15 @@ static bool valid(const struct kz_card *c, uint32_t cluster)
     return cluster >= 2 && cluster <= c->last;
 }
 
-static uint32_t next(const struct kz_card *c, uint32_t cluster)
+static uint32_t next(struct kz_card *c, uint32_t cluster)
 {
-    uint8_t buf[KZ_SECTOR];
-    if (!c->read(c->device, c->fat + cluster / 128, buf)) return 0;
-    return dword(buf + cluster % 128 * 4) & 0x0fffffffu;
+    uint32_t table = c->fat + cluster / 128;
+    if (c->table != table) {
+        c->table = 0;
+        if (!c->read(c->device, table, c->links)) return 0;
+        c->table = table;
+    }
+    return dword(c->links + cluster % 128 * 4) & 0x0fffffffu;
 }
 
 static bool match(const uint8_t *entry, const char *name)
@@ -92,6 +96,7 @@ bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t secto
     c->read = read;
     c->device = device;
     c->budget = 4096;
+    c->table = 0;
     if (!sectors || !read(device, 0, b) || fat_word(b + 510) != 0xaa55) return false;
     uint32_t base = 0;
     if (fat_word(b + 11) != 512 || !b[13]) {
@@ -134,23 +139,39 @@ bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index)
     return true;
 }
 
-unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n)
+static bool fill(struct kz_stream *s)
 {
     struct kz_card *c = s->card;
+    if (s->pos < KZ_SECTOR) return true;
+    if (s->sector == c->per_cluster) {
+        s->cluster = next(c, s->cluster);
+        s->sector = 0;
+    }
+    if (!valid(c, s->cluster)) return false;
+    uint32_t lba = c->data + (s->cluster - 2) * c->per_cluster + s->sector;
+    if (!c->read(c->device, lba, s->block)) return false;
+    s->sector++;
+    s->pos = 0;
+    return true;
+}
+
+unsigned kz_block(struct kz_stream *s, const uint8_t **data)
+{
+    if (!s->remaining || !fill(s)) return 0;
+    unsigned n = KZ_SECTOR - s->pos;
+    if (n > s->remaining) n = s->remaining;
+    *data = s->block + s->pos;
+    s->pos += n;
+    s->remaining -= n;
+    return n;
+}
+
+unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n)
+{
     unsigned done = 0;
     if (n > s->remaining) n = s->remaining;
     while (done < n) {
-        if (s->pos == KZ_SECTOR) {
-            if (s->sector == c->per_cluster) {
-                s->cluster = next(c, s->cluster);
-                s->sector = 0;
-            }
-            if (!valid(c, s->cluster)) break;
-            uint32_t lba = c->data + (s->cluster - 2) * c->per_cluster + s->sector;
-            if (!c->read(c->device, lba, s->block)) break;
-            s->sector++;
-            s->pos = 0;
-        }
+        if (!fill(s)) break;
         unsigned take = KZ_SECTOR - s->pos;
         if (take > n - done) take = n - done;
         if (dst)
@@ -165,7 +186,7 @@ unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n)
 bool kz_skip(struct kz_stream *s, uint32_t n)
 {
     struct kz_card *c = s->card;
-    uint32_t here = KZ_SECTOR - s->pos, table = UINT32_MAX;
+    uint32_t here = KZ_SECTOR - s->pos;
     if (n > s->remaining) return false;
     if (n <= here) {
         s->pos += n;
@@ -176,14 +197,9 @@ bool kz_skip(struct kz_stream *s, uint32_t n)
     s->remaining -= here + n / KZ_SECTOR * KZ_SECTOR;
     s->pos = KZ_SECTOR;
     s->sector += n / KZ_SECTOR;
-    // The stream's block is used up, so it holds the part of the FAT meanwhile.
     for (; s->sector > c->per_cluster; s->sector -= c->per_cluster) {
         if (!valid(c, s->cluster)) return false;
-        if (table != s->cluster / 128) {
-            table = s->cluster / 128;
-            if (!c->read(c->device, c->fat + table, s->block)) return false;
-        }
-        s->cluster = dword(s->block + s->cluster % 128 * 4) & 0x0fffffffu;
+        s->cluster = next(c, s->cluster);
     }
     n %= KZ_SECTOR;
     return kz_read(s, 0, n) == n;

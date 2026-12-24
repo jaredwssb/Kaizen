@@ -89,6 +89,7 @@ int test_media(void)
     }
     assert(kz_open(&stream, &c, 3) && !kz_skip(&stream, 521) && stream.remaining == 520);
     put(fat + 5 * 4, 0x0ffffff7);
+    assert(kz_scan(&c, sector, NULL, SECTORS));         // the last part of the FAT is remembered until then
     assert(kz_open(&stream, &c, 3) && !kz_skip(&stream, 513));
     assert(kz_open(&stream, &c, 3) && kz_read(&stream, NULL, 520) == 512);
     assert(!kz_scan(&c, sector, NULL, SECTORS - 1) && !c.count);

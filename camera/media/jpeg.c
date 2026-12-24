@@ -1,13 +1,6 @@
 #include "jpeg.h"
 #include "dng.h"
 #include "../xe2/color.h"
-#include "tjpgd/tjpgd.h"
-
-static size_t input(JDEC *jd, uint8_t *dst, size_t n)
-{
-    struct kz_decoder *d = jd->device;
-    return kz_read(&d->stream, dst, (unsigned)n);
-}
 
 // Center-sampled source coordinates. Accumulating the remainder keeps
 // division and floating point out of the freestanding guest.
@@ -28,39 +21,42 @@ static void coordinates(uint16_t *map, unsigned count, unsigned source, bool det
     }
 }
 
-static unsigned lower(const uint16_t *map, unsigned n, unsigned target)
-{
-    unsigned lo = 0;
-    while (lo < n) {
-        unsigned mid = (lo + n) / 2;
-        if (map[mid] < target) lo = mid + 1;
-        else n = mid;
-    }
-    return lo;
-}
-
 static uint32_t color(const struct kz_decoder *d, const uint8_t *rgb)
 {
     uint32_t pixel = 0xff000000u | (uint32_t)rgb[2] << 16 | (uint32_t)rgb[1] << 8 | rgb[0];
     return d->panel_order ? __builtin_bswap32(pixel) : pixel;
 }
 
-static int output(JDEC *jd, void *rgb, JRECT *r)
+static uint8_t level(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
+
+// Only the pixels that the tile shows are converted to RGB.
+static void band_ready(void *user, const struct kz_band *b)
 {
-    struct kz_decoder *d = jd->device;
+    struct kz_decoder *d = user;
     const struct kz_image *t = d->tile;
-    if (r->top > d->y[t->h-1]) return 0; // The last requested row is complete.
-    if (r->bottom < d->y[0] ||
-        r->right < d->x[0] || r->left > d->x[t->w-1]) return 1;
-    unsigned x0 = lower(d->x, t->w, r->left);
-    unsigned stride = r->right - r->left + 1;
-    for (unsigned y = lower(d->y, t->h, r->top); y < t->h && d->y[y] <= r->bottom; y++) {
-        uint32_t *row = d->screen + (t->y + y) * 720 + t->x;
-        const uint8_t *line = (uint8_t *)rgb + 3 * stride * (d->y[y] - r->top);
-        for (unsigned x = x0; x < t->w && d->x[x] <= r->right; x++)
-            row[x] = color(d, line + 3 * (d->x[x] - r->left));
+    for (; d->row < t->h && d->y[d->row] < b->y + b->h; d->row++) {
+        unsigned y = d->y[d->row] - b->y;
+        const uint8_t *luma = b->part[0] + y * b->pitch;
+        const uint8_t *blue = b->part[1] + (y >> b->down) * b->chroma_pitch;
+        const uint8_t *red = b->part[2] + (y >> b->down) * b->chroma_pitch;
+        uint32_t *to = d->screen + (t->y + d->row) * 720 + t->x;
+        for (unsigned x = 0; x < t->w; x++) {
+            unsigned at = d->x[x] - b->x, c = at >> b->across;
+            int l = luma[at], cb = b->gray ? 0 : blue[c] - 128, cr = b->gray ? 0 : red[c] - 128;
+            to[x] = color(d, (const uint8_t[3]){ level(l + ((5743 * cr + 2048) >> 12)),
+                                                 level(l - ((1410 * cb + 2925 * cr + 2048) >> 12)),
+                                                 level(l + ((7258 * cb + 2048) >> 12)) });
+        }
     }
-    return 1;
+}
+
+// After coordinates() has filled the maps. The JPEG is open.
+static bool draw_jpeg(struct kz_decoder *d, unsigned scale)
+{
+    const struct kz_image *t = d->tile;
+    d->row = 0;
+    return kz_jpeg_draw(&d->jpeg, scale, d->x[0], d->y[0], d->x[t->w - 1] - d->x[0] + 1u,
+                        d->y[t->h - 1] - d->y[0] + 1u, band_ready, d);
 }
 
 static unsigned le16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
@@ -124,14 +120,11 @@ static bool thumbnail(struct kz_decoder *d, struct kz_card *card)
     if (!open_picture(&d->stream, card, d->tile->index) ||
         kz_read(&d->stream, NULL, start + 12) != start + 12 || size > d->stream.remaining) return false;
     d->stream.remaining = size;
-    JDEC jd;
-    if (jd_prepare(&jd, input, d->pool, sizeof d->pool, d) != JDR_OK ||
-        jd.width != 160 || jd.height != 120) return false;
+    if (!kz_jpeg_open(&d->jpeg, &d->stream) || d->jpeg.width != 160 || d->jpeg.height != 120) return false;
     coordinates(d->x, d->tile->w, 160, false);
     coordinates(d->y, d->tile->h, 106, false);
     for (unsigned i = 0; i < d->tile->h; i++) d->y[i] += 7;
-    JRESULT result = jd_decomp(&jd, output, 0);
-    return result == JDR_OK || result == JDR_INTR;
+    return draw_jpeg(d, 0);
 }
 
 static bool dng_preview(struct kz_decoder *d)
@@ -185,7 +178,6 @@ static bool dng_detail(struct kz_decoder *d, const struct kz_dng *photo)
 static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
                    uint32_t *screen, void (*preview_ready)(void))
 {
-    JDEC jd;
     d->panel_order = preview_ready != NULL;
     d->screen = screen;
     d->tile = tile;
@@ -203,16 +195,13 @@ static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_i
         preview_ready();
     }
     if (!open_picture(&d->stream, card, tile->index) ||
-        jd_prepare(&jd, input, d->pool, sizeof d->pool, d) != JDR_OK ||
-        jd.width > 8192 || jd.height > 8192 || jd.width < tile->w || jd.height < tile->h)
-        return false;
-    unsigned scale = 0;
-    while (!tile->detail && scale < 3 && (jd.width >> (scale + 1)) >= tile->w &&
-           (jd.height >> (scale + 1)) >= tile->h) scale++;
-    coordinates(d->x, tile->w, jd.width >> scale, tile->detail);
-    coordinates(d->y, tile->h, jd.height >> scale, tile->detail);
-    JRESULT result = jd_decomp(&jd, output, (uint8_t)scale);
-    return result == JDR_OK || result == JDR_INTR;
+        !kz_jpeg_open(&d->jpeg, &d->stream)) return false;
+    unsigned wide = d->jpeg.width, high = d->jpeg.height, scale = 0;
+    if (wide < tile->w || high < tile->h) return false;
+    while (!tile->detail && scale < 3 && wide >> (scale + 1) >= tile->w && high >> (scale + 1) >= tile->h) scale++;
+    coordinates(d->x, tile->w, wide >> scale, tile->detail);
+    coordinates(d->y, tile->h, high >> scale, tile->detail);
+    return draw_jpeg(d, scale);
 }
 
 bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,

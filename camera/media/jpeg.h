@@ -1,13 +1,16 @@
 #ifndef KZ_JPEG_H
 #define KZ_JPEG_H
-#include "card.h"
+#include "baseline.h"
 #include "../views.h"
 #include "../xe2/xtrans.h"
 
 struct kz_decoder {
     struct kz_stream stream;
-    uint32_t pool[2048];
-    uint16_t x[720], y[480];
+    union {
+        uint32_t pool[2048];                // Exif, a DNG's header or some of its rows
+        struct kz_jpeg jpeg;
+    };
+    uint16_t x[720], y[480], row;           // what each pixel shows, and the next row to draw
     uint32_t *screen;
     const struct kz_image *tile;
     bool panel_order;

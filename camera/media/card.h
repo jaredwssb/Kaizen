@@ -12,6 +12,8 @@ struct kz_card {
     kz_read_block read;
     void *device;
     uint32_t fat, data, last, per_cluster, budget;
+    uint32_t table;                 // the FAT sector in `links`, 0 for none
+    uint8_t links[KZ_SECTOR];
     uint16_t count;
     struct kz_file files[KZ_ALBUM];
 };
@@ -23,6 +25,8 @@ struct kz_stream {
 bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t sectors);
 bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index);
 unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n);
+// The rest of the current sector in place, or the next one. 0 at the end.
+unsigned kz_block(struct kz_stream *s, const uint8_t **data);
 // Follows the file's clusters without reading what is in between.
 bool kz_skip(struct kz_stream *s, uint32_t n);
 #endif

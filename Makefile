@@ -111,7 +111,7 @@ help:
 review-run: $(OUT)/arm/kaizen.elf
 	$(UV) run --no-project camera/experiment/review.py $<
 
-MEDIA := media/card media/preferences media/dng media/jpeg media/tjpgd/tjpgd
+MEDIA := media/card media/preferences media/dng media/jpeg media/baseline
 MEDIA_OBJECTS := $(addprefix $(OUT)/arm/,$(addsuffix .o,$(MEDIA))) $(OUT)/arm/experiment/card_guest.o
 $(OUT)/arm/experiment/card_guest.o: camera/experiment/guest.c Makefile $(HEADER)
 	@mkdir -p $(@D)

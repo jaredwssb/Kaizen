@@ -238,11 +238,14 @@ uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.
   numbers. Ordering by number does not account for counter rollover. File
   size is limited to 64 MiB. The reader has no card write interface. Kaizen's
   own stills are written by Fuji's software. DNG files open only if Kaizen made them.
-- The [decoder](../camera/media/jpeg.c) streams baseline JPEGs through
-  [TJpgDec](../camera/media/tjpgd/README.md) into the display. Use trusted
-  3:2 landscape test photos from 720 × 480 up to 8192 pixels per side.
-  Rotation, RAW sensor development, progressive JPEGs and arbitrary aspect ratios are outside
-  this experiment. The center crop stops after the last needed row. The
+- The [decoder](../camera/media/baseline.c) reads baseline JPEGs, gray or in
+  the usual samplings, straight into the [display](../camera/media/jpeg.c).
+  A quarter-size picture needs no transform: each coefficient adds its average
+  to four sums. For a part at full size, everything between two restart marks
+  that shows nothing is passed over, and Fuji writes a mark every 64 pixels.
+  Use 3:2 landscape photos from 720 × 480 up to 8192 pixels per side. Damaged
+  and progressive files are refused. Rotation and other aspect ratios are
+  outside this experiment. The center crop stops after the last needed row. The
   grid tries the X-E2 Exif thumbnail first and falls back to the main file.
   Selection changes on the same page reuse the pixels already displayed.
 - On an 8 GiB virtual card from X-E2 firmware 4.11 with a 4896 × 3264 Golden
@@ -281,14 +284,18 @@ for Fuji to settle before returning to Shoot. Applying this at shutter time
 could leave the recorder one shot behind. BACK discards the trial.
 
 Fuji saves to its virtual 8 GiB SDHC card. While Fuji is paused, Kaizen
-[reads sectors](../camera/experiment/playback.h) with single-block CMD17 DMA
-requests, temporarily enabling the SD clock when necessary. The experiment
-assumes an initialized controller and polls it synchronously with a timeout.
-It samples controls between reads so a shutter press can interrupt decoding.
+[reads sectors](../camera/experiment/playback.h) by DMA, temporarily enabling
+the SD clock when necessary. As long as the reads follow each other, each
+command fetches twice as many sectors as the last one, up to 64, with the same
+CMD18 that Fuji's own driver sends. The experiment assumes an initialized
+controller and polls it synchronously with a timeout. It samples controls
+between sectors so a shutter press can interrupt decoding.
 Physical DMA coherency, card removal and recovery on a real bus remain untested.
 
-Play shows a thumbnail first, then refines the image. In the reference scene
-the first preview took 33 sector requests for JPEG and 35 for RAF. RAW review
+Play shows a thumbnail first, then refines the image. In the emulator a
+4896 × 3264 JPEG of 5 MB shows its thumbnail after 0.1 s and is sharp after
+1.4 s, and its 1:1 crop takes 0.25 s. The camera's memory and card are slower
+than the emulated ones, by how much is not known yet. RAW review
 uses the 1920 × 1280 JPEG embedded in the RAF, including for the 1:1 crop.
 A JPEG and RAF with the same folder and frame number share one slot, with
 the standalone JPEG preferred. The runner compares the panel against Pillow
@@ -401,11 +408,11 @@ Results of the reference run:
 
 Fuji's own software switches the virtual camera off about 0.4 s after the card
 is pulled out, with or without Kaizen. A camera started without a card or with
-a locked one loses the still and returns to live view.
+a locked one loses the still and returns to live view with "Photo not saved".
 
 Limits:
 
-- A still that cannot be stored is lost, and Kaizen does not say so on screen yet.
+- A still that cannot be stored is lost. Kaizen says so on screen until the next press.
 - Aperture and focus stay as live view has them. Kaizen does not drive the lens.
 - Bulb and Time still go to Fuji.
 - White balance is that of the live picture. Fuji measures again for the photo,
