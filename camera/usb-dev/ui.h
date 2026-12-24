@@ -1,11 +1,12 @@
 /* The Q menu on the panel of an X-E2 4.11 that Kaizen holds: the dial and buttons from their
  * pins, the strip over Fuji's frozen screen. Q opens and closes, the dial selects, pressing it
- * confirms. No camera setting changes yet. */
+ * or MENU/OK confirms, DISP/BACK cancels. No camera setting changes yet. */
 #include "../strip.c"
 #include "../menu.c"
 
 enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H };
 #define PORT(n) REG(0xfff89014u + (n) * 0x40u)
+#define VOLTAGE(n) REG(0xfff8a030u + (n) * 4)  /* the converter runs by itself: 0 to 1023 */
 #define FRAME_POINTER REG(0x40c7c1f4u)
 #define ROOM ((uint32_t *)0x400000)         /* RAM that stock never loads or touches */
 
@@ -25,12 +26,14 @@ struct ui {
 #define UI_PICTURES ((struct kz_thumbnails *)(ROOM + 2 * STRIP))
 _Static_assert(2 * STRIP * 4 + sizeof(struct kz_thumbnails) <= 0x240000, "must fit the unused RAM");
 
-/* Bits: 0 Q, 1 dial press, 2 shutter half, 3 shutter full, 4 Fn2. Pins read low when pressed. */
+/* Bits: 0 Q, 1 dial press, 2 shutter half, 3 shutter full, 4 Fn2, 5 MENU/OK, 6 DISP/BACK. Pins
+ * read low when pressed. The last two share one voltage with AE-L and AF-L; the ranges are Fuji's. */
 static uint32_t ui_buttons(void)
 {
-    uint32_t zero = ~PORT(0), two = ~PORT(2), four = ~PORT(4);
+    uint32_t zero = ~PORT(0), two = ~PORT(2), four = ~PORT(4), shared = VOLTAGE(9);
     return (four >> 5 & 1) | (zero >> 10 & 1) << 1 | (zero >> 2 & 1) << 2 | (zero >> 3 & 1) << 3 |
-           (two >> 9 & 1) << 4;
+           (two >> 9 & 1) << 4 | (uint32_t)(shared < 256) << 5 |
+           (uint32_t)(shared >= 597 && shared < 725) << 6;
 }
 
 /* Follow the two-wire dial. A click ends at rest, with both wires high. */
@@ -119,6 +122,8 @@ static bool ui_step(struct ui *u, uint32_t ms)
         if (pressed & 0x1c) return true;
         if (pressed & 1) ui_control(u, KZ_QUICK_MENU);
         else if (pressed & 2) ui_control(u, KZ_DIAL_PRESS);
+        else if (pressed & 0x20) ui_control(u, KZ_MENU_OK);
+        else if (pressed & 0x40) ui_control(u, KZ_DISP_BACK);
     }
     if (u->remote != KZ_UNMAPPED) {
         ui_control(u, u->remote);
