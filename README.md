@@ -11,6 +11,10 @@ code without Fuji tasks on an emulated CPU. Its devices are synthetic.
 On a real X-E2, [a program loaded over USB](docs/development.md) runs the same
 screens over the live picture. Controlling a real photograph remains open.
 
+The [card experiment](docs/development.md#arm-card-experiment) runs Review
+on a sector image of a virtual SD card. Kaizen finds JPEGs and decodes them
+on ARM. It can also restore Setup choices after a simulated CPU restart.
+
 ## Start here
 
 From the repository root, run `make`. You need GNU Make, a C11 compiler
@@ -25,6 +29,7 @@ make test                       # Run only the host C tests
 make arm                        # Optional Clang cross-compile for ARMv7-R
 make arm-run                    # Optional CPU experiment with Clang, ld.lld and uv
 make review-run                 # Review and Setup with the sample album and Pillow
+make card-run                   # ARM reads FAT32 and decodes JPEGs. Also needs mtools
 make verify-firmware FIRMWARE=/path/to/FWUP0004.DAT
 ```
 

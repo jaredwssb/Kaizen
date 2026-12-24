@@ -11,6 +11,7 @@ struct kz_preferences {
 };
 struct kz_views {
     enum kz_view view;
+    enum { KZ_NO_ERROR, KZ_CARD_FAILED, KZ_PHOTO_FAILED, KZ_SAVE_FAILED } error;
     uint16_t index, count; // Newest first. Stable for one Review session.
     uint8_t line;
     struct kz_preferences kept, trial;

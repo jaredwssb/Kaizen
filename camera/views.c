@@ -2,6 +2,7 @@
 
 bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control key, uint16_t count)
 {
+    v->error = KZ_NO_ERROR;
     bool ok = key == KZ_MENU_OK || key == KZ_DIAL_PRESS;
     int turn = (key == KZ_DIAL_RIGHT) - (key == KZ_DIAL_LEFT);
     int vertical = (key == KZ_DOWN) - (key == KZ_UP);

@@ -1,0 +1,90 @@
+#include "media/card.h"
+#include "media/preferences.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { DATA = 601, SECTORS = 70000 };
+static uint8_t boot[512], fat[512], blocks[7][512];
+static unsigned calls;
+
+static bool sector(void *device, uint32_t lba, uint8_t *out)
+{
+    (void)device;
+    assert(lba < SECTORS);
+    calls++;
+    if (lba == 0) memcpy(out, boot, 512);
+    else if (lba == 1) memcpy(out, fat, 512);
+    else if (lba >= DATA && lba < DATA + 7) memcpy(out, blocks[lba - DATA], 512);
+    else return false;
+    return true;
+}
+
+static void put(uint8_t *p, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(value >> (8*i));
+}
+
+static void entry(uint8_t *e, const char name[12], unsigned first, unsigned size)
+{
+    memcpy(e, name, 11);
+    e[11] = size ? 32 : 16;
+    e[26] = (uint8_t)first;
+    put(e + 28, size);
+}
+
+int test_media(void)
+{
+    struct kz_store store = {{0, 0}};
+    struct kz_preferences restored = {0};
+    assert(!kz_restore(&store, &restored));
+    for (int i = 0; i < 520; i++) {
+        struct kz_preferences p = {i % 3, i % 5 - 2};
+        unsigned slot = kz_save(&store, p);
+        assert(kz_restore(&store, &restored));
+        assert(restored.files == p.files && restored.brightness == p.brightness);
+        if (i) {
+            struct kz_store broken = store;
+            broken.slot[slot] ^= 0x8000u;
+            assert(kz_restore(&broken, &restored));
+            assert(restored.files == (i-1) % 3 && restored.brightness == (i-1) % 5 - 2);
+        }
+    }
+    boot[12] = 2;
+    boot[13] = boot[14] = boot[16] = 1;
+    boot[510] = 0x55;
+    boot[511] = 0xaa;
+    put(boot + 32, SECTORS);
+    put(boot + 36, 600);
+    put(boot + 44, 2);
+    entry(blocks[0], "DCIM       ", 3, 0);
+    entry(blocks[1], "100_FUJI   ", 4, 0);
+    entry(blocks[2], "DSCF0001JPG", 5, 520);
+    entry(blocks[2] + 32, "DSCF0002JPG", 6, 4);
+    put(fat + 5 * 4, 8); // Noncontiguous second cluster.
+    memset(blocks[3], 1, 512);
+    memset(blocks[6], 2, 512);
+    struct kz_card c;
+    assert(kz_scan(&c, sector, NULL, SECTORS));
+    assert(c.count == 2 && c.files[0].number == 1000002);
+    struct kz_stream stream;
+    uint8_t data[32];
+    assert(!kz_open(&stream, &c, 2));
+    assert(kz_open(&stream, &c, 1));
+    assert(kz_read(&stream, NULL, 508) == 508);
+    assert(kz_read(&stream, data, 32) == 12 && data[3] == 1 && data[4] == 2 && data[11] == 2);
+    assert(!kz_read(&stream, data, 1));
+    put(fat + 5 * 4, 0x0ffffff7);
+    assert(kz_open(&stream, &c, 1) && kz_read(&stream, NULL, 520) == 512);
+    assert(!kz_scan(&c, sector, NULL, SECTORS - 1) && !c.count);
+    put(boot + 36, UINT32_MAX);
+    assert(!kz_scan(&c, sector, NULL, SECTORS));
+    put(boot + 36, 600);
+    memset(blocks[0], 0xe5, 512);
+    put(fat + 2 * 4, 2);
+    calls = 0;
+    assert(!kz_scan(&c, sector, NULL, SECTORS) && !c.count && calls <= 8193);
+    puts("PASS  Fragmented FAT32, malformed chains and preference rollover (host)");
+    return 0;
+}

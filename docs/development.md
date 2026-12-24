@@ -192,9 +192,54 @@ first in the album. Remaining slots are filled from the samples up to 13.
 uv run --no-project camera/experiment/review.py build/kaizen/arm/kaizen.elf /path/to/DSCF0001.JPG
 ```
 
-This is a file handoff between experiments. The resident X-E2 program still
-needs a card reader and decoder for Review. The Setup choices live in RAM
-and have no effect on Fuji's file format or the physical display.
+This rehearsal isolates the UI. The separate card experiment below performs
+the filesystem and JPEG work inside the ARM guest.
+
+## ARM card experiment
+
+Run `make card-run` with the ARM tools, sample album and mtools (`mformat`,
+`mmd`, `mcopy`). The [runner](../camera/experiment/card.py) creates a temporary
+64 MiB FAT32 image and populates two camera directories out of order. Only
+the fixture generator writes the image. The [guest](../camera/experiment/storage.h)
+receives 512-byte sectors through a read-only simulated peripheral. Pillow
+creates test files and compares the result independently. The guest has no
+access to host filenames, decoded pixels or Fuji tasks.
+
+To test a raw sector snapshot exported from the X-E2 emulator, pass a local
+image and a copy of its highest numbered JPEG. The JPEG is only used for
+verification. Keep these files outside Git.
+
+```sh
+make build/kaizen/arm/card.elf
+uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.img DSCF0001.JPG
+```
+
+- The [reader](../camera/media/card.c) accepts a FAT32 volume at sector zero
+  or in the first MBR partition. It walks short uppercase DCIM names, caps
+  directory reads at 4096 sectors and retains the highest 256 folder/file
+  numbers. Ordering by number does not account for counter rollover. File
+  size is limited to 64 MiB. There is no card write interface.
+- The [decoder](../camera/media/jpeg.c) streams baseline JPEGs through
+  [TJpgDec](../camera/media/tjpgd/README.md) into the display. Use trusted
+  3:2 landscape test photos from 720 × 480 up to 8192 pixels per side.
+  Rotation, RAW, progressive JPEGs and arbitrary aspect ratios are outside
+  this experiment. The center crop stops after the last needed row. The
+  grid tries the X-E2 Exif thumbnail first and falls back to the main file.
+  Selection changes on the same page reuse the pixels already displayed.
+- On an 8 GiB virtual card from X-E2 firmware 4.11 with a 4896 × 3264 Golden
+  Hour JPEG, the grid took 28 reads with the thumbnail and 10,084 without.
+  This measures sector requests, not time on the camera. Compare the ARM
+  frames in `build/kaizen/arm/card-{photo,detail,grid}.png`.
+- The simulation polls a shutter latch before each sector transfer and
+  abandons playback if pressed. Decoding is synchronous in this isolated
+  guest. A resident camera integration will need scheduling, a real SD
+  interface and coordination with Fuji's filesystem.
+- Two simulated nonvolatile words keep file type and brightness across
+  fresh CPU instances within a run. On OK, the guest updates the older
+  slot and checks readback. BACK and shutter leave storage untouched.
+  Tests exercise rejected writes, damaged records and generation rollover.
+  These choices do not change Fuji capture or the physical screen. There is
+  no physical flash access or persistence between test processes.
 
 ## Independent ARM execution
 

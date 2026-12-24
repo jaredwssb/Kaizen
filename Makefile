@@ -5,10 +5,10 @@ PYTHON ?= python3
 CLANG ?= clang
 OUT := build/kaizen
 SOURCES := camera/xe2/input.c camera/menu.c camera/strip.c camera/views.c
-TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c camera/tests/views.c
+TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c camera/tests/views.c camera/tests/media.c
 HEADER := $(OUT)/xe2_keys.generated.h
 COMMON := -std=c11 -Wall -Wextra -Werror -pedantic -Icamera -I$(OUT)
-HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS))
+HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS) camera/media/card.c camera/media/preferences.c)
 ARM_OBJECTS := $(patsubst camera/%.c,$(OUT)/arm/%.o,$(SOURCES))
 
 .PHONY: check test arm arm-run demo verify-firmware clean help
@@ -99,6 +99,7 @@ help:
 	@echo "make arm              Cross-compile objects with Clang"
 	@echo "make arm-run          Link and verify the independent ARM experiment"
 	@echo "make review-run       Verify Review and Setup on the emulated ARM CPU"
+	@echo "make card-run         ARM FAT32, JPEG and preference checks with mtools"
 	@echo "make verify-firmware  Check FIRMWARE=path against the catalog, read only"
 	@echo "make clean            Remove only build/kaizen"
 
@@ -107,3 +108,18 @@ help:
 .PHONY: review-run
 review-run: $(OUT)/arm/kaizen.elf
 	$(UV) run --no-project camera/experiment/review.py $<
+
+MEDIA := media/card media/preferences media/jpeg media/tjpgd/tjpgd
+MEDIA_OBJECTS := $(addprefix $(OUT)/arm/,$(addsuffix .o,$(MEDIA))) $(OUT)/arm/experiment/card_guest.o
+$(OUT)/arm/experiment/card_guest.o: camera/experiment/guest.c Makefile $(HEADER)
+	@mkdir -p $(@D)
+	$(CLANG) $(COMMON) $(ARM_FLAGS) -DKZ_CARD_BOARD -ffreestanding -Os -MMD -MP -c $< -o $@
+
+$(OUT)/arm/card.elf: $(OUT)/arm/experiment/start.o $(MEDIA_OBJECTS) $(ARM_OBJECTS) camera/experiment/image.ld
+	$(ARM_LD) --nmagic -T camera/experiment/image.ld $(filter %.o,$^) -o $@
+
+.PHONY: card-run
+card-run: $(OUT)/arm/card.elf
+	$(UV) run --no-project camera/experiment/card.py $<
+
+-include $(MEDIA_OBJECTS:.o=.d)

@@ -255,14 +255,16 @@ bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out)
             text(b, 696 - width(values[i]), y, values[i], changed ? orange : ink);
             if (i == v->line) box(b, 24, y + 10, width(names[i]), 4, 0xffffffffu);
         }
-        text(b, 24, 456, "Emulator", gray);
+        text(b, 24, 456, v->error == KZ_SAVE_FAILED ? "Could not save" : "Emulator", gray);
     } else if (v->view == KZ_INFO) {
         text(b, 24, 50, "About", white);
         text(b, 24, 208, "Kaizen", white);
         text(b, 24, 256, "Fujifilm X-E2  /  4.11", gray);
         text(b, 24, 456, "Emulator", gray);
-    } else if (!v->count) {
-        text(b, (720 - width("No photos")) / 2, 248, "No photos", white);
+    } else if (v->error || !v->count) {
+        const char *msg = v->error == KZ_CARD_FAILED ? "Cannot read card" :
+                          v->error == KZ_PHOTO_FAILED ? "Cannot read photo" : "No photos";
+        text(b, (720 - width(msg)) / 2, 248, msg, white);
     } else if (v->view == KZ_GRID) {
         struct kz_image selected;
         if (v->index >= v->count) return false;

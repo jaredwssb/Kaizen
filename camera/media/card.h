@@ -1,0 +1,25 @@
+#ifndef KZ_CARD_H
+#define KZ_CARD_H
+#include <stdbool.h>
+#include <stdint.h>
+
+// Read-only FAT32, short DCF names. Keep the highest numbered 256 JPEGs.
+enum { KZ_SECTOR = 512, KZ_ALBUM = 256 };
+typedef bool (*kz_read_block)(void *, uint32_t, uint8_t *);
+struct kz_file { uint32_t number, first, size; };
+struct kz_card {
+    kz_read_block read;
+    void *device;
+    uint32_t fat, data, last, per_cluster, budget;
+    uint16_t count;
+    struct kz_file files[KZ_ALBUM];
+};
+struct kz_stream {
+    struct kz_card *card;
+    uint32_t cluster, sector, pos, remaining;
+    uint8_t block[KZ_SECTOR];
+};
+bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t sectors);
+bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index);
+unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n);
+#endif

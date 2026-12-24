@@ -1,0 +1,16 @@
+#ifndef KZ_JPEG_H
+#define KZ_JPEG_H
+#include "card.h"
+#include "views.h"
+
+struct kz_decoder {
+    struct kz_stream stream;
+    uint32_t pool[2048];
+    uint16_t x[720], y[480];
+    uint32_t *screen;
+    const struct kz_image *tile;
+};
+// Fixed 720 x 480 screen. Call in the media worker, never on the input path.
+bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
+               uint32_t *screen);
+#endif

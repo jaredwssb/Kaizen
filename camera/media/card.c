@@ -1,0 +1,157 @@
+#include "card.h"
+
+static unsigned word(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
+static uint32_t dword(const uint8_t *p) { return word(p) | (uint32_t)word(p + 2) << 16; }
+
+static bool valid(const struct kz_card *c, uint32_t cluster)
+{
+    return cluster >= 2 && cluster <= c->last;
+}
+
+static uint32_t next(const struct kz_card *c, uint32_t cluster)
+{
+    uint8_t buf[KZ_SECTOR];
+    if (!c->read(c->device, c->fat + cluster / 128, buf)) return 0;
+    return dword(buf + cluster % 128 * 4) & 0x0fffffffu;
+}
+
+static bool match(const uint8_t *entry, const char *name)
+{
+    for (; *name; name++, entry++)
+        if (*entry != (uint8_t)*name) return false;
+    return true;
+}
+
+static unsigned digits(const uint8_t *p, unsigned n)
+{
+    unsigned value = 0;
+    while (n--) {
+        if (*p < '0' || *p > '9') return 0;
+        value = value * 10 + *p++ - '0';
+    }
+    return value;
+}
+
+static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t size)
+{
+    unsigned i = 0;
+    while (i < c->count && c->files[i].number > number) i++;
+    if (i == KZ_ALBUM || (i < c->count && c->files[i].number == number)) return;
+    if (c->count < KZ_ALBUM) c->count++;
+    for (unsigned j = c->count - 1; j > i; j--) {
+        c->files[j].first = c->files[j-1].first;
+        c->files[j].size = c->files[j-1].size;
+        c->files[j].number = c->files[j-1].number;
+    }
+    c->files[i] = (struct kz_file){number, first, size};
+}
+
+// Only descend through root, DCIM and numbered camera folders. A shared
+// sector limit bounds work even if directory chains loop or cross-link.
+static bool directory(struct kz_card *c, uint32_t cluster, unsigned depth, unsigned folder)
+{
+    uint8_t buf[KZ_SECTOR];
+    while (valid(c, cluster)) {
+        uint32_t start = c->data + (cluster - 2) * c->per_cluster;
+        for (unsigned i = 0; i < c->per_cluster; i++) {
+            if (!c->budget || !c->read(c->device, start + i, buf)) return false;
+            c->budget--;
+            for (unsigned j = 0; j < KZ_SECTOR; j += 32) {
+                const uint8_t *e = buf + j;
+                if (!e[0]) return true;
+                if (e[0] == 0xe5 || e[0] == '.' || (e[11] & 0x0e)) continue;
+                uint32_t first = (uint32_t)word(e + 20) << 16 | word(e + 26);
+                if (!valid(c, first)) continue;
+                if (e[11] & 16) {
+                    unsigned id = digits(e, 3);
+                    if ((!depth && match(e, "DCIM       ")) || (depth == 1 && id >= 100))
+                        if (!directory(c, first, depth + 1, id)) return false;
+                } else if (depth == 2 && match(e + 8, "JPG")) {
+                    unsigned id = digits(e + 4, 4);
+                    uint32_t size = dword(e + 28);
+                    if (id && size && size <= 64u * 1024 * 1024)
+                        insert(c, folder * 10000 + id, first, size);
+                }
+            }
+        }
+        cluster = next(c, cluster);
+    }
+    return cluster >= 0x0ffffff8u;
+}
+
+bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t sectors)
+{
+    uint8_t b[KZ_SECTOR];
+    c->count = 0;
+    c->read = read;
+    c->device = device;
+    c->budget = 4096;
+    if (!sectors || !read(device, 0, b) || word(b + 510) != 0xaa55) return false;
+    uint32_t base = 0;
+    if (word(b + 11) != 512 || !b[13]) {
+        base = dword(b + 454);
+        uint32_t length = dword(b + 458);
+        if (!base || base >= sectors || !length || length > sectors - base ||
+            !read(device, base, b)) return false;
+        sectors = length;
+    }
+    uint32_t reserved = word(b + 14), copies = b[16], fat = dword(b + 36);
+    uint32_t size = dword(b + 32), root = dword(b + 44), spc = b[13];
+    if (word(b + 510) != 0xaa55 || word(b + 11) != 512 || word(b + 17) || word(b + 22) ||
+        !spc || spc > 128 || (spc & (spc - 1)) || !reserved || !copies || copies > 2 ||
+        size > sectors || reserved >= size || !fat || fat > ((size - reserved) >> (copies - 1)))
+        return false;
+    uint32_t offset = reserved + copies * fat;
+    if (offset >= size) return false;
+    uint32_t clusters = size - offset;
+    for (unsigned n = spc; n > 1; n >>= 1) clusters >>= 1;
+    if (clusters < 65525 || clusters > 0x0fffffee || fat <= (clusters + 1) / 128) return false;
+    c->fat = base + reserved;
+    c->data = base + offset;
+    c->per_cluster = spc;
+    c->last = clusters + 1;
+    if (!valid(c, root) || !directory(c, root, 0, 0)) {
+        c->count = 0;
+        return false;
+    }
+    return true;
+}
+
+bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index)
+{
+    if (index >= c->count) return false;
+    s->card = c;
+    s->cluster = c->files[index].first;
+    s->remaining = c->files[index].size;
+    s->sector = 0;
+    s->pos = KZ_SECTOR;
+    return true;
+}
+
+unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n)
+{
+    struct kz_card *c = s->card;
+    unsigned done = 0;
+    if (n > s->remaining) n = s->remaining;
+    while (done < n) {
+        if (s->pos == KZ_SECTOR) {
+            if (s->sector == c->per_cluster) {
+                s->cluster = next(c, s->cluster);
+                s->sector = 0;
+            }
+            if (!valid(c, s->cluster)) break;
+            uint32_t lba = c->data + (s->cluster - 2) * c->per_cluster + s->sector;
+            if (!c->read(c->device, lba, s->block)) break;
+            s->sector++;
+            s->pos = 0;
+        }
+        unsigned take = KZ_SECTOR - s->pos;
+        if (take > n - done) take = n - done;
+        if (dst)
+            for (unsigned i = 0; i < take; i++) dst[done + i] = s->block[s->pos + i];
+        done += take;
+        s->pos += take;
+        s->remaining -= take;
+    }
+    return done;
+}
