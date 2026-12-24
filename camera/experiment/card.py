@@ -217,7 +217,7 @@ def fixture(elf, directory):
     # Deliberately copy out of order and include files the scanner must skip.
     for i in [12, 1, 3, 0, 7, 6, 8, 9, 5, 4, 10, 11, 2]:
         tool("mcopy", str(files[i]), f"::DCIM/{101 if i == 12 else 100}_FUJI/")
-    tool("mcopy", str(files[0]), "::DCIM/101_FUJI/DSCF9999.RAF")
+    tool("mcopy", str(files[0]), "::DCIM/101_FUJI/DSCF9999.TXT")
     tool("mcopy", str(files[0]), "::DSCF9999.JPG")
     with path.open("rb") as card:
         board = Board(elf, card, [0, 0])
@@ -251,6 +251,23 @@ def fixture(elf, directory):
         compare(board.press(11), files[-1])
         print("PASS  FAT32 scan, JPEG playback, grid cache, shutter cancellation and I/O recovery")
     thumbnail_test(elf, path, tool, files[-1])
+    # A synthetic RAF container exercises bounded preview reads, including a
+    # JPEG starting beyond sector zero and a truncated span with valid trailing data.
+    preview = files[0].read_bytes()
+    for length in (len(preview), 17, 0xffffffff):
+        header = bytearray(652)
+        header[:16] = b"FUJIFILMCCD-RAW "
+        struct.pack_into(">II", header, 84, len(header), length)
+        raf = directory / "DSCF0014.RAF"
+        raf.write_bytes(header + preview)
+        tool("mcopy", "-o", str(raf), "::DCIM/101_FUJI/")
+        with path.open("rb") as card:
+            result = Board(elf, card, [0, 0]).press(11)
+            if length == len(preview):
+                compare(result, files[0])
+            else:
+                assert result.getpixel((0, 0)) == (36, 36, 36, 255)
+    print("PASS  RAF preview and rejected invalid lengths")
 
 
 if __name__ == "__main__":

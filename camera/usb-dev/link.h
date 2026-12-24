@@ -5,8 +5,14 @@
  * it (words written to the bulk port by hand arrive as an empty packet). All of it is polled. */
 #include "machine.h"
 
+#ifdef KZ_XE2_EMULATOR
+// No USB host in the stock-card rehearsal. Use its zeroed scratch page.
+#define USB16(o) (*(volatile uint16_t *)(0x40620000u + (o)))
+#define USB32(o) (*(volatile uint32_t *)(0x40620000u + (o)))
+#else
 #define USB16(o) (*(volatile uint16_t *)(0xfff54000u + (o)))
 #define USB32(o) (*(volatile uint32_t *)(0xfff54000u + (o)))
+#endif
 enum { LINK_PACKET = 512, LINK_BUFFER = 4096 + 64, LINK_ADVERTISED = 4096 };
 enum {  /* the first byte of the 12-byte vendor request */
     LINK_RECLAIM = 0x1d, LINK_OPEN = 0xc0, LINK_PING = 0xc2, LINK_CLOSE = 0xc4,

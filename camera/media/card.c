@@ -1,7 +1,7 @@
 #include "card.h"
 
-static unsigned word(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
-static uint32_t dword(const uint8_t *p) { return word(p) | (uint32_t)word(p + 2) << 16; }
+static unsigned fat_word(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
+static uint32_t dword(const uint8_t *p) { return fat_word(p) | (uint32_t)fat_word(p + 2) << 16; }
 
 static bool valid(const struct kz_card *c, uint32_t cluster)
 {
@@ -32,18 +32,24 @@ static unsigned digits(const uint8_t *p, unsigned n)
     return value;
 }
 
-static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t size)
+static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t size, bool raf)
 {
     unsigned i = 0;
     while (i < c->count && c->files[i].number > number) i++;
-    if (i == KZ_ALBUM || (i < c->count && c->files[i].number == number)) return;
+    if (i == KZ_ALBUM) return;
+    if (i < c->count && c->files[i].number == number) {
+        // RAW+JPEG is one exposure. Prefer the finished JPEG in either directory order.
+        if (c->files[i].raf && !raf) c->files[i] = (struct kz_file){number, first, size, false};
+        return;
+    }
     if (c->count < KZ_ALBUM) c->count++;
     for (unsigned j = c->count - 1; j > i; j--) {
+        c->files[j].raf = c->files[j-1].raf;
         c->files[j].first = c->files[j-1].first;
         c->files[j].size = c->files[j-1].size;
         c->files[j].number = c->files[j-1].number;
     }
-    c->files[i] = (struct kz_file){number, first, size};
+    c->files[i] = (struct kz_file){number, first, size, raf};
 }
 
 // Only descend through root, DCIM and numbered camera folders. A shared
@@ -60,17 +66,17 @@ static bool directory(struct kz_card *c, uint32_t cluster, unsigned depth, unsig
                 const uint8_t *e = buf + j;
                 if (!e[0]) return true;
                 if (e[0] == 0xe5 || e[0] == '.' || (e[11] & 0x0e)) continue;
-                uint32_t first = (uint32_t)word(e + 20) << 16 | word(e + 26);
+                uint32_t first = (uint32_t)fat_word(e + 20) << 16 | fat_word(e + 26);
                 if (!valid(c, first)) continue;
                 if (e[11] & 16) {
                     unsigned id = digits(e, 3);
                     if ((!depth && match(e, "DCIM       ")) || (depth == 1 && id >= 100))
                         if (!directory(c, first, depth + 1, id)) return false;
-                } else if (depth == 2 && match(e + 8, "JPG")) {
+                } else if (depth == 2 && (match(e + 8, "JPG") || match(e + 8, "RAF"))) {
                     unsigned id = digits(e + 4, 4);
                     uint32_t size = dword(e + 28);
                     if (id && size && size <= 64u * 1024 * 1024)
-                        insert(c, folder * 10000 + id, first, size);
+                        insert(c, folder * 10000 + id, first, size, e[8] == 'R');
                 }
             }
         }
@@ -86,18 +92,18 @@ bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t secto
     c->read = read;
     c->device = device;
     c->budget = 4096;
-    if (!sectors || !read(device, 0, b) || word(b + 510) != 0xaa55) return false;
+    if (!sectors || !read(device, 0, b) || fat_word(b + 510) != 0xaa55) return false;
     uint32_t base = 0;
-    if (word(b + 11) != 512 || !b[13]) {
+    if (fat_word(b + 11) != 512 || !b[13]) {
         base = dword(b + 454);
         uint32_t length = dword(b + 458);
         if (!base || base >= sectors || !length || length > sectors - base ||
             !read(device, base, b)) return false;
         sectors = length;
     }
-    uint32_t reserved = word(b + 14), copies = b[16], fat = dword(b + 36);
+    uint32_t reserved = fat_word(b + 14), copies = b[16], fat = dword(b + 36);
     uint32_t size = dword(b + 32), root = dword(b + 44), spc = b[13];
-    if (word(b + 510) != 0xaa55 || word(b + 11) != 512 || word(b + 17) || word(b + 22) ||
+    if (fat_word(b + 510) != 0xaa55 || fat_word(b + 11) != 512 || fat_word(b + 17) || fat_word(b + 22) ||
         !spc || spc > 128 || (spc & (spc - 1)) || !reserved || !copies || copies > 2 ||
         size > sectors || reserved >= size || !fat || fat > ((size - reserved) >> (copies - 1)))
         return false;

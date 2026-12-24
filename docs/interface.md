@@ -62,8 +62,8 @@ Timeless and functional, without belonging to a period or style.
 | DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
 | Taking a photo | Fuji's software does it and Kaizen comes back; emulator only |
-| Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The card experiment reads FAT32 and decodes JPEGs on ARM. The browser and original Review rehearsal use host images. |
-| Setup | ARM experiment and browser. The card experiment restores file type and brightness across simulated restarts. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
+| Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs and embedded RAF previews from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
+| Setup | ARM experiment and browser. In the X-E2 emulator, confirming file type changes what Fuji saves and screen brightness updates Fuji’s LCD setting. The separate card experiment restores file type and brightness across simulated restarts. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
 | Companion app | not started |
 
 ## Taking photos
@@ -77,8 +77,8 @@ Fuji's software takes the photos for now. Kaizen's own pipeline replaces it late
    nothing else for 0.3 s: about 1.2 s after a JPEG, 0.3 s after a half-press alone.
    Look, ISO and timer are as they were.
 
-This runs in the emulator, with single JPEGs. RAW, bursts, long exposures and the
-real camera are untested.
+The emulator saves single shots in JPEG, RAW and RAW+JPEG and can switch
+formats between shots. Bursts, long exposures and physical capture remain untested.
 
 ISO and timer reach the photo as Fuji's own settings. The look does too: the photo
 engine takes the same values as the live picture, and Kaizen puts them in just before
@@ -89,6 +89,6 @@ expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out da
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
-3. **Review and Setup.** ARM playback from virtual FAT32 sectors and simulated preference storage work. Next, connect both to the running X-E2 emulator and apply the settings.
+3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.**

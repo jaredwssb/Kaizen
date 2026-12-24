@@ -3,10 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Read-only FAT32, short DCF names. Keep the highest numbered 256 JPEGs.
+// Read-only FAT32, short DCF names. Keep the highest numbered 256 exposures.
 enum { KZ_SECTOR = 512, KZ_ALBUM = 256 };
 typedef bool (*kz_read_block)(void *, uint32_t, uint8_t *);
-struct kz_file { uint32_t number, first, size; };
+struct kz_file { uint32_t number, first, size; bool raf; };
 struct kz_card {
     kz_read_block read;
     void *device;

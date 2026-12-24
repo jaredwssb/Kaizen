@@ -1,7 +1,7 @@
 #ifndef KZ_JPEG_H
 #define KZ_JPEG_H
 #include "card.h"
-#include "views.h"
+#include "../views.h"
 
 struct kz_decoder {
     struct kz_stream stream;
@@ -9,8 +9,12 @@ struct kz_decoder {
     uint16_t x[720], y[480];
     uint32_t *screen;
     const struct kz_image *tile;
+    bool panel_order;
 };
 // Fixed 720 x 480 screen. Call in the media worker, never on the input path.
 bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
                uint32_t *screen);
+// Display the embedded preview first, then refine directly in 0xRRGGBBAA order.
+bool kz_panel_photo(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
+                    uint32_t *screen, void (*preview_ready)(void));
 #endif

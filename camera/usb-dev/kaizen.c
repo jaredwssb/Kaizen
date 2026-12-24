@@ -9,7 +9,7 @@ enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
        KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
        KZ_BRIGHTNESS = 0x4b5a0200 };                        /* + the picture's average, 1 to 255 */
 enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED, KZ_AWAY /* until the photo is taken */ };
-enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER };
+enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER, KZ_SETUP_CHANGED };
 
 /* At a fixed place, uncached: the host reads it in every phase, through Fuji or Kaizen. */
 struct kz_state {
@@ -217,6 +217,19 @@ __attribute__((used)) void kz_loop(void)
                 why = ui.shutter ? KZ_SHUTTER : KZ_BUTTON;
                 since_ms = ms;
             }
+#ifdef KZ_XE2_EMULATOR
+            if (!why) playback_service(&ui);
+            if (ui.shutter) {
+                why = KZ_SHUTTER;
+                since_ms = tick(&now);
+            }
+            // Give the recorder a quiet interval to adopt the new file format
+            // before it samples the next shutter press.
+            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness)) {
+                why = KZ_SETUP_CHANGED;
+                since_ms = ms;
+            }
+#endif
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
         }
@@ -365,7 +378,8 @@ static void kz_task(void)
     fuji_delay(10);                         /* and has its answer */
     if (!session(false))
         fuji_task_end(KZ_REFUSED);
-    while (STATE->stay && STATE->reason == KZ_SHUTTER && !STATE->crashes && !second_outstanding()) {
+    while (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED) &&
+           !STATE->crashes && !second_outstanding()) {
         STATE->phase = KZ_AWAY;
         if (!fuji_wait_quiet())
             break;

@@ -1,7 +1,7 @@
 /* Kaizen's screen on an X-E2 4.11 that Kaizen holds: the live picture with one line of values, and
  * the Q menu. The buttons and dials are read from their pins. Fuji's icons go away and come back on
  * leaving. In Q the dial tries a choice, up and down change the row, OK or a dial press keeps it and
- * BACK undoes it. The live picture follows; photos do not. */
+ * BACK undoes it. */
 #include "../strip.c"
 #include "../menu.c"
 #include "look.h"
@@ -19,6 +19,12 @@ enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H, SCREE
 struct ui {
     struct clock *clock;
     struct kz_menu menu;
+#ifdef KZ_XE2_EMULATOR
+    struct kz_views views;
+    uint8_t files;
+    int8_t brightness;
+    bool scan;
+#endif
     struct kz_strip strip;
     struct look_state look;
     struct kz_dials dials, turning;         /* the top dials: shown, last seen and from when */
@@ -46,7 +52,14 @@ _Static_assert(0x400000 + (STRIP + SCREEN) * 4 + sizeof(struct kz_thumbnails) <=
 static uint32_t ui_buttons(void)
 {
     uint32_t zero = ~PORT(0), two = ~PORT(2), four = ~PORT(4), shared = VOLTAGE(9), selector = VOLTAGE(8);
-    return (four >> 5 & 1) | (zero >> 10 & 1) << 1 | (zero >> 2 & 1) << 2 | (zero >> 3 & 1) << 3 |
+#ifdef KZ_XE2_EMULATOR
+    uint32_t play = VOLTAGE(6);
+    uint32_t extra = (play >= 881 && play <= 905) || (play >= 619 && play <= 675) ||
+                     (play >= 268 && play <= 325);
+#else
+    uint32_t extra = 0;
+#endif
+    return extra << 9 | (four >> 5 & 1) | (zero >> 10 & 1) << 1 | (zero >> 2 & 1) << 2 | (zero >> 3 & 1) << 3 |
            (two >> 9 & 1) << 4 | (uint32_t)(shared < 256) << 5 |
            (uint32_t)(shared >= 597 && shared < 725) << 6 |
            (uint32_t)(selector < 256) << 7 | (uint32_t)(selector >= 256 && selector < 597) << 8;
@@ -127,6 +140,13 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
     u->dials = u->turning = ui_top(u->dials);
     u->iso = u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
     u->timer = u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
+#ifdef KZ_XE2_EMULATOR
+    uint32_t files = REG(0x40cbf170u);
+    u->files = u->views.kept.files = files <= 2 ? files : 0;
+    // X-E2 UI_SETP_LCD_BRIGHTNESS stores its menu key in the low nibble.
+    int lcd = (*(volatile uint8_t *)0x40cb6906u & 15) - 5;
+    u->brightness = u->views.kept.brightness = lcd < -2 ? -2 : lcd > 2 ? 2 : lcd;
+#endif
     look_start(&u->look);
     if (u->look.on && look) {
         u->menu.committed[KZ_LOOK] = u->menu.selected[KZ_LOOK] = u->menu.applied = u->menu.target = (uint8_t)look;
@@ -152,9 +172,16 @@ static void ui_show(struct ui *u, struct kz_rect r)
     }
 }
 
+#ifdef KZ_XE2_EMULATOR
+#include "../experiment/playback.h"
+#endif
+
 static void ui_control(struct ui *u, enum kz_control control)
 {
     uint32_t token;
+#ifdef KZ_XE2_EMULATOR
+    if (!u->opening && playback_key(u, control)) return;
+#endif
     if (u->menu.mode == KZ_SHOOTING && control == KZ_QUICK_MENU) {
         if (!u->opening)
             ui_open(u, u->clock->ms);
@@ -209,7 +236,8 @@ static bool ui_step(struct ui *u, uint32_t ms)
             u->shutter = pressed & 0x0c;
             return true;
         }
-        if (pressed & 1) ui_control(u, KZ_QUICK_MENU);
+        if (pressed & 0x200) ui_control(u, KZ_PLAY);
+        else if (pressed & 1) ui_control(u, KZ_QUICK_MENU);
         else if (pressed & 2) ui_control(u, KZ_DIAL_PRESS);
         else if (pressed & 0x20) ui_control(u, KZ_MENU_OK);
         else if (pressed & 0x40) ui_control(u, KZ_DISP_BACK);
@@ -233,6 +261,9 @@ static bool ui_step(struct ui *u, uint32_t ms)
     }
     if (u->opening && (int32_t)(ms - u->opens) >= 0)
         ui_opening(u);
+#ifdef KZ_XE2_EMULATOR
+    if (u->views.view != KZ_LIVE) return false;
+#endif
     if (u->redraw) {
         struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
         u->redraw = false;

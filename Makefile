@@ -93,6 +93,7 @@ clean:
 	rm -rf build/kaizen
 
 help:
+	@echo "make session-run      X-E2 capture and Review with local 4.11 reference inputs"
 	@echo "make check            Host tests and target checks (default, offline)"
 	@echo "make test             Compile and run only the camera tests"
 	@echo "make demo             Build the standalone camera demo"
@@ -123,3 +124,16 @@ card-run: $(OUT)/arm/card.elf
 	$(UV) run --no-project camera/experiment/card.py $<
 
 -include $(MEDIA_OBJECTS:.o=.d)
+
+# Full 4.11 rehearsal requires the separate local reference checkout and its inputs.
+REFERENCE_ROOT ?= ../mod-source
+SESSION := $(OUT)/session
+SESSION_MODES ?= jpeg raw both sequence brightness restart
+.PHONY: session-run session-build
+session-build:
+	@mkdir -p $(SESSION)
+	$(PYTHON) camera/usb-dev/build.py --linked=0x391000 camera/experiment/launch.c $(SESSION)/launch.bin
+	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 camera/experiment/resident.c $(SESSION)/resident.bin
+
+session-run: session-build
+	cd "$(REFERENCE_ROOT)" && .venv/bin/python -B "$(CURDIR)/camera/experiment/session.py" $(SESSION_MODES)

@@ -6,13 +6,13 @@
 enum { FUJI_TASKS = 0x70, FUJI_TASKS_END = 0x79 };              /* Fuji uses the ones below */
 #define FUJI_LOOP_WORD 0xeaffff23u
 #define FUJI_LOOP REG(0x40f9ecf4u)                      /* "b 0xf9e988", after an event is handled */
-enum { FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2 };
+enum { FUJI_SET_LCD = 52, FUJI_SET_QUALITY = 398, FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2 };
 enum fuji_give { FUJI_NOTHING, FUJI_WAITING, FUJI_WORKING, FUJI_GIVEN, FUJI_WITHDRAWN, FUJI_UNKNOWN_CODE };
 
 static struct {
     volatile uint32_t state;
     uint32_t home, core;                                /* which core it was given on, and taken on */
-    uint32_t count, setting[2], code[2];
+    uint32_t count, setting[4], code[4];
     uint32_t task;
 } fuji;
 #define FUJI_MODE REG(0xcd46dc)                         /* 3: shooting. Read as this task does, cached */
@@ -73,7 +73,8 @@ static void fuji_apply(void)
     fuji.state = FUJI_WORKING;
     fuji.core = fuji_core();
     for (uint32_t i = 0; i < fuji.count; i++)
-        apply(fuji.setting[i], key(fuji.setting[i], fuji.code[i], 3, 0));
+        apply(fuji.setting[i], (fuji.setting[i] == FUJI_SET_QUALITY || fuji.setting[i] == FUJI_SET_LCD) ? fuji.code[i] :
+              key(fuji.setting[i], fuji.code[i], 3, 0));
     use();
     fuji.state = FUJI_GIVEN;
 }
@@ -107,6 +108,21 @@ static void fuji_leave(const struct ui *u)
         fuji.setting[fuji.count] = FUJI_SET_TIMER;
         fuji.code[fuji.count++] = timers[timer];
     }
+#ifdef KZ_XE2_EMULATOR
+    if (u->views.kept.brightness != u->brightness) {
+        fuji.setting[fuji.count] = FUJI_SET_LCD;
+        fuji.code[fuji.count++] = 5 + u->views.kept.brightness;
+    }
+    if (u->views.kept.files != u->files) {
+        // UI_SETP_QUALITY takes a menu key directly. Preserve the JPEG quality.
+        static uint32_t normal;
+        // RAW alone has no JPEG quality. Remember the last JPEG selection.
+        if (u->files != 1) normal = REG(0x40cbf164u) == 0;
+        fuji.setting[fuji.count] = FUJI_SET_QUALITY;
+        fuji.code[fuji.count++] = u->views.kept.files == 1 ? 4 :
+                                  (u->views.kept.files == 2 ? 2 : 0) + normal;
+    }
+#endif
     if (!fuji.count)
         return;
     if (FUJI_LOOP != FUJI_LOOP_WORD) {

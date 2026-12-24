@@ -222,7 +222,7 @@ uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.
 - The [decoder](../camera/media/jpeg.c) streams baseline JPEGs through
   [TJpgDec](../camera/media/tjpgd/README.md) into the display. Use trusted
   3:2 landscape test photos from 720 × 480 up to 8192 pixels per side.
-  Rotation, RAW, progressive JPEGs and arbitrary aspect ratios are outside
+  Rotation, RAW sensor development, progressive JPEGs and arbitrary aspect ratios are outside
   this experiment. The center crop stops after the last needed row. The
   grid tries the X-E2 Exif thumbnail first and falls back to the main file.
   Selection changes on the same page reuse the pixels already displayed.
@@ -240,6 +240,53 @@ uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.
   Tests exercise rejected writes, damaged records and generation rollover.
   These choices do not change Fuji capture or the physical screen. There is
   no physical flash access or persistence between test processes.
+
+## Full X-E2 session
+
+Run `make session-run` with Clang, ld.lld and a prepared local
+`../mod-source` checkout. Set `REFERENCE_ROOT` to use another location.
+Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
+and the registered private 4.11 firmware inputs. No physical USB connection
+or removable media are involved. To run just the repeated capture test, use
+`make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
+`both`, `brightness` and `restart`. Each starts with a fresh virtual board.
+
+The [runner](../camera/experiment/session.py) starts stock recording mode,
+selects manual focus, enables release without a lens and loads an experimental
+resident into emulated RAM. It drives button contacts, the rear dial and ADC
+samples. MENU/OK confirms a file type through Fuji's UI task. Kaizen waits
+for Fuji to settle before returning to Shoot. Applying this at shutter time
+could leave the recorder one shot behind. BACK discards the trial.
+
+Fuji saves to its virtual 8 GiB SDHC card. While Fuji is paused, Kaizen
+[reads sectors](../camera/experiment/playback.h) with single-block CMD17 DMA
+requests, temporarily enabling the SD clock when necessary. The experiment
+assumes an initialized controller and polls it synchronously with a timeout.
+It samples controls between reads so a shutter press can interrupt decoding.
+Physical DMA coherency, card removal and recovery on a real bus remain untested.
+
+Play shows a thumbnail first, then refines the image. In the reference scene
+the first preview took 33 sector requests for JPEG and 35 for RAF. RAW review
+uses the 1920 × 1280 JPEG embedded in the RAF, including for the 1:1 crop.
+A JPEG and RAF with the same folder and frame number share one slot, with
+the standalone JPEG preferred. The runner compares the panel against Pillow
+and saves frames under `build/kaizen/session/`. The sequence test interrupts
+playback to shoot again, changes file type twice and checks a mixed grid.
+
+The brightness test selects all five Kaizen levels through Setup and checks
+the X-E2 setting after each return. In the emulator, Fuji option 52 accepts
+keys 0 to 10 and stores them in the low nibble at `0xcb6906`. Kaizen uses
+keys 3 to 7 around the default of 5. Values beyond that range display at
+the nearest endpoint and stay untouched when changing file type alone.
+The test measures firmware state. Actual panel luminance and live preview
+exposure remain unverified.
+
+The restart test confirms RAW and LCD +2 together, then lets Fuji take a
+photo. Fn2 exits Kaizen before the checked stock power-off sequence runs.
+Only the emulated NAND and SD media carry over to a fresh board. The runner
+checks both settings before loading Kaizen again. It compares the retained
+RAF byte for byte, reviews it and requests a second exposure. No CPU or
+RAM checkpoint is involved.
 
 ## Independent ARM execution
 

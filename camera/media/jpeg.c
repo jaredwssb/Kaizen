@@ -51,7 +51,8 @@ static int output(JDEC *jd, void *rgb, JRECT *r)
         const uint8_t *line = (uint8_t *)rgb + 3 * stride * (d->y[y] - r->top);
         for (unsigned x = x0; x < t->w && d->x[x] <= r->right; x++) {
             const uint8_t *p = line + 3 * (d->x[x] - r->left);
-            row[x] = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+            uint32_t color = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+            row[x] = d->panel_order ? __builtin_bswap32(color) : color;
         }
     }
     return 1;
@@ -59,6 +60,28 @@ static int output(JDEC *jd, void *rgb, JRECT *r)
 
 static unsigned le16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
 static uint32_t le32(const uint8_t *p) { return le16(p) | (uint32_t)le16(p + 2) << 16; }
+
+static uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+// A RAF has an embedded JPEG. Restrict every decoder read to that span.
+static bool open_picture(struct kz_stream *s, struct kz_card *card, unsigned index)
+{
+    if (!kz_open(s, card, index)) return false;
+    if (!card->files[index].raf) return true;
+    uint8_t h[92];
+    if (kz_read(s, h, sizeof h) != sizeof h) return false;
+    for (unsigned i = 0; i < 16; i++)
+        if (h[i] != (uint8_t)"FUJIFILMCCD-RAW "[i]) return false;
+    uint32_t offset = be32(h + 84), length = be32(h + 88);
+    if (offset < sizeof h || offset > card->files[index].size || !length ||
+        length > card->files[index].size - offset) return false;
+    if (kz_read(s, NULL, offset - sizeof h) != offset - sizeof h) return false;
+    s->remaining = length;
+    return true;
+}
 
 // The X-E2 stores a letterboxed JPEG in Exif IFD1. Restrict this fast
 // path to the observed orientation and dimensions. On any mismatch the
@@ -93,7 +116,7 @@ static bool thumbnail(struct kz_decoder *d, struct kz_card *card)
         offset = le32(p);
     }
     if (!xe2 || !start || !size || start > end - 12 || size > end - 12 - start) return false;
-    if (!kz_open(&d->stream, card, d->tile->index) ||
+    if (!open_picture(&d->stream, card, d->tile->index) ||
         kz_read(&d->stream, NULL, start + 12) != start + 12 || size > d->stream.remaining) return false;
     d->stream.remaining = size;
     JDEC jd;
@@ -106,16 +129,20 @@ static bool thumbnail(struct kz_decoder *d, struct kz_card *card)
     return result == JDR_OK || result == JDR_INTR;
 }
 
-bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
-               uint32_t *screen)
+static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
+                   uint32_t *screen, void (*preview_ready)(void))
 {
     JDEC jd;
+    d->panel_order = preview_ready != NULL;
     d->screen = screen;
     d->tile = tile;
     if (!tile->w || !tile->h || tile->x + tile->w > 720 || tile->y + tile->h > 480) return false;
-    if (!tile->detail && tile->w == 162 && tile->h == 108 &&
-        kz_open(&d->stream, card, tile->index) && thumbnail(d, card)) return true;
-    if (!kz_open(&d->stream, card, tile->index) ||
+    if (!tile->detail && (preview_ready || (tile->w == 162 && tile->h == 108)) &&
+        open_picture(&d->stream, card, tile->index) && thumbnail(d, card)) {
+        if (!preview_ready) return true;
+        preview_ready();
+    }
+    if (!open_picture(&d->stream, card, tile->index) ||
         jd_prepare(&jd, input, d->pool, sizeof d->pool, d) != JDR_OK ||
         jd.width > 8192 || jd.height > 8192 || jd.width < tile->w || jd.height < tile->h)
         return false;
@@ -126,4 +153,16 @@ bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image
     coordinates(d->y, tile->h, jd.height >> scale, tile->detail);
     JRESULT result = jd_decomp(&jd, output, (uint8_t)scale);
     return result == JDR_OK || result == JDR_INTR;
+}
+
+bool kz_decode(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
+               uint32_t *screen)
+{
+    return decode(d, card, tile, screen, NULL);
+}
+
+bool kz_panel_photo(struct kz_decoder *d, struct kz_card *card, const struct kz_image *tile,
+                    uint32_t *screen, void (*preview_ready)(void))
+{
+    return preview_ready && decode(d, card, tile, screen, preview_ready);
 }

@@ -12,8 +12,13 @@ On a real X-E2, [a program loaded over USB](docs/development.md) runs the same
 screens over the live picture. Controlling a real photograph remains open.
 
 The [card experiment](docs/development.md#arm-card-experiment) runs Review
-on a sector image of a virtual SD card. Kaizen finds JPEGs and decodes them
+on a sector image of a virtual SD card. Kaizen decodes JPEGs and embedded RAF previews
 on ARM. It can also restore Setup choices after a simulated CPU restart.
+
+The [X-E2 session](docs/development.md#full-x-e2-session) runs Kaizen alongside
+emulated 4.11 firmware. Choose JPEG, RAW or both, let Fuji take a photo, then
+review it through the emulated SD controller. The restart test carries the
+virtual NAND and card into a fresh boot. This build is emulator-only.
 
 ## Start here
 
@@ -30,6 +35,7 @@ make arm                        # Optional Clang cross-compile for ARMv7-R
 make arm-run                    # Optional CPU experiment with Clang, ld.lld and uv
 make review-run                 # Review and Setup with the sample album and Pillow
 make card-run                   # ARM reads FAT32 and decodes JPEGs. Also needs mtools
+make session-run                # Optional full X-E2 test with private local 4.11 inputs
 make verify-firmware FIRMWARE=/path/to/FWUP0004.DAT
 ```
 
