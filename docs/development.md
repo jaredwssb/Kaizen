@@ -267,9 +267,9 @@ Its `.venv/bin/python` needs the reference emulator, Pillow, the X-E2 scene
 and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
-`both`, `brightness`, `restart`, `long`, `preview`, `handoff`, `timers` and
-`native-burst`. Each starts with a fresh virtual board. Fuji continuous
-drive has a separate diagnostic below.
+`both`, `brightness`, `restart`, `long`, `preview`, `handoff`, `timers`,
+`native-burst`, `burst-low` and `burst-high`. Each starts with a fresh
+virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -362,18 +362,22 @@ Full-frame native storage, sensor cold start and physical timing remain open.
 
 ### Fuji continuous drive
 
-Run `make session-run SESSION_MODES="burst-low burst-high"` separately.
+Run `make session-run SESSION_MODES="burst-low burst-high"`.
 The runner selects continuous drive in Fuji's DRIVE menu before launching
-Kaizen and requests the electronic shutter through Fuji option 612. A
-1.75 s hold produced four and ten JPEGs respectively in the reference run.
-The test matches the photo callback count to the files and decodes each one.
+Kaizen and requests the electronic shutter through Fuji option 612. It holds
+the shutter for 1.75 s and again for 0.7 s without restarting the board. The
+reference run saved 7 + 4 JPEGs at the low rate and 13 + 5 at the high rate.
+Kaizen resumed about one second after each release. The test matches the photo
+callback count to the files, decodes each one and checks the newest twelve
+against the grid.
 
-**Open issue.** After release, Fuji can leave bit 3 at `0xcd3e78` set even
-after the files close. A stock-only trial also left this bit set. The runner
-reports `OPEN` and leaves Kaizen waiting. It attaches the idle SD medium to
-a fresh board and checks the grid against the JPEGs. A passing grid check
-establishes card recovery only. An uninterrupted return to shooting requires
-the separate continuous-drive return check to pass.
+Fuji runs face detection on every continuous frame and answers its request
+only after the last one completes. The virtual detector has to declare a
+result, so the reference tools must pass the still profile's empty (zero
+faces) result to the board. Without it, bit 3 at `0xcd3e78` stays set after
+release and Kaizen keeps waiting. That was a fault in the emulator setup, not
+in Fuji or Kaizen. The 18.6 ms detector latency was measured on an X-E2S.
+Frame counts and return times on a physical X-E2 remain unmeasured.
 
 ## Independent ARM execution
 

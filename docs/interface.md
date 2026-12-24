@@ -80,9 +80,9 @@ Fuji's software takes the photos for now. Kaizen's own pipeline replaces it late
 The emulator saves single shots in JPEG, RAW and RAW+JPEG and can switch
 formats between shots. Time and Bulb exposures through five seconds return
 to Shoot. The native burst test delivers 360 × 240 TIFFs to the host at
-3 or 7 fps and returns to Shoot. Fuji continuous drive saves full-size JPEGs,
-but Fuji can leave a request pending after release. The emulator can review
-those files on a fresh boot. Physical capture remains untested.
+3 or 7 fps and returns to Shoot. Fuji continuous drive saves full-size JPEGs
+and returns to Shoot about a second after release, ready for the next burst.
+Physical capture remains untested.
 
 ISO and timer reach the photo as Fuji's own settings. The emulator build corrects
 the initial countdown tick for both delays. The photo engine takes the same values as the live picture, and Kaizen puts them in just before

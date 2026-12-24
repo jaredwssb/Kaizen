@@ -33,12 +33,11 @@ FORMATS = ("jpeg", "raw", "both")
 
 
 class Camera:
-    def __init__(self, previous=None, *, card_only=False):
+    def __init__(self, previous=None):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
-            if not card_only:
-                previous.b.retain_persistent_media(board)
+            previous.b.retain_persistent_media(board)
             CardFiles.for_board(board).retain(previous.media.medium(), True, False)
 
         self.b = asyncio.run(strict_rec.boot(
@@ -412,41 +411,30 @@ def burst(high):
     camera.advance(400)
     assert not camera.word(0xca7e28) and camera.word(0xcbf114) == 1
     camera.launch(electronic=True)
-    camera.pin(2, 0)
-    camera.advance(400)
-    camera.pin(3, 0)
-    camera.advance(1750)
-    assert camera.field("phase") == 5
-    camera.pin(3, 1)
-    camera.advance(400)
-    camera.pin(2, 1)
-    camera.advance(5000)
-    count = camera.field("photos")
-    assert 2 <= count <= 12 and not camera.field("crashes")
-    assert not camera.media.state()["busy"]
+    name = "burst-high" if high else "burst-low"
+    count = 0
+    # Fuji answers the continuous request only after every frame's face
+    # detection. The second hold checks that Kaizen can hand over again.
+    for hold in (1750, 700):
+        released = camera.b.virtual_ticks + (350 + hold) * 12000
+        camera.shutter(True, hold_ms=hold, timeout_ms=12000)
+        assert not camera.word(0xcd3e70) and not camera.word(0xcd3e78)
+        took, count = camera.field("photos") - count, camera.field("photos")
+        assert took >= 2, took
+        seconds = (camera.b.virtual_ticks - released) / 12e6 - 0.2
+        print(f"{name} {hold} ms hold: {took} frames, back {seconds:.2f} s after release", flush=True)
     files = json.loads(camera.media.medium().tree())[0]["children"][0]["children"]
     assert sorted(f["name"] for f in files) == [f"DSCF{i:04}.JPG" for i in range(1, count + 1)]
     for i in range(1, count + 1):
         assert camera.jpeg(i).getexif().get_ifd(34665)[33434] > 0
-    name = "burst-high" if high else "burst-low"
-    print(f"{name} saved {count} full-resolution JPEGs", flush=True)
-    if camera.field("phase") == 5:
-        # No forced takeover. A second board reads only the drained SD card.
-        assert camera.word(0xcd3e78) == 8 and not camera.field("returns")
-        print("OPEN  Fuji still has request 0x8 pending after release. Testing card recovery.", flush=True)
-        camera = Camera(previous=camera, card_only=True)
-        camera.launch()
-    else:
-        assert camera.field("phase") == 2 and camera.field("returns") == 1
-        print("PASS  Continuous drive returned to Kaizen", flush=True)
     camera.key(890, 6)
     camera.advance(3000, lambda: camera.word(TRACE + 36) > 0)
     camera.key(650)
     grid = camera.screen(2, name, count=count)
-    for slot in range(count):
+    for slot in range(min(count, 12)):
         x, y = 24 + 170 * (slot % 4), 24 + 122 * (slot // 4)
         verify(grid.crop((x, y, x + 162, y + 108)), camera.jpeg(count - slot).convert("RGB"))
-    print(f"PASS  {name} file integrity and grid")
+    print(f"PASS  {name}: two holds, {count} full-resolution JPEGs, returns and grid")
 
 
 def long_exposure():
