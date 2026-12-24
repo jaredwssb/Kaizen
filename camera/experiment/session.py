@@ -8,7 +8,9 @@ import json
 from io import BytesIO
 from pathlib import Path
 import struct
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageChops, ImageStat
 
@@ -30,19 +32,24 @@ from tools.verify_sd_boot_v1_emulator import hold_contacts
 FID = "xe2-411"
 TRACE = 0x395400
 FORMATS = ("jpeg", "raw", "both")
+SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), range(1, 16)))
 
 
 class Camera:
-    def __init__(self, previous=None, *, continuous=False):
+    def __init__(self, previous=None, *, continuous=False, free_clusters=None):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
             previous.b.retain_persistent_media(board)
             CardFiles.for_board(board).retain(previous.media.medium(), True, False)
 
+        def fill(board):
+            card = CardFiles.for_board(board)
+            card.retain(filled(card.medium(), free_clusters), True, False)
+
         self.b = asyncio.run(strict_rec.boot(
             doc, prepare(FID), {}, stock_card=True, card_present=True,
-            cold_observer=restore if previous else None,
+            cold_observer=restore if previous else fill if free_clusters else None,
             option_overlay_id=recipe.still_option_overlay_id, instruction_limit=1_200_000_000,
             # Continuous drive waits for a face result on every frame. A single
             # electronic shot stalls if the virtual detector gives one early.
@@ -105,10 +112,10 @@ class Camera:
         self.b.write_memory(kaizen.HOME, (OUT / "resident.bin").read_bytes())
         self.b.write_memory(0x620000, bytes(0x2000))
         state = bytearray(kaizen.STATE_BYTES)
-        struct.pack_into("<4I", state, 0, 0x4b5a4e52, 0, 3000, 1)
+        struct.pack_into("<4I", state, 0, 0x4b5a4e52, 0, 3000, 0)
         struct.pack_into("<I", state, 0xc8 + 4 * kaizen.UI.index("stay"), 1)
         self.b.write_memory(kaizen.STATE, bytes(state))
-        self.b.write_memory(TRACE, bytes(76))
+        self.b.write_memory(TRACE, bytes(92))
         self.b.write_memory(0x391000, (OUT / "launch.bin").read_bytes())
         self.b.write_memory(0x393000, struct.pack("<2I", electronic, 0))
         branch = 0xea000000 | (((0x391000 - 0xf9ecf4 - 8) >> 2) & 0xffffff)
@@ -116,9 +123,31 @@ class Camera:
         self.pin(2, 0)
         self.advance(150)
         self.pin(2, 1)
-        self.advance(1500)
-        assert self.word(0x393004) == 100 and self.field("phase") == 2
+        # Kaizen's task waits. The half-press and the settings make Fuji set up live view again.
+        self.advance(600)
+        self.b.write_memory(kaizen.STATE + 4 * kaizen.FIELDS.index("go"), struct.pack("<I", 1))
+        self.advance(900)
+        assert self.word(0x393004) == 100 and self.field("phase") == 2 and self.field("look")
         assert self.word(0xf9ecf4) == 0xeaffff23
+
+    def mean_y(self):
+        """Both Y samples of each pair in the live picture, not what Kaizen says about it."""
+        frame = self.b.read_memory(self.word(0xc7c180) & 0x3ffffff0, 720 * 480 * 2)
+        return (sum(frame[::4]) + sum(frame[1::4])) / (720 * 480)
+
+    def live_frames(self, ms):
+        """How many different sensor frames reach the live picture."""
+        seen = set()
+        for _ in range(ms // 10):
+            self.advance(10)
+            for bank in json.loads(self.b.native.device_states("image-output-channel")):
+                seen.add((bank[0] if isinstance(bank, list) else bank)["source_frame"])
+        return len(seen - {None})
+
+    def speed(self, speed):
+        self.b.session.set_position("shutter_speed_dial", speed)
+        self.advance(1000)
+        assert self.field("speed") == SPEEDS[speed] and self.field("phase") == 2
 
     def quick_menu(self, row):
         self.pin(5, 0, 4)
@@ -233,12 +262,11 @@ def handoff():
     camera.dial(-2)  # Silver
     camera.key(100)
     assert camera.field("committed") == 5
-    # During refresh, just before refresh, and after it has finished.
-    for number, (speed, delay, phase) in enumerate((("125", 450, 5), ("60", 300, 2),
-                                                   ("125", 850, 2)), 1):
+    # Right after a turn of the dial, and once the live picture has followed.
+    for number, (speed, delay) in enumerate((("125", 30), ("60", 300), ("125", 850)), 1):
         camera.b.session.set_position("shutter_speed_dial", speed)
         camera.advance(delay)
-        assert camera.field("phase") == phase
+        assert camera.field("phase") == 2 and camera.field("returns") == number - 1
         camera.shutter(True)
         assert camera.field("photos") == number and camera.field("committed") == 5
         picture = camera.jpeg(number)
@@ -247,7 +275,19 @@ def handoff():
         assert not ImageChops.difference(red, green).getbbox()
         assert not ImageChops.difference(red, blue).getbbox()
         assert ImageStat.Stat(green).stddev[0] > 5
-    print("PASS  Silver reaches every JPEG before, during and after preview handoff")
+    # The same from Kaizen's own still, although Fuji is set to the mechanical shutter.
+    data = Stills(camera).take(4)
+    assert Image.open(BytesIO(data)).getexif().get_ifd(34665)[65000] == 5
+    camera.key(890, 6)
+    photo = camera.screen(1, "silver-still", count=4)
+    camera.key(100)
+    detail = camera.screen(3, "silver-detail", count=4)
+    for shown in (photo, detail):
+        red, green, blue = shown.split()
+        assert not ImageChops.difference(red, green).getbbox()
+        assert not ImageChops.difference(red, blue).getbbox()
+        assert ImageStat.Stat(green).stddev[0] > 5
+    print("PASS  Silver reaches Fuji's JPEGs at any time after the dial, and Kaizen's still")
 
 
 def timers():
@@ -273,56 +313,44 @@ def timers():
 
 
 def preview():
+    """The live picture follows the dial and the ISO without Fuji. Its photo has the same settings."""
     camera = Camera()
     camera.launch()
+    returned = camera.field("returns")
 
-    def mean_y():
-        # Read both Y samples in each YYCbCr pair. Sensor settings alone do
-        # not establish that the displayed buffer has changed.
-        address = camera.word(0xc7c180) & 0x3ffffff0
-        frame = camera.b.read_memory(address, 720 * 480 * 2)
-        mean = (sum(frame[::4]) + sum(frame[1::4])) / (720 * 480)
+    def shown(label):
+        camera.advance(900)
+        mean = camera.mean_y()
         assert abs(mean - camera.field("luma")) < 5
-        return mean
-
-    def refreshed(previous, label):
-        camera.advance(4000, lambda: camera.field("phase") == 2 and camera.field("returns") > previous)
-        camera.advance(250)
-        assert camera.field("returns") == previous + 1 and not camera.field("trouble")
-        assert not camera.field("crashes") and not camera.field("unrestored")
-        mean = mean_y()
+        assert camera.field("returns") == returned and not camera.field("trouble")
         print(f"{label}, mean Y {mean:.1f}", flush=True)
         return mean
 
-    # Pass through 1/250 without stopping. Only the final detent should
-    # cause a handoff. The shutter stays up until the final capture.
-    returned = camera.field("returns")
+    # Pass through 1/250 without stopping.
     camera.b.session.set_position("shutter_speed_dial", "250")
     camera.advance(120)
     camera.b.session.set_position("shutter_speed_dial", "125")
-    mid = refreshed(returned, "1/125 ISO 200")
+    mid = shown("1/125 ISO 200")
     camera.b.session.set_position("shutter_speed_dial", "1000")
-    dark = refreshed(returned + 1, "1/1000 ISO 200")
+    dark = shown("1/1000 ISO 200")
     camera.b.session.set_position("shutter_speed_dial", "60")
-    light = refreshed(returned + 2, "1/60 ISO 200")
+    light = shown("1/60 ISO 200")
     assert dark + 10 < mid < light - 10
 
     for confirm in (False, True):
         camera.quick_menu(1)
         camera.dial(2)
         assert camera.field("iso") == 3 and camera.field("iso_kept") == 1
+        assert shown("1/60, trying ISO 800") > light + 15
         camera.key(100 if confirm else 650)
-        if not confirm:
-            camera.advance(550)
-            assert camera.field("returns") == returned + 3 and camera.field("iso") == 1
-            assert abs(mean_y() - light) < 2
-    bright = refreshed(returned + 3, "1/60 ISO 800")
-    assert bright > light + 15 and camera.field("iso_kept") == 3
+        kept = shown("After OK" if confirm else "After BACK")
+        assert camera.field("iso") == camera.field("iso_kept") == (3 if confirm else 1)
+        assert kept > light + 15 if confirm else abs(kept - light) < 2
     assert "DSCF" not in camera.media.medium().tree()
     camera.shutter(True)
     tags = camera.jpeg(1).getexif().get_ifd(34665)
     assert tags[34855] == 800 and abs(float(tags[33434]) - 1 / 60) < 0.001
-    print("PASS  Live pixels follow shutter and confirmed ISO, cancel leaves ISO alone, capture agrees")
+    print("PASS  Live pixels follow shutter and ISO, cancel leaves ISO alone, capture agrees")
 
 
 def native_burst():
@@ -410,6 +438,261 @@ def electronic():
         shot = camera.jpeg(number).getexif().get_ifd(34665)[33434]
         assert abs(float(shot) * int(speed) - 1) < 0.04, shot
     print("PASS  Electronic shutter saves single shots at 1/125, 1/4000 and 1/60")
+
+
+class Stills:
+    """Photos that Kaizen takes itself. TRACE 19 turns them on."""
+    def __init__(self, camera):
+        self.camera = camera
+        self.stored = 0
+        self.native(True)
+
+    def native(self, on):
+        self.camera.b.write_memory(TRACE + 76, struct.pack("<I", on))
+
+    def press(self, hold_ms=100):
+        for pin, level in ((2, 0), (3, 0)):
+            self.camera.pin(pin, level)
+            self.camera.advance(hold_ms)
+        self.camera.pin(3, 1)
+        self.camera.pin(2, 1)
+
+    def take(self, number, timeout_ms=9000):
+        camera, returned = self.camera, self.camera.field("returns")
+        photos = camera.field("photos")
+        self.press()
+        camera.advance(timeout_ms, lambda: camera.field("phase") == 2 and camera.field("returns") > returned)
+        camera.advance(200)
+        self.stored += 1
+        assert camera.word(TRACE + 84) == 0 and camera.word(TRACE + 80) == self.stored, "still failed"
+        assert camera.field("photos") == photos and not camera.media.state()["busy"], "Fuji took one too"
+        assert not camera.field("crashes") and not camera.field("unrestored") and not camera.field("trouble")
+        return camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.DNG")
+
+
+def developed(data):
+    """What an independent RAW reader makes of a DNG or RAF: its mosaic inside the picture, and its Exif."""
+    import numpy
+    import rawpy
+    with rawpy.imread(BytesIO(data)) as raw:
+        assert raw.raw_image.shape[1] == 4992
+        rows = raw.raw_image[16:16 + 3264, 24:24 + 4896].astype(numpy.int32)
+        return rows, raw.raw_pattern.tolist(), raw.camera_whitebalance, raw.rgb_xyz_matrix.tolist()
+
+
+def still():
+    """Compare Kaizen's own frames with Fuji's RAW of the same scene and exposure."""
+    import numpy
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.setup("raw")
+    for number, speed in ((1, "125"), (3, "1000"), (5, "15")):
+        stills.native(False)
+        camera.speed(speed)
+        camera.shutter(True)
+        fuji = camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.RAF")
+        stills.native(True)
+        data = stills.take(number + 1)
+        assert len(data) == 34282496
+        (ours, pattern, white, matrix), (theirs, *same) = developed(data), developed(fuji)
+        different = int((ours != theirs).sum())
+        assert pattern == same[0] and matrix == same[2]
+        tags = Image.open(BytesIO(data)).getexif().get_ifd(34665)
+        assert tags[34855] == 200 and abs(float(tags[33434]) * int(speed) - 1) < 0.05, tags
+        print(f"1/{speed}: {different} of {ours.size} samples differ from Fuji's RAW, "
+              f"live view after {camera.word(TRACE + 88)} ms", flush=True)
+        assert not different
+        # Kaizen keeps the white balance and the brightness of its live picture.
+        gains = [[round(302 * w[i] / w[1]) for i in (0, 2)] for w in (white, same[1])]
+        small = numpy.frombuffer(data, "u1", 816 * 544 * 3, 1024).reshape(-1, 3)
+        small = (small * (0.299, 0.587, 0.114)).sum(1).mean()
+        print(f"  White balance {gains[0]}, Fuji's {gains[1]}. Mean Y {small:.1f}, live {camera.mean_y():.1f}")
+        assert abs(small - camera.mean_y()) < 8
+    print("PASS  Kaizen's full frames are Fuji's, sample for sample, and share its numbering")
+
+
+def still_review():
+    """A still next to Fuji's JPEG with the same look: single photo, grid and 100 % crop."""
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.speed("30")
+    data = stills.take(1)
+    stills.native(False)
+    camera.shutter(True)
+    fuji = camera.jpeg(2).convert("RGB")
+    camera.key(890, 6)
+    camera.screen(1, "still-newest", count=2)
+    camera.dial(1)
+    photo = camera.screen(1, "still-photo", count=2)
+    verify(photo, fuji)
+    print(f"Preview after {camera.word(TRACE + 32)} sector requests", flush=True)
+    camera.key(100)
+    detail = camera.screen(3, "still-detail", count=2)
+    print(f"100 % after {camera.word(TRACE + 32)} sector requests", flush=True)
+    verify(detail, fuji, detail=True)
+    camera.key(650)
+    camera.screen(1, "still-again", count=2)
+    camera.key(650)
+    grid = camera.screen(2, "still-grid", count=2)
+    for slot in range(2):
+        verify(grid.crop((24 + 170 * slot, 24, 186 + 170 * slot, 132)), fuji)
+    camera.shutter(False)
+    assert camera.media.medium().read("DCIM/100_FUJI/DSCF0001.DNG") == data
+    print("PASS  Review shows Kaizen's stills like Fuji's JPEG of the same light")
+
+
+def still_press():
+    """The self-timer, a dark and a bright setting, and a press while a file is being stored."""
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.speed("125")
+    # Live view has to run again before the file is stored.
+    luma = camera.mean_y()
+    stills.press()
+    camera.advance(2000, lambda: camera.word(TRACE + 88) > 0)
+    camera.advance(100)
+    frames = camera.live_frames(300)
+    print(f"{frames} sensor frames of live view while the still is developed", flush=True)
+    assert frames > 5 and abs(camera.mean_y() - luma) < 2
+    assert camera.field("phase") == 2 and not camera.word(TRACE + 80)
+    # A second press now waits for Fuji, which takes that photo itself.
+    returned = camera.field("returns")
+    stills.press(60)
+    camera.advance(12000, lambda: camera.field("phase") == 2 and camera.field("returns") > returned)
+    camera.advance(200)
+    stills.stored += 1
+    paths = camera.media.medium().tree()
+    names = sorted(name for name in ("DSCF0001.DNG", "DSCF0002.JPG", "DSCF0003") if name in paths)
+    print("Files after a second press", names, flush=True)
+    assert names == ["DSCF0001.DNG", "DSCF0002.JPG"] and camera.field("photos") == 1
+    camera.jpeg(2)
+
+    camera.quick_menu(2)
+    camera.dial(1)
+    camera.key(100)
+    assert camera.field("timer_kept") == 1
+    start = camera.b.virtual_ticks
+    stills.take(3)
+    print(f"Self-timer: live view back {camera.word(TRACE + 88)} ms after the press", flush=True)
+    assert 2200 < camera.word(TRACE + 88) < 2400 and camera.b.virtual_ticks > start + 2 * 12_000_000
+    # BACK stops the timer. Nothing is stored or handed over.
+    returned = camera.field("returns")
+    stills.press()
+    camera.advance(500)
+    camera.key(650)
+    camera.advance(3000)
+    assert camera.word(TRACE + 80) == stills.stored and camera.field("returns") == returned
+    assert "DSCF0004" not in camera.media.medium().tree() and camera.field("phase") == 2
+    print("PASS  Live view during development, second press, self-timer and its cancel")
+
+
+def still_card():
+    """Stills in a row, at the highest ISO and across a restart."""
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.speed("125")
+    files = {n: stills.take(n) for n in (1, 2, 3)}
+    camera.quick_menu(1)
+    camera.dial(5)
+    camera.key(100)
+    camera.advance(900)
+    assert camera.field("iso_kept") == 6
+    files[4] = stills.take(4)
+    tags = Image.open(BytesIO(files[4])).getexif()
+    print(f"ISO {tags.get_ifd(34665)[34855]}, BaselineExposure {float(tags[50730])}", flush=True)
+    assert tags.get_ifd(34665)[34855] == 6400 and 1.4 < float(tags[50730]) < 1.6
+    dates = [Image.open(BytesIO(data)).getexif()[306] for data in files.values()]
+    assert dates == sorted(dates) and all(date[:2] == "20" for date in dates), dates
+    check_card(camera.media.medium())
+
+    camera.pin(9, 0, 2)  # Fn2 exits Kaizen.
+    camera.advance(120)
+    camera.pin(9, 1, 2)
+    camera.advance(1300)
+    assert camera.field("phase") == 3
+    strict_rec.stock_power_off(camera.b, firmware_document(registry.load(FID)), on_progress=lambda _: None)
+    fresh = Camera(previous=camera)
+    fresh.launch(electronic=True)
+    again = Stills(fresh)
+    files[5] = again.take(5)
+    medium = fresh.media.medium()
+    assert all(medium.read(f"DCIM/100_FUJI/DSCF{n:04}.DNG") == data for n, data in files.items())
+    check_card(medium)
+    print("PASS  Five stills in one sequence, highest ISO, restart and a clean file system")
+
+
+def filled(medium, free):
+    """The empty card with all but a few clusters taken. They belong to no file."""
+    sectors = medium.sparse_sectors()
+    start, = struct.unpack_from("<I", sectors[0], 454)
+    boot = sectors[start]
+    reserved, copies = struct.unpack_from("<H", boot, 14)[0], boot[16]
+    size, = struct.unpack_from("<I", boot, 36)
+    table = bytearray(b"\xff\xff\xff\x0f" * (128 * size))
+    for sector in range(size):
+        old = sectors.get(start + reserved + sector)
+        for i in range(128 if old else 0):
+            if any(old[4 * i:4 * i + 4]):
+                table[512 * sector + 4 * i:512 * sector + 4 * i + 4] = old[4 * i:4 * i + 4]
+    table[4 * 100:4 * (100 + free)] = bytes(4 * free)
+    for copy in range(copies):
+        medium.write_sectors(start + reserved + copy * size, bytes(table))
+    return medium
+
+
+def still_failure():
+    """No frame from the sensor, then a card without room for one."""
+    camera = Camera(free_clusters=600)
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.speed("125")
+    # Take the write that turns RAW on out of the loaded code: the store to
+    # +4 after the one to +0x350. The base register is +4 itself.
+    code = struct.unpack("<14784I", camera.b.read_memory(kaizen.HOME, 59136))
+    found = [i for i, word in enumerate(code) if word & 0x0ff00fff == 0x05800000 and any(
+        old & 0x0fff0fff == 0x0580034c | word & 0xf0000 for old in code[max(i - 12, 0):i])]
+    assert len(found) == 1, found
+    at, luma = kaizen.HOME + 4 * found[0], camera.mean_y()
+
+    def failed(failure, returns):
+        stills.press()
+        camera.advance(3000)
+        assert camera.word(TRACE + 84) == failure and not camera.word(TRACE + 80)
+        assert camera.field("phase") == 2 and camera.field("returns") == returns
+        assert not camera.field("crashes") and abs(camera.mean_y() - luma) < 2 and camera.live_frames(200) > 3
+        print(f"Failure {failure}: live view after {camera.word(TRACE + 88)} ms", flush=True)
+
+    camera.b.write_memory(at, struct.pack("<I", 0xe1a00000))
+    failed(4, 0)
+    camera.b.write_memory(at, struct.pack("<I", code[found[0]]))
+    failed(5, 1)
+    assert "DSCF" not in str(camera.media.medium().tree())
+    # What is left has room for Fuji's JPEG.
+    stills.native(False)
+    camera.shutter(True)
+    camera.jpeg(2)
+    print("PASS  Live view returns without a frame and with a full card, and no empty file stays")
+
+
+def check_card(medium):
+    """The file system as macOS sees it. The image has holes, so it takes little room."""
+    sectors = medium.sparse_sectors()
+    start, length = struct.unpack_from("<2I", sectors[0], 454)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "card.img"
+        with path.open("wb") as image:
+            image.truncate(length * 512)
+            for sector, data in sectors.items():
+                if sector >= start:
+                    image.seek((sector - start) * 512)
+                    image.write(data)
+        check = subprocess.run(["/sbin/fsck_msdos", "-n", path], capture_output=True, text=True)
+    print(*check.stdout.strip().splitlines(), sep="\n  ", flush=True)
+    assert not check.returncode, check.stdout + check.stderr
 
 
 def burst(high):
@@ -600,6 +883,16 @@ if __name__ == "__main__":
             burst(mode == "burst-high")
         elif mode == "electronic":
             electronic()
+        elif mode == "still":
+            still()
+        elif mode == "still-review":
+            still_review()
+        elif mode == "still-press":
+            still_press()
+        elif mode == "still-card":
+            still_card()
+        elif mode == "still-failure":
+            still_failure()
         elif mode == "long":
             long_exposure()
         elif mode == "restart":

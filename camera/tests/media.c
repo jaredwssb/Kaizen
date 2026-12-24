@@ -71,9 +71,9 @@ int test_media(void)
     memset(blocks[6], 2, 512);
     struct kz_card c;
     assert(kz_scan(&c, sector, NULL, SECTORS));
-    assert(c.count == 4 && c.files[0].number == 1000004 && c.files[0].raf);
-    assert(!c.files[1].raf && c.files[1].first == 6);
-    assert(!c.files[3].raf && c.files[3].first == 5);
+    assert(c.count == 4 && c.files[0].number == 1000004 && c.files[0].kind == KZ_RAF);
+    assert(c.files[1].kind == KZ_JPG && c.files[1].first == 6);
+    assert(c.files[3].kind == KZ_JPG && c.files[3].first == 5);
     struct kz_stream stream;
     uint8_t data[32];
     assert(!kz_open(&stream, &c, 4));
@@ -81,7 +81,15 @@ int test_media(void)
     assert(kz_read(&stream, NULL, 508) == 508);
     assert(kz_read(&stream, data, 32) == 12 && data[3] == 1 && data[4] == 2 && data[11] == 2);
     assert(!kz_read(&stream, data, 1));
+    // Skipping ends where reading does, on every side of the cluster's end.
+    for (unsigned n = 0; n <= 520; n++) {
+        assert(kz_open(&stream, &c, 3) && kz_read(&stream, NULL, n / 3) == n / 3);
+        assert(kz_skip(&stream, n - n / 3) && stream.remaining == 520 - n);
+        assert(kz_read(&stream, data, 1) == (n < 520) && (n == 520 || data[0] == (n < 512 ? 1 : 2)));
+    }
+    assert(kz_open(&stream, &c, 3) && !kz_skip(&stream, 521) && stream.remaining == 520);
     put(fat + 5 * 4, 0x0ffffff7);
+    assert(kz_open(&stream, &c, 3) && !kz_skip(&stream, 513));
     assert(kz_open(&stream, &c, 3) && kz_read(&stream, NULL, 520) == 512);
     assert(!kz_scan(&c, sector, NULL, SECTORS - 1) && !c.count);
     put(boot + 36, UINT32_MAX);

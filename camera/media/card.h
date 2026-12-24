@@ -6,7 +6,8 @@
 // Read-only FAT32, short DCF names. Keep the highest numbered 256 exposures.
 enum { KZ_SECTOR = 512, KZ_ALBUM = 256 };
 typedef bool (*kz_read_block)(void *, uint32_t, uint8_t *);
-struct kz_file { uint32_t number, first, size; bool raf; };
+enum kz_kind { KZ_JPG, KZ_RAF, KZ_DNG };
+struct kz_file { uint32_t number, first, size; enum kz_kind kind; };
 struct kz_card {
     kz_read_block read;
     void *device;
@@ -22,4 +23,6 @@ struct kz_stream {
 bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t sectors);
 bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index);
 unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n);
+// Follows the file's clusters without reading what is in between.
+bool kz_skip(struct kz_stream *s, uint32_t n);
 #endif

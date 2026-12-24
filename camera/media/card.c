@@ -32,24 +32,24 @@ static unsigned digits(const uint8_t *p, unsigned n)
     return value;
 }
 
-static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t size, bool raf)
+static void insert(struct kz_card *c, uint32_t number, uint32_t first, uint32_t size, enum kz_kind kind)
 {
     unsigned i = 0;
     while (i < c->count && c->files[i].number > number) i++;
     if (i == KZ_ALBUM) return;
     if (i < c->count && c->files[i].number == number) {
         // RAW+JPEG is one exposure. Prefer the finished JPEG in either directory order.
-        if (c->files[i].raf && !raf) c->files[i] = (struct kz_file){number, first, size, false};
+        if (kind == KZ_JPG && c->files[i].kind != KZ_JPG) c->files[i] = (struct kz_file){number, first, size, kind};
         return;
     }
     if (c->count < KZ_ALBUM) c->count++;
     for (unsigned j = c->count - 1; j > i; j--) {
-        c->files[j].raf = c->files[j-1].raf;
+        c->files[j].kind = c->files[j-1].kind;
         c->files[j].first = c->files[j-1].first;
         c->files[j].size = c->files[j-1].size;
         c->files[j].number = c->files[j-1].number;
     }
-    c->files[i] = (struct kz_file){number, first, size, raf};
+    c->files[i] = (struct kz_file){number, first, size, kind};
 }
 
 // Only descend through root, DCIM and numbered camera folders. A shared
@@ -72,11 +72,11 @@ static bool directory(struct kz_card *c, uint32_t cluster, unsigned depth, unsig
                     unsigned id = digits(e, 3);
                     if ((!depth && match(e, "DCIM       ")) || (depth == 1 && id >= 100))
                         if (!directory(c, first, depth + 1, id)) return false;
-                } else if (depth == 2 && (match(e + 8, "JPG") || match(e + 8, "RAF"))) {
+                } else if (depth == 2 && (match(e + 8, "JPG") || match(e + 8, "RAF") || match(e + 8, "DNG"))) {
                     unsigned id = digits(e + 4, 4);
                     uint32_t size = dword(e + 28);
                     if (id && size && size <= 64u * 1024 * 1024)
-                        insert(c, folder * 10000 + id, first, size, e[8] == 'R');
+                        insert(c, folder * 10000 + id, first, size, e[8] == 'R' ? KZ_RAF : e[8] == 'D' ? KZ_DNG : KZ_JPG);
                 }
             }
         }
@@ -160,4 +160,31 @@ unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n)
         s->remaining -= take;
     }
     return done;
+}
+
+bool kz_skip(struct kz_stream *s, uint32_t n)
+{
+    struct kz_card *c = s->card;
+    uint32_t here = KZ_SECTOR - s->pos, table = UINT32_MAX;
+    if (n > s->remaining) return false;
+    if (n <= here) {
+        s->pos += n;
+        s->remaining -= n;
+        return true;
+    }
+    n -= here;
+    s->remaining -= here + n / KZ_SECTOR * KZ_SECTOR;
+    s->pos = KZ_SECTOR;
+    s->sector += n / KZ_SECTOR;
+    // The stream's block is used up, so it holds the part of the FAT meanwhile.
+    for (; s->sector > c->per_cluster; s->sector -= c->per_cluster) {
+        if (!valid(c, s->cluster)) return false;
+        if (table != s->cluster / 128) {
+            table = s->cluster / 128;
+            if (!c->read(c->device, c->fat + table, s->block)) return false;
+        }
+        s->cluster = dword(s->block + s->cluster % 128 * 4) & 0x0fffffffu;
+    }
+    n %= KZ_SECTOR;
+    return kz_read(s, 0, n) == n;
 }

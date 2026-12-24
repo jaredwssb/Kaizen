@@ -5,10 +5,10 @@ PYTHON ?= python3
 CLANG ?= clang
 OUT := build/kaizen
 SOURCES := camera/xe2/input.c camera/menu.c camera/strip.c camera/views.c
-TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c camera/tests/views.c camera/tests/media.c
+TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c camera/tests/views.c camera/tests/media.c camera/tests/dng.c
 HEADER := $(OUT)/xe2_keys.generated.h
 COMMON := -std=c11 -Wall -Wextra -Werror -pedantic -Icamera -I$(OUT)
-HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS) camera/media/card.c camera/media/preferences.c)
+HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS) camera/media/card.c camera/media/preferences.c camera/media/dng.c)
 ARM_OBJECTS := $(patsubst camera/%.c,$(OUT)/arm/%.o,$(SOURCES))
 
 .PHONY: check test arm arm-run demo verify-firmware clean help
@@ -111,7 +111,7 @@ help:
 review-run: $(OUT)/arm/kaizen.elf
 	$(UV) run --no-project camera/experiment/review.py $<
 
-MEDIA := media/card media/preferences media/jpeg media/tjpgd/tjpgd
+MEDIA := media/card media/preferences media/dng media/jpeg media/tjpgd/tjpgd
 MEDIA_OBJECTS := $(addprefix $(OUT)/arm/,$(addsuffix .o,$(MEDIA))) $(OUT)/arm/experiment/card_guest.o
 $(OUT)/arm/experiment/card_guest.o: camera/experiment/guest.c Makefile $(HEADER)
 	@mkdir -p $(@D)
@@ -129,7 +129,8 @@ card-run: $(OUT)/arm/card.elf
 # Full 4.11 rehearsal requires the separate local reference checkout and its inputs.
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
-SESSION_MODES ?= jpeg raw both sequence brightness restart long preview handoff timers native-burst electronic burst-low burst-high
+SESSION_MODES ?= jpeg raw both sequence brightness restart long preview handoff timers native-burst electronic burst-low burst-high \
+	still still-review still-press still-card still-failure
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)

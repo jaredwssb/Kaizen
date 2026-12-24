@@ -9,7 +9,8 @@ enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
        KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
        KZ_BRIGHTNESS = 0x4b5a0200 };                        /* + the picture's average, 1 to 255 */
 enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED, KZ_AWAY /* until the photo is taken */ };
-enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER, KZ_SETUP_CHANGED };
+enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER, KZ_SETUP_CHANGED,
+                 KZ_STORING /* a still of its own */ };
 
 /* At a fixed place, uncached: the host reads it in every phase, through Fuji or Kaizen. */
 struct kz_state {
@@ -198,6 +199,19 @@ static uint32_t since(uint32_t ms, uint32_t part)
     return (now.ms - ms) * now.per_ms + now.part - part;
 }
 
+#ifdef KZ_XE2_EMULATOR
+/* The camera goes on showing frames without software. The emulated output waits after each one. */
+static void picture_seen(uint32_t ms)
+{
+    static uint32_t last;
+    if (ms - last < 5)
+        return;
+    last = ms;
+    for (uint32_t bank = 0xfff12000; bank <= 0xfff13000; bank += 0x1000)
+        if (REG(bank) == 0x10001) REG(bank + 0xd4) = 1;
+}
+#endif
+
 __attribute__((used)) void kz_loop(void)
 {
     enum kz_reason why = 0;     /* to leave, once the buttons are up and the host has its answer */
@@ -211,7 +225,17 @@ __attribute__((used)) void kz_loop(void)
             why = KZ_ASKED;
             since_ms = began;
         }
-        if (STATE->ui && !why) {
+#ifdef KZ_XE2_EMULATOR
+        picture_seen(tick(&now));
+        bool still_busy = STATE->ui && !why && still_step(&ui, &exposure, tick(&now));
+        if (still_busy && still.state == STILL_DONE) {
+            why = KZ_STORING;
+            since_ms = now.ms;
+        }
+#else
+        const bool still_busy = false;
+#endif
+        if (STATE->ui && !why && !still_busy) {
             uint32_t ms = tick(&now), from = now.part, took;
             if (ui_step(&ui, ms)) {
                 why = ui.shutter ? KZ_SHUTTER : KZ_BUTTON;
@@ -223,14 +247,7 @@ __attribute__((used)) void kz_loop(void)
                 why = KZ_SHUTTER;
                 since_ms = tick(&now);
             }
-            // The emulated sensor keeps running, but Fuji has to publish the
-            // next live buffer. Let a dial sweep settle before handing back.
-            bool refresh = ui.views.view == KZ_LIVE && ui.menu.mode == KZ_SHOOTING &&
-                           !ui.opening && !ui_buttons() &&
-                           (ui.menu.committed[KZ_ISO] != ui.iso ||
-                            (ui.initial_speed != ui.dials.speed && ms - ui.turned_at >= 350));
-            if (!why && (refresh || ui.views.kept.files != ui.files ||
-                         ui.views.kept.brightness != ui.brightness)) {
+            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness)) {
                 why = KZ_SETUP_CHANGED;
                 since_ms = ms;
             }
@@ -243,7 +260,7 @@ __attribute__((used)) void kz_loop(void)
         exposure.most = LIGHT_ANY;
         if (STATE->ui)
             ui_light(&ui, &exposure.least, &exposure.most);
-        exposure_step(&exposure, now.ms);
+        if (!still_busy) exposure_step(&exposure, now.ms);
         uint32_t waited = why ? now.ms - since_ms : 0;
         if (why && ui.panel && (why == KZ_SHUTTER || !ui_buttons() || waited >= 3000))
             STATE->unrestored = ui_stop(&ui);
@@ -362,7 +379,8 @@ static bool session(bool again)
         fuji_leave(&ui);
         // The shutter can arrive while Fuji publishes a fresh preview or
         // applies Setup. Keep the same photo look for that entire interval.
-        if (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED))
+        if (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED ||
+                            STATE->reason == KZ_STORING))
             photo_begin(kept_look);
     }
     STATE->second = release_second(STATE->per_ms, 100);
@@ -385,9 +403,14 @@ static void kz_task(void)
     fuji_delay(10);                         /* and has its answer */
     if (!session(false))
         fuji_task_end(KZ_REFUSED);
-    while (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED) &&
+    while (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED ||
+                           STATE->reason == KZ_STORING) &&
            !STATE->crashes && !second_outstanding()) {
         STATE->phase = KZ_AWAY;
+#ifdef KZ_XE2_EMULATOR
+        if (STATE->reason == KZ_STORING)
+            still_store();
+#endif
         if (!fuji_wait_quiet())
             break;
         session(true);                      /* or later, if Fuji was busy after all */

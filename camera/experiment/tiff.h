@@ -54,7 +54,7 @@ static void develop_tiff_row(uint8_t *file, unsigned y, const uint16_t *row,
     uint8_t *out = file + PIXELS + y * WIDTH * 3;
     for (unsigned x = 0; x < WIDTH; x++) {
         int rgb[3];
-        kz_xtrans_rgb(plan[(y + 2) % 6 * 6 + x % 6], row + x, rgb);
+        kz_xtrans_rgb(plan[(y + 2) % 6 * 6 + x % 6], row + x, kz_daylight, rgb);
         uint32_t pixel = look_pixel(&looks[slot], curve, rgb);
         for (unsigned j = 0; j < 3; j++) *out++ = (uint8_t)(pixel >> (8 * j));
     }
