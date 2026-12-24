@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Compile one position-independent ARM source to raw code.
+"""Compile one ARM source to raw code.
 
-python3 camera/usb-dev/build.py camera/usb-dev/boot.S OUTPUT"""
+python3 camera/usb-dev/build.py SOURCE OUTPUT          position independent, code only
+python3 camera/usb-dev/build.py --linked SOURCE OUTPUT may use constant tables; runs at 0x391000 only (needs ld.lld)"""
+import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,5 +32,28 @@ def compile_arm(source: Path) -> bytes:
         return text(obj.read_bytes())
 
 
+SCRIPT = '''SECTIONS { . = 0x391000;
+.text : { *(.text.entry) *(.text*) *(.rodata*) *(.data*) }
+.bss : { *(.bss*) *(COMMON) } ASSERT(SIZEOF(.bss) == 0, "zero-initialized data is not loaded")
+/DISCARD/ : { *(.ARM.*) *(.comment*) } }'''
+
+
+def link_arm(source: Path) -> bytes:
+    mise = Path(os.environ.get('MISE_DATA_DIR', Path.home() / '.local/share/mise'))
+    lld = shutil.which('ld.lld') or mise / 'installs/conda-lld/latest/bin/ld.lld'
+    with tempfile.TemporaryDirectory() as d:
+        obj, script, out = Path(d) / 'a.o', Path(d) / 'a.ld', Path(d) / 'a.bin'
+        script.write_text(SCRIPT)
+        subprocess.run(['clang', '--target=armv7r-none-eabi', '-mcpu=cortex-r4', '-marm', '-mfloat-abi=soft', '-Os',
+                        '-std=c11', '-ffreestanding', '-fno-builtin', '-Wall', '-Werror', '-c', source, '-o', obj],
+                       check=True)
+        subprocess.run([lld, '--nmagic', '-e', 'kaizen_main', '-T', script, '--oformat', 'binary', '-o', out, obj],
+                       check=True)
+        return out.read_bytes()
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == '--linked':
+        Path(sys.argv[3]).write_bytes(link_arm(Path(sys.argv[2])))
+        raise SystemExit
     Path(sys.argv[2]).write_bytes(compile_arm(Path(sys.argv[1])))

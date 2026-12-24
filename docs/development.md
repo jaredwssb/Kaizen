@@ -135,6 +135,9 @@ beside this repository and ignored build products under `build/kaizen/`.
 - `startblock.py check|install|remove`: automatic SD boot in flash block 2.
   Install and remove write internal flash.
 - `flashsum.c`: checksums of flash blocks, read with error correction.
+- `screen.py SPINS [pause]`: shows `screen.c`, a test card with the C Q strip,
+  then restores Fuji's screen. `pause` turns interrupts off on the calling
+  core meanwhile. Build `screen.c` with `build.py --linked`.
 
 Taking the battery out is the only full restart. The power switch only sleeps
 the camera, so RAM contents survive it.
