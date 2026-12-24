@@ -138,12 +138,15 @@ beside this repository and ignored build products under `build/kaizen/`.
 - `screen.py SPINS [pause]`: shows `screen.c`, a test card with the C Q strip,
   then restores Fuji's screen. `pause` turns interrupts off on the calling
   core meanwhile. Build `screen.c` with `build.py --linked`.
-- `qmenu.py [IDLE [TOTAL]]`: runs `qmenu.c`, the Q menu, on the camera's own
-  dial and buttons while Fuji's software is paused on both cores. It changes no
-  settings. Build it with `build.py --linked` too.
 - `machine.h`: the clock, and stopping core 1 (`stop_second`, `release_second`).
 - `second.py [HOLD_MS ...]`: runs `second.c`, which stops both cores and uses each
   kernel's own time to show that they stopped and went on. Also `--linked`.
+- `kaizen.py start|status|press|shot|read|stop`: `kaizen.c` takes both cores and
+  USB from Fuji's running software and keeps them, with the Q menu (`ui.h`) on
+  the camera's own dial and buttons. The shutter, the Fn2 button, `stop`,
+  unplugging or a silent host gives the camera back, and Fuji's software carries
+  on. It changes no settings. `link.h` is its USB connection. Build it with
+  `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
 Taking the battery out is the only full restart. The power switch only sleeps
 the camera, so RAM contents survive it.

@@ -1,11 +1,13 @@
 /* Kaizen resident on an X-E2 4.11: takes both cores and the USB connection from Fuji's running
- * software and keeps them until the host says leave, the host falls silent or the cable goes.
- * Fuji then carries on. RAM only. Build: build.py --linked=0x398000 */
+ * software and keeps them until someone presses the shutter or Fn2, the host says leave or falls
+ * silent, or the cable goes. Fuji then carries on. RAM only. Build: build.py --linked=0x398000 */
 #include "link.h"
+#include "ui.h"
 
-enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001 };      /* query tags */
+enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
+       KZ_PRESS = 0x4b5a0100 };                             /* + enum kz_control: as if by hand */
 enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED };
-enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED };
+enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON };
 
 /* At a fixed place, uncached: the host reads it in every phase, through Fuji or Kaizen. */
 struct kz_state {
@@ -14,6 +16,7 @@ struct kz_state {
     uint32_t loops, worst_loop_us, core1_ms, packets_in, sent, stalls;
     uint32_t usb_before[8], usb_after[8];
     struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
+    uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -21,6 +24,7 @@ struct kz_state {
 #define VECTOR(n) REG(0x20u + 4 * (n))      /* 1 undefined, 2 SVC, 3 prefetch abort, 4 data abort */
 
 static struct link usb;
+static struct ui ui;
 extern uint32_t __bss_start[], __bss_end[];
 
 void *memcpy(void *to, const void *from, size_t n)
@@ -35,6 +39,10 @@ void *memset(void *to, int v, size_t n)
     while (n--) *d++ = (uint8_t)v;
     return to;
 }
+void __aeabi_memclr(void *to, size_t n) { memset(to, 0, n); }
+void __aeabi_memclr4(void *to, size_t n) { memset(to, 0, n); }
+void __aeabi_memclr8(void *to, size_t n) { memset(to, 0, n); }
+void __aeabi_memcpy4(void *to, const void *from, size_t n) { memcpy(to, from, n); }
 
 /* Run fn on Kaizen's own stack. A crash comes back here too, with the stack emptied. */
 void kz_on_own_stack(void);
@@ -121,7 +129,10 @@ static bool command(struct link *l)
         }
     } else if (code == 0x450006 && size >= 32) {
         reply = 32;
-        if (function == KZ_HELLO || function == KZ_LEAVE) {
+        if (function - KZ_PRESS < 0x100 && STATE->ui) {
+            ui.remote = (enum kz_control)(function - KZ_PRESS);
+            put(out + 4, 0);
+        } else if (function == KZ_HELLO || function == KZ_LEAVE) {
             put(out + 4, 0);
             put(out + 16, KZ_HELLO);
             put(out + 20, now.ms);
@@ -146,11 +157,22 @@ static void publish(void)
     STATE->packets_in = usb.packets_in;
     STATE->sent = usb.sent;
     STATE->stalls = usb.stalls;
+    STATE->menu = ui.menu.mode;
+    STATE->selected = ui.menu.selected;
+    STATE->committed = ui.menu.committed;
+    STATE->steps = ui.steps;
+    STATE->presses = ui.presses;
+}
+
+static uint32_t since(uint32_t ms, uint32_t part)
+{
+    tick(&now);
+    return (now.ms - ms) * now.per_ms + now.part - part;
 }
 
 __attribute__((used)) void kz_loop(void)
 {
-    bool leaving = false;
+    bool leaving = false, button = false;
     for (;;) {
         uint32_t began = tick(&now), part = now.part;
         enum link_event event = link_poll(&usb);
@@ -158,12 +180,18 @@ __attribute__((used)) void kz_loop(void)
             heard = began;
         if (event == LINK_GOT_COMMAND)
             leaving |= command(&usb);
+        if (STATE->ui) {
+            uint32_t ms = tick(&now), from = now.part, took;
+            button = ui_step(&ui, ms);
+            if ((took = since(ms, from)) > STATE->worst_draw)
+                STATE->worst_draw = took;
+        }
         STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED : leaving && link_idle(&usb) ? KZ_ASKED :
+                        button ? KZ_BUTTON :
                         STATE->silence_ms && began - heard >= STATE->silence_ms ? KZ_SILENT : 0;
         STATE->loops++;
         publish();
-        tick(&now);
-        uint32_t took = (now.ms - began) * now.per_ms + now.part - part;
+        uint32_t took = since(began, part);
         if (took > STATE->worst_loop_us) STATE->worst_loop_us = took;       /* counts; host converts */
         if (STATE->reason)
             return;
@@ -175,6 +203,7 @@ __attribute__((used)) void kz_recover(void)
 {
     uint8_t *out = LINK_OUT(&usb);
     STATE->crashes++;
+    STATE->ui = 0;              /* whatever it was, the link comes first */
     if (usb.copying) {      /* a bulk read: end it at once */
         usb.copying = false;
         link_send(&usb, 0, 0);
@@ -198,11 +227,26 @@ static void registers(volatile uint32_t *to)
     for (int i = 0; i < 8; i++) to[i] = USB16(at[i]);
 }
 
+/* The stacks of undefined and abort mode, which a crash points at the crash record. Fuji uses
+ * them too. Interrupts must be off. */
+static void crash_stacks(uint32_t *to, const uint32_t *from)
+{
+    uint32_t cpsr;
+    __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
+#define MODE_STACK(mode, i) \
+    if (from) \
+        __asm__ volatile("cps #" #mode "\n mov sp, %1\n msr cpsr_c, %0" :: "r"(cpsr), "r"(from[i]) : "memory"); \
+    else \
+        __asm__ volatile("cps #" #mode "\n mov %0, sp\n msr cpsr_c, %1" : "=&r"(to[i]) : "r"(cpsr) : "memory")
+    MODE_STACK(0x1b, 0);
+    MODE_STACK(0x17, 1);
+}
+
 /* A job on Fuji's core 0 worker, so the call that asked for it can finish first. */
 static uint32_t resident(uint32_t payload, uint32_t size)
 {
     void (*delay)(uint32_t) = (void (*)(uint32_t))0x9cf9e0;     /* 10 ms ticks */
-    uint32_t cpsr, core1, saved[5], tries = 0;
+    uint32_t cpsr, core1, saved[5], stacks[2], tries = 0;
 
     (void)payload; (void)size;
     while (!STATE->go)          /* the host has put everything back */
@@ -220,6 +264,7 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     __asm__ volatile("cpsid i" ::: "memory");
     core1 = TICKS_CORE1;
     for (int i = 1; i < 5; i++) saved[i] = VECTOR(i);
+    crash_stacks(stacks, NULL);
     VECTOR(1) = (uint32_t)kz_undefined;
     VECTOR(2) = (uint32_t)kz_svc;
     VECTOR(3) = (uint32_t)kz_prefetch_abort;
@@ -230,16 +275,20 @@ static uint32_t resident(uint32_t payload, uint32_t size)
     now = start_clock(STATE->per_ms);
     heard = 0;
     STATE->phase = KZ_RUNNING;
+    ui.panel = 0;
+    STATE->ui = ui_start(&ui, &now);
     kz_on_own_stack();
+    if (ui.panel)
+        STATE->unrestored = ui_stop(&ui);
     link_leave(STATE->reason == KZ_UNPLUGGED);
     registers(STATE->usb_after);
     for (int i = 1; i < 5; i++) VECTOR(i) = saved[i];
+    crash_stacks(NULL, stacks);
     STATE->core1_ms = TICKS_CORE1 - core1;
     STATE->second = release_second(STATE->per_ms, 100);
     STATE->phase = KZ_GONE;
     barrier();
-    if (!(cpsr & 0x80))
-        __asm__ volatile("cpsie i" ::: "memory");
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
     return 0;
 }
 

@@ -5,6 +5,7 @@ kaizen.py start [SILENCE_SECONDS]   load kaizen.c and take over; it lets go by i
 kaizen.py status                    is Kaizen there, and how is it doing
 kaizen.py read ADDRESS BYTES FILE   copy camera memory to a file
 kaizen.py shot FILE.png             the screen's overlay (menus and icons, without the live picture)
+kaizen.py press CONTROL ...         as if by hand: q left right dial
 kaizen.py stop                      give the camera back to Fuji's software
 """
 import asyncio
@@ -20,11 +21,14 @@ ROOT = HERE.parents[1]
 HOME, STATE, ALIAS = 0x398000, 0x395000, 0x40000000
 FRAME, WIDTH, HEIGHT = 0x40C7C1F4, 720, 480
 COUNTS = 3000
-HELLO, LEAVE = 0x4B5A0000, 0x4B5A0001
+HELLO, LEAVE, PRESS = 0x4B5A0000, 0x4B5A0001, 0x4B5A0100
+CONTROLS = {'q': 1, 'left': 4, 'right': 5, 'dial': 6}     # enum kz_control
 PHASES = 'off', 'waiting', 'running', 'gone', 'refused'
-REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged'}
+REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 'shutter or Fn2 button'}
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
+UI = 'ui menu selected committed steps presses worst_draw_us unrestored'.split()
+STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
 
 
@@ -34,9 +38,11 @@ class Kaizen:
         self.s, self.usb, self.camera = session, usb, Camera(session, usb)
 
     async def state(self):
-        raw = await self.camera.read(STATE | ALIAS, 0x80 + 72)
+        raw = await self.camera.read(STATE | ALIAS, STATE_BYTES)
         s = dict(zip(FIELDS, struct.unpack_from('<16I', raw)))
-        s['worst_loop_us'] = s['worst_loop_us'] * 1000 // COUNTS
+        s |= zip(UI, struct.unpack_from('<8I', raw, 0xC8))
+        for name in 'worst_loop_us', 'worst_draw_us':
+            s[name] = s[name] * 1000 // COUNTS
         s['usb_before'], s['usb_after'] = struct.unpack_from('<8I', raw, 64), struct.unpack_from('<8I', raw, 96)
         s['crash'] = dict(zip([f'r{i}' for i in range(13)] + 'pc cpsr status address kind'.split(),
                               struct.unpack_from('<18I', raw, 128))) if s['crashes'] else None
@@ -58,7 +64,7 @@ class Kaizen:
         await c.sync()
         if await c.read(HOME | ALIAS, len(code)) != code:
             raise RuntimeError('Kaizen did not reach RAM')
-        state = struct.pack('<4I', 0x4B5A4E52, int(silence * 1000), COUNTS, 0) + bytes(0x80 - 16 + 72)
+        state = struct.pack('<4I', 0x4B5A4E52, int(silence * 1000), COUNTS, 0) + bytes(STATE_BYTES - 16)
         await c.write(STATE | ALIAS, state)
         await c.call(HOME, 0)
         await c.write((STATE | ALIAS) + 12, struct.pack('<I', 1))      # nothing of ours is under way now
@@ -68,11 +74,16 @@ class Kaizen:
             raise RuntimeError(f'Kaizen did not take over: {await self.state()}')
         return ms
 
+    async def press(self, control):
+        r = await self.s.diagnostic_query(self.usb.DiagnosticTag.research(PRESS + CONTROLS[control]))
+        if r.fields[0] != PRESS + CONTROLS[control]:
+            raise RuntimeError(f'{control} was not taken: {r}')
+
     async def stop(self, sleep=asyncio.sleep):
         await self.s.diagnostic_query(self.usb.DiagnosticTag.research(LEAVE))
         await sleep(0.1)
         s = await self.state()
-        if PHASES[s['phase']] != 'gone' or s['second'] or s['core1_ms']:
+        if PHASES[s['phase']] != 'gone' or s['second'] or s['core1_ms'] or s['unrestored']:
             raise RuntimeError(f'Kaizen did not leave cleanly: {s}')
         return s
 
@@ -140,11 +151,16 @@ async def main(what, *rest):
             Path(rest[2]).write_bytes(data)
         elif what == 'shot':
             Path(rest[0]).write_bytes(png(await k.shot()))
+        elif what == 'press':
+            for control in rest:
+                await k.press(control)
+            s = await k.state()
+            print({name: s[name] for name in UI})
         elif what == 'stop':
             print(await k.stop())
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'status', 'read', 'shot', 'stop'):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'status', 'read', 'shot', 'press', 'stop'):
         raise SystemExit(__doc__)
     asyncio.run(main(*sys.argv[1:]))
