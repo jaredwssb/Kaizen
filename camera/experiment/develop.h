@@ -22,7 +22,7 @@ enum shot_state { SHOT_NONE, SHOT_TAKEN, SHOT_READY };
 struct shot {
     uint32_t state, order;      // enum shot_state; from 1 up in the order they were taken
     uint32_t files;             // as in kz_preferences
-    uint32_t preview, rows;     // done so far
+    uint32_t repaired, preview, rows;   // done so far
     uint32_t coarse, bytes;     // the JPEG
     struct kz_dng photo;
 };
@@ -36,7 +36,8 @@ static struct developer {
     struct kz_develop light;
     uint16_t gains[3];
     uint32_t order;             // of the still that `light` and `gains` are for
-    bool hardware, failed;      // may it be used now, and has it ever left us without a picture
+    bool hardware;              // may it be used now
+    bool unrepaired, failed;    // has it ever left us without a repair, or without a picture
     uint32_t stack[2048];
 } __attribute__((aligned(32))) developer;
 
@@ -77,11 +78,29 @@ static void develop_flush(void)
     __asm__ volatile("dsb" ::: "memory");
 }
 
+static bool develop_may(bool failed) { return developer.hardware && !failed && TRACE(24) != 1 && !processor_taken(); }
+
+// Before anything is made of a still, in place.
+static void develop_repair(uint32_t raw, const struct kz_dng *photo)
+{
+    struct repair plan[REPAIR_LISTS];
+    uint32_t factory = REG(0xbfd92c) & ~PAST_CACHE(0);  // Fuji's pointer to its calibration data
+    if (factory & 3 || factory - 0x1800000 >= 0x1800000) return;
+    unsigned n = repair_plan((const uint8_t *)PAST_CACHE(factory), photo, processor_step(photo), plan);
+    for (unsigned i = 0; i < n; i++) {
+        if (develop_may(developer.unrepaired)) {
+            if (processor_repair(raw + KZ_DNG_RAW, plan + i, SHOTS->per_ms)) continue;
+            developer.unrepaired = true;
+        }
+        repair_samples((uint16_t *)(raw + KZ_DNG_RAW), plan + i);
+    }
+}
+
 // The JPEG behind the tags that end at `to`, or 0. Only the first two bytes of the
 // hardware's file are in the way: they fall on the last two of the tags.
 static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t file, uint32_t to, uint32_t coarse)
 {
-    if (!developer.hardware || developer.failed || TRACE(24) == 1 || processor_taken()) return 0;
+    if (!develop_may(developer.failed)) return 0;
     volatile uint8_t *seam = (volatile uint8_t *)PAST_CACHE(to - 2);
     uint8_t quantizers[2][64], kept[2];
     uint32_t room = file + JPEG_STEP - to, most = TRACE(24) ? TRACE(24) : PROCESSOR_ROOM;
@@ -134,6 +153,11 @@ static bool develop_next(void)
         kz_dng_gains(&photo, developer.gains);
         develop_start(&developer.light, &looks[photo.look], developer.gains);
         developer.order = s->order;
+    }
+    if (!s->repaired) {
+        develop_repair(raw, &photo);
+        s->repaired = 1;
+        return true;
     }
     if (s->preview < KZ_PREVIEW_H) {
         develop_preview(raw, s->preview, photo.look);

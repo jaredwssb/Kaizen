@@ -809,6 +809,98 @@ def still_hardware(high):
     print("PASS  Fuji's hardware gets from Kaizen what it gets from Fuji")
 
 
+def still_repair():
+    """With lists of bad pixels in the factory data, Fuji's repair hardware gets from Kaizen what it gets from Fuji.
+    Without the hardware Kaizen changes the same samples itself."""
+    import numpy
+    from emulator.raw_processing import sparse_records, sparse_repair
+    camera = Camera()
+    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+    factory, raw, pitch, rows = camera.word(0xbfd92c) & 0x3fffffff, 0x146000, 4992, 3300
+
+    def lists(at, counts, *sides):
+        """Fuji's calibration data in RAM. The virtual camera's lists are empty."""
+        data = b""
+        for side in sides:
+            bits = sum((x | 1 << 13 | y << 17 | 2 << 30) << 34 * i for i, (x, y) in enumerate(side))
+            data += bits.to_bytes((len(side) * 34 + 63) // 64 * 8, "little")
+        camera.b.write_memory(factory + at, data)
+        camera.b.write_memory(factory + counts, b"".join(len(side).to_bytes(3, "little") for side in sides))
+        return [(side, seam) for side, seam in zip(sides, (0, 3660))]
+
+    # One set up to ISO 1600, and one from ISO 3200 on.
+    low = lists(0x76800, 0x28e0, [(600, 400), (601, 401), (1801, 1203)], [(20, 1700), (740, 2200)])
+    low += lists(0x3b4940, 0x28f2, [(1500 + 12 * i, 1500) for i in range(6)], [(30, 1503)])
+    lists(0x11c840, 0x28e6, [(900, 77)], [(100 + i, 2100 + 3 * i) for i in range(9)])
+    lists(0x3b8ba8, 0x28f8, [(1700, 1600)], [(300, 903), (301, 909)])
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.setup("raw")
+    camera.speed("125")
+
+    def written(take):
+        """All that is written to the block, with its clock, until the still processor starts."""
+        native.transaction_watch_begin([(0xfff1a000, 0xfff1a230), (0xfff8802c, 0xfff88030), (0xfff40004, 0xfff40008)], 200000)
+        take()
+        seen = native.transaction_watch_end()
+        seen = json.loads(seen) if isinstance(seen, (str, bytes)) else seen
+        assert not seen["omitted"]
+        found, start, clock = [], None, 0
+        for one in seen["transactions"]:
+            at, value = one["address"], one["value"]
+            if one["operation"] != "write":
+                continue
+            if at == 0xfff8802c:
+                if (value ^ clock) & 1 << 6:
+                    found.append(("clock", value >> 6 & 1))
+                clock = value
+                continue
+            if at == 0xfff40004:
+                assert not value & 1 or len(found) > 500, "developed before the repair"
+                continue
+            if at == 0xfff1a004:
+                start = start or value
+                value -= start
+            found.append((at, value))
+        assert not clock & 1 << 6
+        return found
+
+    number = 1
+    for steps in (0, 4):
+        if steps:
+            camera.quick_menu(1)
+            camera.dial(steps)
+            camera.key(100)
+            camera.advance(900)
+        stills.native(False)
+        fuji = written(lambda: camera.shutter(True))
+        stills.native(True)
+        kaizen = written(lambda: stills.take(number + 1))
+        assert [value & 7 for at, value in fuji if at == 0xfff1a000 and value & 7] == [1, 1, 3, 3]
+        assert fuji == kaizen, (len(fuji), len(kaizen), [both for both in zip(fuji, kaizen) if both[0] != both[1]][:8])
+        print(f"ISO {200 << steps}: {len(fuji)} writes like Fuji's", flush=True)
+        number += 2
+
+    # The emulated block changes nothing. Kaizen's own repair follows the rule that the emulator has for it.
+    camera.quick_menu(1)
+    camera.dial(-4)
+    camera.key(100)
+    camera.advance(900)
+    before = stills.take(number)
+    stills.hardware(1)
+    after = numpy.frombuffer(stills.take(number + 1)[raw:], "<u2").astype(int)
+    wanted = numpy.frombuffer(before[raw:], "<u2").astype(int)
+    source, changed = before[raw:], 0
+    for side, seam in low:
+        start = 2 * (4 + seam)
+        read = lambda at, size: source[start + at:start + at + size]
+        for at, value in sparse_repair(read, [(x, 1, y, 2, 0) for x, y in side], pitch=pitch, rows=3296).items():
+            changed += wanted[(start + at) // 2] != value
+            wanted[(start + at) // 2] = value
+    assert changed >= 8 and (after == wanted).all(), (changed, (after != wanted).sum())
+    print(f"PASS  Fuji's hardware repairs the listed samples for Kaizen, or Kaizen does, {changed} of 12 changed")
+
+
 def still_long():
     """Files that are too long for the hardware, then leaving right after a series."""
     camera = Camera()
@@ -1283,6 +1375,8 @@ if __name__ == "__main__":
             still_off()
         elif mode in ("still-hardware-low", "still-hardware-high"):
             still_hardware(mode == "still-hardware-high")
+        elif mode == "still-repair":
+            still_repair()
         elif mode == "still-long":
             still_long()
         elif mode == "still-leave":

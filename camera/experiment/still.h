@@ -246,7 +246,7 @@ static void still_taken(const struct ui *u)
     s->photo = still.photo;
     s->files = u->views.kept.files;
     s->order = ++SHOTS->taken;
-    s->preview = s->rows = s->coarse = s->bytes = 0;
+    s->repaired = s->preview = s->rows = s->coarse = s->bytes = 0;
     barrier();
     s->state = SHOT_TAKEN;
 }

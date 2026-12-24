@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `brightness`, `restart`, `long`, `preview`, `auto-iso`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
-`still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-long`, `still-press`, `still-leave`, `still-off`,
+`still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card` and `still-failure`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
@@ -377,7 +377,7 @@ Sensor cold start and physical timing remain open.
 
 ### Kaizen full-frame stills
 
-Run `make session-run SESSION_MODES="still still-review still-jpeg still-hardware-low still-hardware-high still-long still-press still-leave still-off still-card still-failure"`.
+Run `make session-run SESSION_MODES="still still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off still-card still-failure"`.
 In these tests Kaizen takes the photo itself, at 4992 × 3300 samples, and makes
 its own full-size JPEG. The [capture code](../camera/experiment/still.h) is only in
 the emulator build and only acts when the test sets trace word 19. Otherwise Fuji
@@ -389,8 +389,10 @@ takes every photo.
 2. RAW channel 2 writes the next frame to RAM, into one of four places from
    `0x14000000`. Live view returns and the next still can follow.
 3. Core 1, which is idle while Fuji is paused, [develops](../camera/experiment/develop.h)
-   the frame: first a small preview, then the tags with a thumbnail. Fuji's own
-   [hardware](../camera/xe2/processor.h) makes the picture: the still processor turns the
+   the frame. Pixels that the factory has listed as wrong, and those that measure the
+   focus, get new values first. A small preview comes next, then the tags with a
+   thumbnail. Fuji's own
+   [hardware](../camera/xe2/processor.h) repairs the samples and makes the picture: the still processor turns the
    RAW samples into 4:2:2 pixels, and the scaler hands those to the JPEG encoder. Kaizen
    writes their registers itself, in Fuji's order and with Fuji's values, but with its own
    look, white balance and quantizers, at about quality 95 of common software. If a file
@@ -418,6 +420,15 @@ stops, with a different look each, only the white balance, the quantizers and th
 in RAM differ among the 1,172 registers, at the start of the still processor and of the
 encoder. Noise reduction and sharpening depend on the ISO, so the values for these six
 steps are in a table; between them Kaizen takes the nearest.
+
+`still-repair` writes lists of bad pixels into the emulated factory data, where the
+virtual camera has none. Fuji keeps a set for each range of ISO and shutter speed, with
+one list for the defects and one for the focus pixels on each side of a seam in the
+sensor. Kaizen [picks the set](../camera/xe2/repair.h) as Fuji does and gives the lists
+to the same block, before anything else reads the samples. All 580 register writes for a
+photo are then the same as Fuji's and in the same order, at ISO 200 and 3200. Without the
+hardware, core 1 gives each listed sample the middle value of up to eight samples of its
+color around it.
 
 Results of the reference run:
 
@@ -456,9 +467,10 @@ Limits:
 - Whether live view, the next exposure and the still processor can share the camera's memory
   at the same time is untested. Fuji stops live view while it develops.
 - The emulated still processor does not reduce noise or sharpen, so those registers only match Fuji's.
-- Fuji first repairs defective pixels in the RAW data with another block, and a further
-  one measures it. Both change nothing in the emulator. Kaizen leaves them out,
-  so single bright pixels may show in its photos.
+- The emulated repair block leaves the samples as they are, so only its programming and
+  Kaizen's own repair are checked. How good either looks has to be seen on the camera. Only the
+  lists from the factory data count, and Kaizen only reads them.
+- Fuji also measures the RAW data with a further block. Nothing in Kaizen needs that.
 - The picture goes to Fuji's own place for it, 32 MB from `0x06aa47c0`. In the emulator
   nothing else writes there in live view.
 - Making the JPEG without the hardware takes about 6 s, or 120 instructions per pixel. Memory

@@ -1,28 +1,31 @@
 #ifndef KAIZEN_XE2_PROCESSOR_H
 #define KAIZEN_XE2_PROCESSOR_H
-// Fuji's hardware for a photo, driven without Fuji's software. The still processor makes a
-// picture of the sensor's mosaic. The JPEG encoder gets that picture through the scaler, which
+// Fuji's hardware for a photo, driven without Fuji's software. One block repairs samples of the
+// sensor's mosaic. The still processor makes a picture of it. The JPEG encoder gets that picture through the scaler, which
 // leaves its size alone. The order of clocks and registers and all values are those of 4.11 for
 // a photo at dynamic range 100 and Fuji's normal noise reduction and sharpness, except for the
 // white balance and the look. Only while Fuji is stopped and has no photo of its own under way.
 // Needs REG(), barrier() and the clock of machine.h, and the looks of color.h.
 #include "../media/dng.h"
+#include "repair.h"
 
 enum { PROCESSOR_IN_W = 4944, PROCESSOR_IN_H = 3296,    // the picture and what its edges need around it
        PROCESSOR_PITCH = 4944, PROCESSOR_RESTART = 4, PROCESSOR_STEPS = 6, PROCESSOR_TILE = 41,
        PROCESSOR_ROOM = 0x79ec00,                       // the most that Fuji lets a file take
-       PROCESSOR_PATIENCE = 400 };                      // ms for each of the two
+       PROCESSOR_PATIENCE = 400 };                      // ms for each step
 // Fuji's own place for the picture, 32 MB. It writes there only for its next photo.
 #define PROCESSOR_PICTURE 0x06aa47c0u
 _Static_assert(KZ_CROP_X * 2 + KZ_PHOTO_W == PROCESSOR_IN_W && KZ_CROP_Y * 2 + KZ_PHOTO_H == PROCESSOR_IN_H,
                "the still processor cuts the middle out");
 
+#define REPAIR(at) REG(0xfff1a000u + (at))
+#define REPAIR_WEIGHTS ((const uint32_t *)0x146d658)     // 128 words of Fuji's program
 #define STILLS(at) REG(0xfff40000u + (at))
 #define SCALER(at) REG(0xfff65000u + (at))
 #define ENCODER(at) REG(0xfff62000u + (at))
 #define CLOCKS(at) REG(0xfff88000u + (at))
 #define PAST_CACHE(at) ((at) | 0x40000000u)
-// These two pull lines 61 and 77 of Fuji's core. Writing ones forgets that they did.
+// These pull lines 49, 61 and 77 of Fuji's core. Writing ones forgets that they did.
 #define PROCESSOR_WAITS REG(0xfffb30e4)
 #define ENCODER_WAITS REG(0xfffb30e8)
 
@@ -121,7 +124,7 @@ static const struct { uint32_t at, value[PROCESSOR_STEPS]; } processor_noise[] =
 static const uint32_t processor_filter[9] = { 0, 0, 0, 0, 0x2040404, 0xff040404, 0x2070014, 0x508000f, 0x7061464 };
 
 // Fuji turns the clocks of these blocks on for as long as it needs them.
-static bool processor_taken(void) { return (CLOCKS(0x2c) & 0xf70000) || (CLOCKS(0x30) & 0x180); }
+static bool processor_taken(void) { return (CLOCKS(0x2c) & 0xf70040) || (CLOCKS(0x30) & 0x180); }
 
 static void processor_write(const uint32_t *from, uint32_t bytes)
 {
@@ -138,6 +141,50 @@ static bool processor_wait(volatile uint32_t *at, uint32_t mask, uint32_t value,
     while ((*at & mask) != value)
         if (tick(&c) > PROCESSOR_PATIENCE) return false;
     return true;
+}
+
+// Fuji's settings are for ISO 200, 400 and so on. This is the nearest.
+static unsigned processor_step(const struct kz_dng *photo)
+{
+    unsigned step = 0;
+    while (step < PROCESSOR_STEPS - 1 && photo->iso > 283u << step) step++;
+    return step;
+}
+
+static bool repair_stop(uint32_t per_ms)
+{
+    REPAIR(0) = 0;
+    bool done = processor_wait(&REPAIR(0), 0x10000, 0x10000, per_ms);
+    REPAIR(0x1c) = 0x1f;
+    return done;
+}
+
+// New values for the samples of one list, in the mosaic at `raw`.
+static bool processor_repair(uint32_t raw, const struct repair *r, uint32_t per_ms)
+{
+    CLOCKS(0x2c) |= 1 << 6;
+    REPAIR(0x20) = 0;
+    bool done = repair_stop(per_ms);
+    if (done) {
+        REPAIR(0) = 0x10100;
+        REPAIR(0x04) = raw + 2 * (REPAIR_LEFT + r->left);
+        REPAIR(0x08) = KZ_RAW_W;
+        for (unsigned i = 0; i < 128; i++) REPAIR(0x30 + 4 * i) = REPAIR_WEIGHTS[i];
+        REPAIR(0x0c) = (uint32_t)r->list & ~PAST_CACHE(0);
+        REPAIR(0x10) = r->count;
+        REPAIR(0x14) = 0;
+        REPAIR(0x20) = 0x1f;
+        barrier();
+        REPAIR(0) |= r->mode;
+        done = processor_wait(&REPAIR(0x18), 1, 1, per_ms);
+        REPAIR(0x1c) = 0x1f;
+    }
+    REPAIR(0x20) = 0;
+    PROCESSOR_WAITS = 1 << 17;
+    done = repair_stop(per_ms) && done;
+    CLOCKS(0x2c) &= ~(1u << 6);
+    barrier();
+    return done;
 }
 
 static void processor_reset(void)
@@ -165,8 +212,7 @@ static bool processor_develop(uint32_t raw, const struct kz_dng *photo, uint32_t
     STILLS(0x84) = 0x703f000f;                          // nothing is waiting
     for (unsigned i = 0; i < 5; i++) CLOCKS(0x2c) |= on[i];
 
-    unsigned step = 0;                                  // the nearest one that Fuji has
-    while (step < PROCESSOR_STEPS - 1 && photo->iso > 283u << step) step++;
+    unsigned step = processor_step(photo);
     processor_write(processor_setup, sizeof processor_setup);
     for (unsigned i = 0; i < sizeof processor_noise / sizeof *processor_noise; i++)
         STILLS(processor_noise[i].at) = processor_noise[i].value[step];
