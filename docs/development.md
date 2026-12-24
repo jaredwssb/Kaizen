@@ -415,7 +415,7 @@ Limits:
   than a real transfer. The virtual board returns full rows in any drive mode,
   so the mode change is only checked by its match with Fuji's commands.
 - Colors in the emulator say nothing about the X-E2's color matrix.
-- Storing hands the camera to Fuji for a moment. Kaizen is back about 3 s after
+- Storing hands the camera to Fuji for a moment. Kaizen is back about 2 s after
   the press.
 
 ### Fuji continuous drive

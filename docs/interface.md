@@ -70,11 +70,13 @@ Timeless and functional, without belonging to a period or style.
 
 Fuji's software takes the photos for now. Kaizen's own pipeline replaces it later.
 
-1. A half-press hands the camera back within about 20 ms, while it is held. A quick
+1. A half-press hands the camera back in about 22 ms, while it is held, or 40 ms
+   when Kaizen first has to restore Fuji's exposure for one frame. A quick
    full press works as well.
 2. Fuji counts down if the timer is on, exposes and saves.
 3. Kaizen takes the camera again once Fuji has shown the live picture and done
-   nothing else for 0.3 s: about 1.2 s after a JPEG, 0.3 s after a half-press alone.
+   nothing else for 0.3 s: 1.3 s after a JPEG (1.4 s with the electronic shutter) and
+   about half a second after a half-press alone, all in the emulator.
    Look, ISO and timer are as they were.
 
 The emulator saves single shots in JPEG, RAW and RAW+JPEG and can switch
@@ -95,4 +97,4 @@ expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out da
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
 3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
-5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame, stores it as DNG and shows it in Review. Next: a message when storing fails, a full-size JPEG, the lens.
+5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame, stores it as DNG and shows it in Review. Next: a message when storing fails, then a full-size JPEG.
