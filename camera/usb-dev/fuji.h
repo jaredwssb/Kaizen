@@ -107,6 +107,9 @@ static void fuji_apply(void)
 
     fuji.state = FUJI_WORKING;
     fuji.core = fuji_core();
+#ifdef KZ_XE2_EMULATOR
+    store_return();
+#endif
     for (uint32_t i = 0; i < fuji.count; i++)
         apply(fuji.setting[i], fuji_key(fuji.setting[i], fuji.code[i]));
     use();
@@ -161,7 +164,11 @@ static void fuji_leave(const struct ui *u)
         fuji_want(FUJI_SET_QUALITY, u->views.kept.files == 1 ? 4 : (u->views.kept.files == 2 ? 2 : 0) + normal);
     }
 #endif
-    if (!fuji.count)
+    bool wanted = fuji.count;
+#ifdef KZ_XE2_EMULATOR
+    wanted |= STORE->changed;
+#endif
+    if (!wanted)
         return;
     if (FUJI_LOOP != FUJI_LOOP_WORD) {
         fuji.state = FUJI_UNKNOWN_CODE;
@@ -198,7 +205,8 @@ static void fuji_wait(void)
 /* Fuji's recorder ignores a new ISO that comes during a half-press, and nobody tells it again. So
  * the shutter button's two interrupts wait until the ISO is there, 15 to 80 ms in the emulator, and
  * with it the dynamic range and all of Auto. A press stays latched meanwhile. Only the emulator's
- * interrupt controller has been tried. */
+ * interrupt controller has been tried.
+ * They also wait until Fuji knows what Kaizen has written to the card. */
 #define SHUTTER_LINES (1u << 10 | 1u << 11)
 #define LINES_ON REG(0xfffb3080)
 #define LINES_OFF REG(0xfffb30a0)
@@ -207,7 +215,8 @@ static void fuji_wait(void)
 #define RECORDER_ISO REG(0xcdb6ec)
 #define RECORDER_RANGE REG(0xcdb750)
 static uint32_t fuji_held;              /* the lines */
-static bool fuji_dialed;
+static uint32_t fuji_mode;              /* what it was */
+static bool fuji_dialed;                /* and it will change */
 enum { FUJI_ON_A = 35, FUJI_OFF_A = 36 };               /* the mode, with a lens that has no contacts */
 
 static bool fuji_told(void)
@@ -219,15 +228,16 @@ static bool fuji_told(void)
 
 static void fuji_hold_shutter(const struct ui *u)       /* with Fuji paused, after fuji_leave() */
 {
-    fuji_dialed = FUJI_RECORD_MODE == (u->dials.speed == KZ_SPEED_A ? FUJI_OFF_A : FUJI_ON_A);
-    fuji_held = fuji_dialed || (fuji.state == FUJI_WAITING && fuji.light) ? LINES_ON & SHUTTER_LINES : 0;
+    fuji_mode = FUJI_RECORD_MODE;
+    fuji_dialed = fuji_mode == (u->dials.speed == KZ_SPEED_A ? FUJI_OFF_A : FUJI_ON_A);
+    fuji_held = STORE->changed || fuji_dialed || (fuji.state == FUJI_WAITING && fuji.light) ? LINES_ON & SHUTTER_LINES : 0;
     if (fuji_held) LINES_OFF = fuji_held;
 }
 static void fuji_free_shutter(void)     /* with Fuji running, after fuji_wait() */
 {
     if (!fuji_held) return;
-    for (uint32_t i = 0, was = FUJI_RECORD_MODE; i < 40 && fuji_dialed; i++) {
-        fuji_dialed = FUJI_RECORD_MODE == was || RECORDER(0) != SETTINGS(0) || FUJI_REQUESTS[2];
+    for (int i = 0; i < 40 && fuji_dialed; i++) {
+        fuji_dialed = FUJI_RECORD_MODE == fuji_mode || RECORDER(0) != SETTINGS(0) || FUJI_REQUESTS[2];
         if (fuji_dialed) fuji_delay(1);
     }
     for (int i = 0; i < 20 && fuji.state == FUJI_GIVEN && !fuji_told(); i++) fuji_delay(1);

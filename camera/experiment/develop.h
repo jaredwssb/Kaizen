@@ -1,5 +1,5 @@
 // X-E2 4.11 emulator only. Kaizen's stills wait in RAM until they are developed
-// and stored. Core 1, which has nothing else to do while Fuji is paused, does that,
+// and stored (see store.h). Core 1, which has nothing else to do while Fuji is paused, does that,
 // so live view and the buttons never wait and the next still can follow. Fuji's own
 // hardware makes the JPEG. Without it, or if it fails, core 1 works it out itself.
 #include "../media/photo.h"
@@ -18,12 +18,15 @@ _Static_assert(SHOT_STEP >= KZ_DNG_BYTES && SHOT_LINES + sizeof(struct sample_li
 _Static_assert(KZ_PHOTO_W / 16 % RESTART_UNITS == 0, "each row of units starts with a mark");
 _Static_assert((KZ_RAW_TOP + KZ_CROP_Y) % 6 == 0 && KZ_CROP_X % 6 == 0, "develop_cell() and develop_row() need that");
 
-enum shot_state { SHOT_NONE, SHOT_TAKEN, SHOT_READY };
+enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD };
+enum shot_state { SHOT_NONE, SHOT_TAKEN, SHOT_READY, SHOT_STORED /* Review may still show it from here */ };
 struct shot {
     uint32_t state, order;      // enum shot_state; from 1 up in the order they were taken
     uint32_t files;             // as in kz_preferences
     uint32_t repaired, preview, rows;   // done so far
     uint32_t coarse, bytes;     // the JPEG
+    uint32_t number, stored;    // on the card, once that begins, and which files: 1 the JPEG, 2 the DNG
+    uint8_t date[6];
     struct kz_dng photo;
 };
 // Both cores use this past their caches. Whole cache lines, so that nothing else is in them.
@@ -36,9 +39,8 @@ static struct developer {
     struct kz_develop light;
     uint16_t gains[3];
     uint32_t order;             // of the still that `light` and `gains` are for
-    bool hardware;              // may it be used now
     bool unrepaired, failed;    // has it ever left us without a repair, or without a picture
-    uint32_t stack[2048];
+    uint32_t stack[2048] __attribute__((aligned(8)));      // the compiler counts on it
 } __attribute__((aligned(32))) developer;
 
 static uint32_t shot_raw(unsigned slot) { return SHOT_AT + slot * SHOT_STEP; }
@@ -55,7 +57,7 @@ static int shot_oldest(enum shot_state state)
 static unsigned shot_count(void)
 {
     unsigned n = 0;
-    for (unsigned i = 0; i < SHOT_MOST; i++) n += SHOTS->each[i].state != SHOT_NONE;
+    for (unsigned i = 0; i < SHOT_MOST; i++) n += SHOTS->each[i].state == SHOT_TAKEN || SHOTS->each[i].state == SHOT_READY;
     return n;
 }
 static int shot_free(void)
@@ -78,7 +80,7 @@ static void develop_flush(void)
     __asm__ volatile("dsb" ::: "memory");
 }
 
-static bool develop_may(bool failed) { return developer.hardware && !failed && TRACE(24) != 1 && !processor_taken(); }
+static bool develop_may(bool failed) { return !failed && TRACE(24) != 1 && !processor_taken(); }
 
 // Before anything is made of a still, in place.
 static void develop_repair(uint32_t raw, const struct kz_dng *photo)
@@ -202,50 +204,5 @@ static bool develop_next(void)
         develop_flush();
         s->state = SHOT_READY;
     }
-    return true;
-}
-
-// In Kaizen's task with Fuji running, after Kaizen has left for good: what is still
-// undeveloped then. Half of the time goes to Fuji.
-static void fuji_delay(uint32_t ticks);
-static void develop_rest(void)
-{
-    developer.hardware = false;             // it is Fuji's again
-    develop_flush();
-    for (bool more = true; more; fuji_delay(1))
-        for (uint32_t began = TICKS_CORE0; more && TICKS_CORE0 - began < 10;) more = develop_next();
-    develop_flush();
-}
-
-// On core 1, with its interrupts off.
-static void develop_work(void)
-{
-    developer.hardware = true;
-    develop_flush();
-    while (!SHOTS->stop && develop_next()) {}
-    develop_flush();
-}
-
-static bool develop_busy(void) { return SECOND->work != 0; }
-
-static void develop_service(uint32_t per_ms)
-{
-    if (develop_busy() || shot_oldest(SHOT_TAKEN) < 0) return;
-    SHOTS->stop = 0;
-    SHOTS->per_ms = per_ms;
-    SECOND->stack = (uint32_t)(developer.stack + sizeof developer.stack / 4);
-    barrier();
-    SECOND->work = (uint32_t)develop_work;
-    barrier();
-}
-
-// Before core 1 goes back to Fuji. The work goes on later where it stopped.
-static bool develop_pause(uint32_t per_ms)
-{
-    struct clock c = start_clock(per_ms);
-    SHOTS->stop = 1;
-    barrier();
-    while (develop_busy())
-        if (tick(&c) > 1000) return false;
     return true;
 }

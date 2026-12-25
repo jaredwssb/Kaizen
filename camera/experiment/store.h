@@ -1,0 +1,278 @@
+// X-E2 4.11 emulator only. Kaizen's photos go on the card without Fuji's software. Core 1
+// does it when nothing is left to develop. Review reads the card on core 0 in between.
+#include "../media/calendar.h"
+#include "../media/write.h"
+#define SD(o) REG(0xfff50000u + (o))
+#define SD16(o) (*(volatile uint16_t *)(0xfff50000u + (o)))
+// What Fuji found when it started the card: its address on the bus and its size, and then the
+// file system, with the last photo's number.
+#define FUJI_CARD_ADDRESS REG(0xc700e0)
+#define FUJI_CARD_SECTORS REG(0xc700f4)
+#define FUJI_VOLUME REG(0xc6edb0)
+enum { VOLUME_TROUBLE = 0x16bd8 /* bits: 0x10 is a locked card, 8 a full one */, VOLUME_LAST = 0x16c56,
+       STORE_CHUNK = 2048 /* sectors at once. Review waits for one at most */ };
+
+// Both cores use this past their caches.
+static struct store {
+    uint32_t wanted, used;          // the card: by core 0, by core 1
+    uint32_t storing, leave;        // core 1 is at it. It has to stop where that does no harm
+    uint32_t sectors, address, locked, last;
+    uint32_t changed;               // since Fuji last looked
+    uint32_t notice;                // enum kz_notice, for core 0
+    uint8_t date[6];                // when Kaizen's clock was 0
+} __attribute__((aligned(32))) store_memory;
+#define STORE ((volatile struct store *)((uint32_t)&store_memory | 0x40000000u))
+static struct kz_writer writer;     // core 1's
+
+// Core 1 gives way: what it does can wait, and nobody waits for it.
+static bool card_take(struct clock *c)
+{
+    uint32_t start = tick(c);
+    STORE->wanted++;
+    barrier();
+    while (STORE->used)
+        if (tick(c) - start > 3000) return false;
+    return true;
+}
+static void card_give(void)
+{
+    barrier();
+    STORE->wanted--;
+    barrier();
+}
+static void card_use(void)
+{
+    for (;;) {
+        STORE->used = 1;
+        barrier();
+        if (!STORE->wanted) return;
+        STORE->used = 0;
+        barrier();
+        while (STORE->wanted) {}
+    }
+}
+
+// Frees the host's command and data lines, then has the card stop sending or receiving.
+static void card_reset(struct clock *c)
+{
+    uint32_t start = tick(c);
+    uint16_t timeout = SD16(0x2e);
+    SD16(0x2e) = timeout | 0x600;
+    while ((SD16(0x2e) & 0x600) && tick(c) - start < 10) {}
+    SD16(0x2e) = timeout;
+    SD(0x30) = 0xffffffff;
+    SD(8) = 0;
+    SD(12) = 0x0cdb0000;                                    // CMD12
+    while (!(SD(0x30) & 0xffff8001) && tick(c) - start < 20) {}
+    SD(0x30) = 0xffffffff;
+}
+
+// The card may still be busy with what it got before. CMD13 asks.
+static bool card_ready(struct clock *c)
+{
+    for (uint32_t start = tick(c); tick(c) - start < 1000;) {
+        uint32_t status, asked = tick(c);
+        SD(8) = STORE->address << 16;
+        SD(12) = 0x0d1a0000;
+        do status = SD(0x30); while (!(status & 0xffff0001) && tick(c) - asked < 10);
+        SD(0x30) = status;
+        if (!(status & 0xffff0000) && status & 1 && (SD(0x10) & 0x1f00) == 0x900) return true;
+    }
+    return false;
+}
+
+// As Fuji's own driver does it: DMA that stops at every 4 KB until its address is written again.
+// `u` reads the dial meanwhile, if there is one.
+static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t count, uint32_t ram, bool write)
+{
+    enum { DONE = 2, STEP = 8, FAILED = 0xffff8000 };
+    uint16_t clock = SD16(0x2c);
+    if ((SD(0x24) & 3) || SD(0x30) || (clock & 3) != 3) return false;
+    if (!(clock & 4)) SD16(0x2c) = clock | 4;
+    uint32_t addr = SD(0), block = SD(4), arg = SD(8), enable = SD(0x34), irq = SD(0x38), status = 0;
+    SD(0x38) = 0;
+    SD(0x34) = 0x01ff000b;
+    if (!write || card_ready(c)) {
+        SD(0) = ram | PAST_CACHE(0);
+        SD(4) = count << 16 | 0x200;
+        SD(8) = lba;
+        barrier();
+        // CMD25, or CMD18, with CMD12 at the end, or CMD17
+        SD(12) = write ? 0x193a0027 : count > 1 ? 0x123a0037 : 0x113a0011;
+        uint32_t start = tick(c);
+        do {
+            status = SD(0x30);
+            if ((status & (FAILED | DONE | STEP)) == STEP) {
+                uint32_t next = SD(0);
+                SD(0x30) = STEP;
+                SD(0) = next;
+                status = 0;
+            }
+            if (u) ui_dial(u);
+        } while (!(status & (FAILED | DONE)) && tick(c) - start < (write ? 2000 : 500));
+    }
+    bool ok = (status & (FAILED | DONE)) == DONE;
+    if (!ok) card_reset(c);
+    SD(0x30) = status;
+    SD(0) = addr;
+    SD(4) = block;
+    SD(8) = arg;
+    SD(0x34) = enable;
+    SD(0x38) = irq;
+    if (!(clock & 4)) SD16(0x2c) = clock;
+    barrier();
+    return ok;
+}
+
+// The writer's window is in core 1's cache, the photos are not. Only they are left unfinished.
+static bool store_run(struct clock *c, uint32_t sector, uint32_t count, uint32_t ram, bool write)
+{
+    bool photo = ram >= SHOT_AT;
+    if (count > STORE->sectors || sector > STORE->sectors - count) return false;
+    if (!photo) develop_flush();
+    while (count) {
+        uint32_t some = count < STORE_CHUNK ? count : STORE_CHUNK;
+        if (photo && STORE->leave) return false;
+        card_use();
+        STORE->changed |= write;
+        bool ok = card_move(c, 0, sector, some, ram, write);
+        STORE->used = 0;
+        barrier();
+        if (!ok) return false;
+        sector += some;
+        ram += some * KZ_SECTOR;
+        count -= some;
+    }
+    return true;
+}
+static bool store_read(void *c, uint32_t sector, uint32_t count, uint8_t *to) { return store_run(c, sector, count, (uint32_t)to, false); }
+static bool store_write(void *c, uint32_t sector, uint32_t count, const uint8_t *from) { return store_run(c, sector, count, (uint32_t)from, true); }
+
+// The oldest still that is developed. False if there is none, or if it has to wait.
+static bool store_next(void)
+{
+    int slot = shot_oldest(SHOT_READY);
+    if (slot < 0 || STORE->leave) return false;
+    volatile struct shot *s = &SHOTS->each[slot];
+    uint32_t raw = shot_raw((unsigned)slot), jpeg = shot_jpeg((unsigned)slot), files = s->files, bytes = s->bytes, n = 0;
+    struct clock c = start_clock(SHOTS->per_ms);
+    char date[19];
+    STORE->storing = 1;
+    writer.read = store_read;
+    writer.write = store_write;
+    writer.device = &c;
+    writer.sectors = STORE->sectors;
+    writer.last = STORE->last;
+    for (unsigned i = 0; i < 6; i++) writer.date[i] = s->date[i];
+    kz_date_text(date, writer.date);
+    kz_dng_date((uint8_t *)PAST_CACHE(raw), date);
+    if (files != 1) {
+        kz_photo_date((uint8_t *)PAST_CACHE(jpeg), date);
+        for (uint32_t i = bytes; i & (KZ_SECTOR - 1) && i < JPEG_STEP; i++) *(volatile uint8_t *)PAST_CACHE(jpeg + i) = 0;
+    }
+    barrier();
+    enum kz_written result = STORE->locked ? KZ_CARD_LOST : kz_write_begin(&writer, &n);
+    if (!result) {
+        if (s->stored) n = s->number;       // the other file of a pair
+        s->number = n;
+    }
+    for (unsigned kind = 0; !result && kind < 2; kind++) {
+        if (files == !kind || s->stored & 1u << kind) continue;     // 0 is the JPEG alone, 1 the DNG alone
+        result = kz_write_file(&writer, n, kind ? "DNG" : "JPG", (const uint8_t *)(kind ? raw : jpeg), kind ? KZ_DNG_BYTES : bytes);
+        if (result) break;
+        STORE->last = n;
+        s->stored |= 1u << kind;
+        TRACE(20)++;
+    }
+    if (result && STORE->leave) {           // later, from its beginning
+        STORE->storing = 0;
+        return false;
+    }
+    if (result) {
+        TRACE(21) = STILL_CARD;
+        STORE->notice = s->stored ? KZ_RAW_NOT_SAVED : KZ_NOT_SAVED;        // the JPEG goes first
+    }
+    s->state = SHOT_STORED;
+    STORE->storing = 0;
+    barrier();
+    return true;
+}
+
+// On core 1, with its interrupts off.
+static void develop_work(void)
+{
+    develop_flush();
+    while (!SHOTS->stop && (develop_next() || store_next())) {}
+    develop_flush();
+}
+
+static bool develop_busy(void) { return SECOND->work != 0; }
+
+static void develop_service(uint32_t per_ms)
+{
+    if (develop_busy() || !shot_count()) return;
+    SHOTS->stop = STORE->leave = 0;
+    SHOTS->per_ms = per_ms;
+    SECOND->stack = (uint32_t)(developer.stack + sizeof developer.stack / 4);
+    barrier();
+    SECOND->work = (uint32_t)develop_work;
+    barrier();
+}
+
+// Core 1 leaves Fuji's image hardware alone, until develop_service. It may go on storing.
+static bool develop_rests(uint32_t per_ms)
+{
+    struct clock c = start_clock(per_ms);
+    SHOTS->stop = 1;
+    barrier();
+    while (develop_busy() && !STORE->storing)
+        if (tick(&c) > 1000) return false;
+    return true;
+}
+
+// Before core 1 goes back to Fuji. The work goes on later where it stopped.
+static bool develop_pause(uint32_t per_ms)
+{
+    struct clock c = start_clock(per_ms);
+    SHOTS->stop = STORE->leave = 1;
+    barrier();
+    while (develop_busy())
+        if (tick(&c) > 4000) return false;
+    return true;
+}
+
+// With Fuji running, right before Kaizen takes over.
+static void store_meet(void)
+{
+    void (*calendar)(uint8_t *) = (void (*)(uint8_t *))0x951f98;
+    uint8_t date[16] = { 0 };
+    uint32_t volume = FUJI_VOLUME;
+    calendar(date);
+    for (unsigned i = 0; i < 6; i++) STORE->date[i] = date[i];
+    STORE->address = FUJI_CARD_ADDRESS;
+    STORE->sectors = FUJI_CARD_SECTORS;
+    STORE->locked = !volume || REG(volume + VOLUME_TROUBLE) & 0x17;
+    STORE->last = volume ? *(volatile uint16_t *)(volume + VOLUME_LAST) : 0;
+    STORE->wanted = STORE->used = 0;
+    barrier();
+}
+
+static volatile bool store_done;
+static void store_mounted(uint32_t nothing) { (void)nothing; store_done = true; }
+static void store_unmounted(uint32_t nothing)
+{
+    (void)nothing;
+    ((void (*)(void (*)(uint32_t)))0x12001b8)(store_mounted);
+}
+
+// Fuji keeps parts of the file system in RAM. After Kaizen has written to the card, Fuji has to
+// start over with it, as after it was a disk for a computer. With Fuji running, and in its UI task:
+// if that one asks for the card meanwhile, it shows a card error and takes no photo.
+static void store_return(void)
+{
+    if (!STORE->changed) return;
+    STORE->changed = 0;
+    store_done = false;
+    ((void (*)(void (*)(uint32_t)))0x9a7860)(store_unmounted);
+    for (unsigned i = 0; i < 300 && !store_done; i++) fuji_delay(1);
+}

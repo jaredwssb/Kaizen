@@ -186,7 +186,9 @@ static void ui_show(struct ui *u, struct kz_rect r)
 }
 
 #ifdef KZ_XE2_EMULATOR
+static void fuji_delay(uint32_t ticks);
 #include "../experiment/develop.h"
+#include "../experiment/store.h"
 #include "../experiment/playback.h"
 #include "../experiment/raw.h"
 #include "../experiment/still.h"

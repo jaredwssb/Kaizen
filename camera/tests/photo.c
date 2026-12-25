@@ -30,7 +30,7 @@ static struct kz_stream stream;
 static bool opened(const uint8_t *from, unsigned bytes)
 {
     memset(&card, 0, sizeof card);
-    kz_add(&card, from, bytes, KZ_JPG);
+    kz_add(&card, 0, from, bytes, KZ_JPG);
     assert(card.count == 1 && card.files[0].memory == from);
     return kz_open(&stream, &card, 0) && kz_jpeg_open(&jpeg, &stream);
 }

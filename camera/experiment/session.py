@@ -8,6 +8,7 @@ import json
 from io import BytesIO
 import math
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -40,7 +41,7 @@ SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), r
 
 
 class Camera:
-    def __init__(self, previous=None, *, continuous=False, free_clusters=None, files=None):
+    def __init__(self, previous=None, *, continuous=False, free_clusters=None, locked=False, files=None):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
@@ -51,9 +52,13 @@ class Camera:
             card = CardFiles.for_board(board)
             card.retain(filled(card.medium(), free_clusters), True, False)
 
+        def lock(board):
+            card = CardFiles.for_board(board)
+            card.board.native.card_contacts(card.name, True, True)
+
         self.b = asyncio.run(strict_rec.boot(
             doc, prepare(FID), {}, stock_card=True, card_present=True,
-            cold_observer=restore if previous else fill if free_clusters else None,
+            cold_observer=restore if previous else fill if free_clusters else lock if locked else None,
             option_overlay_id=recipe.still_option_overlay_id, instruction_limit=1_200_000_000, card_files=files,
             # Continuous drive waits for a face result on every frame. A single
             # electronic shot stalls if the virtual detector gives one early.
@@ -656,16 +661,24 @@ def metering(scenes):
         return numpy.log2(camera.field("lines") * camera.field("times") / camera.field("rest"))
 
     def photos():
-        """In stops, by how much Kaizen's is brighter than Fuji's, and how bright that one is."""
+        """In stops, by how much Kaizen's is brighter than Fuji's, and how bright that one is.
+
+        Kaizen's own light may move by its step of an eighth between the two; that does not count.
+        """
         nonlocal number
         number += 2
         stills.native(False)
+        camera.shutter(False)  # Fuji reads the card again after Kaizen's photo, and meters late then.
+        live()
+        asked = camera.brightness()
         camera.shutter(True)
+        moved = (asked - camera.brightness()) / 100
+        assert abs(moved) < 0.2
         fuji = camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number - 1:04}.RAF")
         stills.native(True)
         own = stills.take(number)
         light = [numpy.log2(developed(data)[0] + 1.0) for data in (own, fuji)]
-        return float(numpy.median(light[0] - light[1])), float(numpy.median(light[1]))
+        return float(numpy.median(light[0] - light[1])) - moved, float(numpy.median(light[1]))
 
     if scenes:
         # Fuji meters for itself after a turned dial, so that comes before.
@@ -685,7 +698,7 @@ def metering(scenes):
             # By now Fuji's software has had the scene in its own live picture.
             alone = (camera.half(FUJI_SCENE) - shown) / 100
             print(f"Scene {name}: photos {off:+.2f} stops apart, Fuji alone would give {-alone:+.2f}", flush=True)
-            assert abs(off) < 0.15 and abs(alone) < 0.4  # Kaizen follows from an eighth of a stop on.
+            assert abs(off) < 0.1 and abs(alone) < 0.4
         print("PASS  Kaizen gives real scenes the light that Fuji does")
         return
 
@@ -994,14 +1007,14 @@ class Stills:
         assert not camera.word(TRACE + 84) and camera.field("phase") == 2
 
     def saved(self, files, timeout_ms=30000):
-        """Wait until so many more files are on the card and Kaizen is back."""
-        camera, photos = self.camera, self.camera.field("photos")
+        """Wait until so many more files are on the card. Fuji's software has no part in it."""
+        camera, photos, returned = self.camera, self.camera.field("photos"), self.camera.field("returns")
         self.stored += files
         camera.advance(timeout_ms, lambda: camera.field("phase") == 2 and (
             camera.word(TRACE + 80) == self.stored or camera.word(TRACE + 84)))
         camera.advance(200)
         assert not camera.word(TRACE + 84) and camera.word(TRACE + 80) == self.stored, "still failed"
-        assert camera.field("photos") == photos and not camera.media.state()["busy"], "Fuji took one too"
+        assert camera.field("photos") == photos and camera.field("returns") == returned, "Fuji had the camera"
         assert not camera.field("crashes") and not camera.field("unrestored") and not camera.field("trouble")
 
     def read(self, number, kind="DNG"):
@@ -1160,6 +1173,7 @@ def still_press():
 
     luma, returned = camera.mean_y(), camera.field("returns")
     assert line() == (False, False)
+    stills.hardware(1)  # Kaizen's own development takes long enough to look at.
     stills.taken()
     camera.advance(100)
     frames = camera.live_frames(300)
@@ -1174,13 +1188,14 @@ def still_press():
     camera.advance(300)
     assert not camera.word(TRACE + 88) and line() == (False, True)
     assert camera.field("returns") == returned and not camera.word(TRACE + 80) and not camera.field("photos")
-    # Review has them from memory, and nothing is stored while it is open.
+    # Review has them from memory, and nothing is developed while it is open.
     camera.key(890, 6)
     waiting = camera.screen(1, "still-waiting", count=4)
     camera.dial(3)
     first = camera.screen(1, "still-waiting-first", count=4)
     camera.advance(7000)
     assert camera.field("returns") == returned and camera.word(TRACE) == 1 and not camera.word(TRACE + 80)
+    stills.hardware(0)
     camera.key(890, 6)
     stills.saved(4, 60000)
     camera.advance(100)
@@ -1390,7 +1405,7 @@ def still_long():
         number += 1
     stills.hardware(0)
 
-    # Whoever leaves right after a series does not wait long, and Fuji stores finished files.
+    # Whoever leaves right after a series does not wait long.
     before = stills.by_hardware()
     for _ in range(3):
         stills.taken(60)
@@ -1511,31 +1526,43 @@ def still_off():
 
 
 def still_card():
-    """Stills in a row, a press while Fuji stores one, the highest ISO, and a restart."""
+    """Stills in a row, a press while one is stored, one by Fuji, the highest ISO, and a restart."""
     camera = Camera()
     camera.launch(electronic=True)
     stills = Stills(camera)
     camera.setup("raw")
     camera.speed("125")
     files = {n: stills.take(n) for n in (1, 2)}
-    # A press while Fuji has the camera to store a still is a photo of Fuji's.
+    # A press while one is stored is a photo like any other.
     stills.taken()
-    camera.advance(9000, lambda: camera.field("phase") == 5)
-    returned = camera.field("returns")
-    stills.press(60)
-    camera.advance(12000, lambda: camera.field("phase") == 2 and camera.field("returns") > returned)
-    camera.advance(200)
-    stills.stored += 1
-    files[3] = stills.read(3)
-    assert camera.field("photos") == 1 and camera.word(TRACE + 80) == stills.stored
-    assert stills.read(4, "RAF").startswith(b"FUJIFILMCCD-RAW ")
+    camera.advance(9000, lambda: camera.media.state()["busy"])
+    stills.taken(60)
+    stills.saved(2)
+    files |= {n: stills.read(n) for n in (3, 4)}
+    # Review shows one from memory while core 1 stores it, and later from the card.
+    stills.taken()
+    camera.advance(9000, lambda: camera.media.state()["busy"])
+    camera.key(890, 6)
+    memory = camera.screen(1, "still-storing", count=5)
+    camera.key(890, 6)
+    stills.saved(1)
+    files[5] = stills.read(5)
+    camera.key(890, 6)
+    assert camera.screen(1, "still-stored", count=5).tobytes() == memory.tobytes()
+    camera.key(890, 6)
+    camera.advance(300)
+    # Fuji sees what Kaizen has stored and goes on with the next number.
+    stills.native(False)
+    camera.shutter(True)
+    stills.native(True)
+    assert stills.read(6, "RAF").startswith(b"FUJIFILMCCD-RAW ")
     camera.quick_menu(1)
     camera.dial(5)
     camera.key(100)
     camera.advance(900)
     assert camera.field("iso_kept") == 6
-    files[5] = stills.take(5)
-    tags = Image.open(BytesIO(files[5])).getexif()
+    files[7] = stills.take(7)
+    tags = Image.open(BytesIO(files[7])).getexif()
     print(f"ISO {tags.get_ifd(34665)[34855]}, BaselineExposure {float(tags[50730])}", flush=True)
     assert tags.get_ifd(34665)[34855] == 6400 and 1.4 < float(tags[50730]) < 1.6
     dates = [Image.open(BytesIO(data)).getexif()[306] for data in files.values()]
@@ -1551,11 +1578,11 @@ def still_card():
     fresh = Camera(previous=camera)
     fresh.launch(electronic=True)
     again = Stills(fresh)
-    files[6] = again.take(6)
+    files[8] = again.take(8)
     medium = fresh.media.medium()
     assert all(medium.read(f"DCIM/100_FUJI/DSCF{n:04}.DNG") == data for n, data in files.items())
     check_card(medium)
-    print("PASS  Five stills in one sequence with Fuji's, highest ISO, restart and a clean file system")
+    print("PASS  Seven stills in one sequence with Fuji's, highest ISO, restart and a clean file system")
 
 
 def filled(medium, free):
@@ -1599,7 +1626,7 @@ def still_failure():
         camera.advance(20000, lambda: camera.word(TRACE + 84) == failure)
         camera.advance(3000)
         assert camera.word(TRACE + 80) == files and camera.field("photos") == 0
-        assert camera.field("phase") == 2 and camera.field("returns") == returned + (failure == 5)
+        assert camera.field("phase") == 2 and camera.field("returns") == returned
         assert not camera.field("crashes") and abs(camera.mean_y() - luma) < 2 and camera.live_frames(200) > 3
         print(f"Failure {failure}: live view after {camera.word(TRACE + 88)} ms", flush=True)
         # Orange above the shooting line, until any press.
@@ -1622,12 +1649,36 @@ def still_failure():
     # What is left has room for Fuji's JPEG.
     stills.native(False)
     camera.shutter(True)
-    camera.jpeg(3)
+    camera.jpeg(2)
+    # Only what was filled in advance belongs to no file.
+    check_card(camera.media.medium(), 261951 - 600 - 1)
     print("PASS  Live view returns without a frame and with a full card, and no empty file stays")
 
 
-def check_card(medium):
-    """The file system as macOS sees it. The image has holes, so it takes little room."""
+def still_locked():
+    """A card with its lock on: live view goes on, a notice says it, and the card stays as it is."""
+    camera = Camera(locked=True)
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    camera.speed("125")
+    before = camera.media.state()["revision"]
+    for _ in range(2):
+        camera.b.write_memory(TRACE + 84, bytes(4))
+        stills.press()
+        camera.advance(20000, lambda: camera.word(TRACE + 84))
+        camera.advance(300)
+        assert camera.word(TRACE + 84) == 5 and not camera.word(TRACE + 80) and camera.live_frames(200) > 3
+        assert camera.field("phase") == 2 and not camera.field("returns") and not camera.field("crashes")
+    state = camera.media.state()
+    assert state["protected"] and state["revision"] == before and not state["data_faults"]
+    camera.key(890, 6)
+    camera.advance(3000, lambda: camera.word(TRACE) == 1)
+    assert not camera.word(TRACE + 4) and not camera.word(TRACE + 8)  # no error and no photos
+    print("PASS  A locked card stays as it is, and live view goes on")
+
+
+def check_card(medium, lost=0):
+    """The file system as macOS sees it, with so many clusters that belong to no file. The image has holes, so it takes little room."""
     sectors = medium.sparse_sectors()
     start, length = struct.unpack_from("<2I", sectors[0], 454)
     with TemporaryDirectory() as directory:
@@ -1639,8 +1690,11 @@ def check_card(medium):
                     image.seek((sector - start) * 512)
                     image.write(data)
         check = subprocess.run(["/sbin/fsck_msdos", "-n", path], capture_output=True, text=True)
-    print(*check.stdout.strip().splitlines(), sep="\n  ", flush=True)
-    assert not check.returncode, check.stdout + check.stderr
+    found = re.findall(r"Found (\d+) orphaned", check.stdout)
+    wrong = [line for line in check.stdout.splitlines() if not re.match(
+        r"\*\* |Warning: (Found (orphan cluster|\d+ orphaned)|Free space in FSInfo|\d+ files)|Fix\?|: no", line) and line.strip()]
+    print(f"Card: {check.stdout.strip().splitlines()[-1].removeprefix('Warning: ')}", flush=True)
+    assert not wrong and [int(n) for n in found] == [lost] * bool(lost) and (lost or not check.returncode), check.stdout + check.stderr
 
 
 def burst(high):
@@ -1863,6 +1917,8 @@ if __name__ == "__main__":
             still_card()
         elif mode == "still-failure":
             still_failure()
+        elif mode == "still-locked":
+            still_locked()
         elif mode == "long":
             long_exposure()
         elif mode == "restart":

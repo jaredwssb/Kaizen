@@ -10,6 +10,11 @@ typedef bool (*kz_read_run)(void *, uint32_t sector, uint32_t count, uint8_t *);
 enum kz_kind { KZ_JPG, KZ_RAF, KZ_DNG };
 // `memory` holds a photo that is not on the card yet.
 struct kz_file { uint32_t number, first, size; enum kz_kind kind; const uint8_t *memory; };
+// Where a FAT32 volume has its parts, in sectors of the card.
+struct kz_volume {
+    uint32_t fat, fat_size, copies, data, per_cluster, info /* 0 for none */;
+    uint32_t root, last;            // clusters
+};
 struct kz_card {
     kz_read_block read;
     void *device;
@@ -25,9 +30,11 @@ struct kz_stream {
     uint32_t cluster, sector, pos, remaining;
     uint8_t block[KZ_SECTOR];
 };
+// Finds the volume at sector 0 or in the first partition. `block` is for one sector.
+bool kz_mount(struct kz_volume *v, kz_read_block read, void *device, uint32_t sectors, uint8_t *block);
 bool kz_scan(struct kz_card *c, kz_read_block read, void *device, uint32_t sectors);
-// Puts a file from memory in front, until the next scan.
-void kz_add(struct kz_card *c, const uint8_t *memory, uint32_t size, enum kz_kind kind);
+// Adds a file from memory, until the next scan: with this number in the newest folder, or 0 for the next one.
+void kz_add(struct kz_card *c, uint32_t number, const uint8_t *memory, uint32_t size, enum kz_kind kind);
 bool kz_open(struct kz_stream *s, struct kz_card *c, unsigned index);
 unsigned kz_read(struct kz_stream *s, uint8_t *dst, unsigned n);
 // The rest of the current sector in place, or the next one. 0 at the end.

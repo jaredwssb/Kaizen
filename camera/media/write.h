@@ -1,0 +1,33 @@
+#ifndef KZ_WRITE_H
+#define KZ_WRITE_H
+#include "card.h"
+
+// New photos on a FAT32 card, next to those of Fuji's cameras: DCIM/100_FUJI/DSCF0001.JPG.
+// It only ever adds. A file's data goes first, then its place in both copies of the FAT, and its
+// name last, so whatever stops it in between, no photo is damaged and no broken one appears.
+enum { KZ_RUNS = 1100 /* pieces of a file. A DNG has at most 1047 clusters of 32 KB */,
+       KZ_WINDOW = 32 /* sectors of the FAT or a folder at once */ };
+typedef bool (*kz_write_run)(void *, uint32_t sector, uint32_t count, const uint8_t *);
+enum kz_written { KZ_WRITTEN, KZ_CARD_FULL, KZ_CARD_LOST /* or a file system that is not right */ };
+struct kz_writer {
+    kz_read_run read;
+    kz_write_run write;
+    void *device;
+    uint32_t sectors;               // of the card
+    uint32_t last;                  // the number of the last photo, on whichever card: 1 to 9999, or 0
+    uint8_t date[6];                // year from 2000, month, day, hour, minute, second
+    struct kz_volume volume;
+    uint32_t from;                  // the cluster to look for room from
+    uint32_t folder, cluster;       // its number and where it starts
+    uint32_t window, filled;        // the first sector in `block`, and how many
+    uint32_t dirty[2];              // which of them have changed
+    struct { uint32_t first, count; } runs[KZ_RUNS];
+    uint8_t block[KZ_WINDOW * KZ_SECTOR] __attribute__((aligned(32)));
+};
+
+// Prepares the card for one more photo: looks at what is there, makes folders if it has to, and
+// says which number is next, 1 to 9999.
+enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *number);
+// Adds DSCF and this number with an extension such as "JPG". The rest of the data's last sector is written too.
+enum kz_written kz_write_file(struct kz_writer *w, uint32_t number, const char *extension, const uint8_t *data, uint32_t bytes);
+#endif

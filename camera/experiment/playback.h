@@ -1,8 +1,6 @@
 // X-E2 4.11 emulator only. Both Fuji cores are parked during these reads.
 #include "../media/jpeg.h"
-#define SD(o) REG(0xfff50000u + (o))
-#define SD16(o) (*(volatile uint16_t *)(0xfff50000u + (o)))
-enum { AHEAD_MOST = 64, CARD_SECTORS = 16777216 };
+enum { AHEAD_MOST = 64 };
 static struct kz_card album;
 static struct kz_decoder decoder;
 // Sectors in the order of the card. One at first, then twice as many each time the
@@ -21,61 +19,10 @@ static void preview_ready(void)
     TRACE(9) = TRACE(8);
 }
 
-// Frees the host's command and data lines, then has the card stop sending.
-static void playback_reset(struct ui *u)
-{
-    uint32_t start = tick(u->clock);
-    uint16_t timeout = SD16(0x2e);
-    SD16(0x2e) = timeout | 0x600;
-    while ((SD16(0x2e) & 0x600) && tick(u->clock) - start < 10) {}
-    SD16(0x2e) = timeout;
-    SD(0x30) = 0xffffffff;
-    SD(8) = 0;
-    SD(12) = 0x0cdb0000;                                    // CMD12
-    while (!(SD(0x30) & 0xffff8001) && tick(u->clock) - start < 20) {}
-    SD(0x30) = 0xffffffff;
-}
-
-// As Fuji's own driver reads: DMA that stops at every 4 KB until its address is written again.
 static bool playback_fetch(struct ui *u, uint32_t lba, uint32_t count, uint32_t to)
 {
-    enum { DONE = 2, STEP = 8, FAILED = 0xffff8000 };
-    TRACE(4) = SD(0x24);
-    TRACE(5) = SD(0x30);
-    TRACE(6) = SD16(0x2c);
-    uint16_t clock = SD16(0x2c);
-    if ((SD(0x24) & 3) || SD(0x30) || (clock & 3) != 3) return false;
-    if (!(clock & 4)) SD16(0x2c) = clock | 4;
-    uint32_t addr = SD(0), block = SD(4), arg = SD(8), enable = SD(0x34), irq = SD(0x38);
-    SD(0x38) = 0;
-    SD(0x34) = 0x01ff000b;
-    SD(0) = to;
-    SD(4) = count << 16 | 0x200;
-    SD(8) = lba;
-    barrier();
-    SD(12) = count > 1 ? 0x123a0037 : 0x113a0011;           // CMD18 with CMD12 at the end, or CMD17
-    uint32_t status, start = tick(u->clock);
-    do {
-        status = SD(0x30);
-        if ((status & (FAILED | DONE | STEP)) == STEP) {
-            uint32_t next = SD(0);
-            SD(0x30) = STEP;
-            SD(0) = next;
-            status = 0;
-        }
-        if (u->views.view != KZ_LIVE) ui_dial(u);
-    } while (!(status & (FAILED | DONE)) && tick(u->clock) - start < 500);
-    TRACE(7) = status;
-    bool ok = (status & (FAILED | DONE)) == DONE;
-    if (!ok) playback_reset(u);
-    SD(0x30) = status;
-    SD(0) = addr;
-    SD(4) = block;
-    SD(8) = arg;
-    SD(0x34) = enable;
-    SD(0x38) = irq;
-    if (!(clock & 4)) SD16(0x2c) = clock;
-    barrier();
+    bool ok = card_take(u->clock) && card_move(u->clock, u->views.view == KZ_LIVE ? 0 : u, lba, count, to, false);
+    card_give();
     return ok;
 }
 
@@ -110,7 +57,7 @@ static bool playback_sector(void *device, uint32_t lba, uint8_t *dst)
     if (lba - ahead.first >= ahead.count) {
         uint32_t count = ahead.count && lba == ahead.first + ahead.count ? 2 * ahead.count : 1;
         if (count > AHEAD_MOST) count = AHEAD_MOST;
-        if (count > CARD_SECTORS - lba) count = 1;
+        if (count > STORE->sectors - lba) count = 1;
         ahead.count = 0;
         if (!playback_fetch(u, lba, count, (uint32_t)ahead_data)) return false;
         ahead.first = lba;
@@ -128,7 +75,7 @@ static bool playback_sector(void *device, uint32_t lba, uint8_t *dst)
 
 static bool playback_run(void *device, uint32_t lba, uint32_t count, uint8_t *to)
 {
-    if (count > CARD_SECTORS || lba > CARD_SECTORS - count) return false;
+    if (count > STORE->sectors || lba > STORE->sectors - count) return false;
     while (count) {
         uint32_t now = count < WHOLE_RUN ? count : WHOLE_RUN;
         if (playback_wanted(device) || !playback_fetch(device, lba, now, (uint32_t)to & ~PAST_CACHE(0))) return false;
@@ -203,7 +150,7 @@ static bool whole_open(struct kz_decoder *d, struct kz_stream *s)
     uint32_t w = j->width, h = j->height, plan[3];
     struct kz_image fit = kz_fit((struct kz_image){.w = W, .h = H}, w, h);
     if (!fit.h || !fit.w || (fit.w & 15) || w * scaler_lines(h, fit.h) * 2 > WHOLE_SMALL ||
-        !scaler_plan(w, scaler_lines(h, fit.h), fit.w, scaler_blocks(fit.h), plan) || !develop_pause(u->clock->per_ms) || processor_taken()) return false;
+        !scaler_plan(w, scaler_lines(h, fit.h), fit.w, scaler_blocks(fit.h), plan) || !develop_rests(u->clock->per_ms) || processor_taken()) return false;
     whole.failures++;
     if (!processor_decode((uint32_t)file & ~PAST_CACHE(0), bytes, place, w * h * 2, u->clock->per_ms)) return false;
     whole.place = place;
@@ -221,7 +168,7 @@ static bool whole_open(struct kz_decoder *d, struct kz_stream *s)
 
 static bool playback_photo(struct ui *u, const struct kz_image *tile)
 {
-    return (whole.place && whole.index == tile->index && develop_pause(u->clock->per_ms) && whole_draw(u, tile)) ||
+    return (whole.place && whole.index == tile->index && develop_rests(u->clock->per_ms) && whole_draw(u, tile)) ||
            kz_panel_photo(&decoder, &album, tile, (uint32_t *)u->panel, preview_ready, whole_open);
 }
 
@@ -239,21 +186,27 @@ static bool playback_key(struct ui *u, enum kz_control key)
     return true;
 }
 
-// Stills that are not stored yet, from RAM as DNGs. Each is one as soon as it has its preview.
-static void playback_waiting(struct ui *u)
+// What is on the card, and stills that are not yet, from RAM as DNGs. Each is one as soon as
+// it has its preview. The card stays as it is until both are known.
+static bool playback_scan(struct ui *u)
 {
     uint32_t start = tick(u->clock), last = 0;
-    for (;;) {
+    for (int i = 0; i < SHOT_MOST; i++)
+        while (SHOTS->each[i].state == SHOT_TAKEN && SHOTS->each[i].preview < KZ_PREVIEW_H && tick(u->clock) - start < 3000) {}
+    bool ok = card_take(u->clock) && kz_scan(&album, playback_sector, u, STORE->sectors);
+    while (ok) {
         int next = -1;
-        for (int i = 0; i < SHOT_MOST; i++)
-            if (SHOTS->each[i].state != SHOT_NONE && SHOTS->each[i].order > last &&
-                (next < 0 || SHOTS->each[i].order < SHOTS->each[next].order)) next = i;
-        if (next < 0) return;
-        while (SHOTS->each[next].preview < KZ_PREVIEW_H)
-            if (tick(u->clock) - start > 3000) return;
+        for (int i = 0; i < SHOT_MOST; i++) {
+            volatile struct shot *s = &SHOTS->each[i];
+            if ((s->state == SHOT_TAKEN || s->state == SHOT_READY) && s->preview == KZ_PREVIEW_H && s->order > last &&
+                (next < 0 || s->order < SHOTS->each[next].order)) next = i;
+        }
+        if (next < 0) break;
         last = SHOTS->each[next].order;
-        kz_add(&album, (const uint8_t *)(shot_raw((unsigned)next) | 0x40000000u), KZ_DNG_BYTES, KZ_DNG);
+        kz_add(&album, SHOTS->each[next].number, (const uint8_t *)PAST_CACHE(shot_raw((unsigned)next)), KZ_DNG_BYTES, KZ_DNG);
     }
+    card_give();
+    return ok;
 }
 
 static void playback_service(struct ui *u)
@@ -261,16 +214,16 @@ static void playback_service(struct ui *u)
     if (!u->redraw || u->views.view == KZ_LIVE) return;
     u->redraw = false;
     TRACE(0) = 100 + u->views.view;
-    ahead.count = 0;                                        // Fuji may have written since
+    ahead.count = 0;                                        // it may have changed since
     if (u->scan) {
         TRACE(8) = TRACE(9) = 0;
         u->scan = false;
         whole.place = 0;
-        if (!kz_scan(&album, playback_sector, u, CARD_SECTORS)) {
+        if (!playback_scan(u)) {
             if (u->shutter) return;
             album.count = 0;
             u->views.error = KZ_CARD_FAILED;
-        } else playback_waiting(u);
+        }
         u->views.count = album.count;
     }
     uint32_t *screen = (uint32_t *)u->panel;

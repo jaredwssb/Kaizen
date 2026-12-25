@@ -4,8 +4,7 @@
 
 enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
        MODE_COUNT = 90, STILL_MODE = 0x0c,
-       REST_200 = 2899, REST_STILL = 260 /* Fuji's gain at ISO 200 and its most: 4095 / rest */,
-       STILL_REST_MS = 300 /* without a button before Fuji gets the camera to store */ };
+       REST_200 = 2899, REST_STILL = 260 /* Fuji's gain at ISO 200 and its most: 4095 / rest */ };
 /* The sensor's modes: 90 pairs of register and value, always the same registers. */
 #define STILL_TABLE ((const volatile uint32_t *)0x146f078u)
 #define LIVE_TABLE ((const volatile uint32_t *)0x162da6cu)
@@ -16,7 +15,6 @@ enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
 
 // TRACE 19 lets the shutter button take these stills. 20 counts the files on
 // the card, 21 has the last failure and 22 the time in ms until live view.
-enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD };
 
 // What live view has and the still changes, then what consumes its frames.
 static const uint32_t still_input[] = { 0x54, 0x58, 0x5c, 0x7c, 0x80, 0x84, 0x60, 0x64, 0x68,
@@ -29,7 +27,7 @@ enum { INPUTS = sizeof still_input / 4, WINDOW = INPUTS - 6, READERS = sizeof st
 static struct {
     enum { STILL_READY, STILL_COUNTING, STILL_SETTLING, STILL_EARLY, STILL_EXPOSING, STILL_RETURNING } state;
     uint32_t input[INPUTS], reader[READERS], picture /* bank */;
-    uint32_t pressed, since, frame_ms, lines, rest, touched /* a button, last */, on /* the switch */;
+    uint32_t pressed, since, frame_ms, lines, rest, on /* the switch */;
     unsigned slot, waiting /* stills not stored yet, as shown */;
     uint32_t up;                            /* when the button was last down */
     struct kz_dng photo;
@@ -242,32 +240,27 @@ static void still_consume(void)
 }
 
 // Core 1 gets the frame. Live view is back, and the next still can follow.
-static void still_taken(const struct ui *u)
+static void still_taken(const struct ui *u, uint32_t ms)
 {
     volatile struct shot *s = &SHOTS->each[still.slot];
+    uint8_t date[6];
+    for (unsigned i = 0; i < 6; i++) date[i] = STORE->date[i];
+    kz_date_add(date, ms / 1000);
+    for (unsigned i = 0; i < 6; i++) s->date[i] = date[i];
     s->photo = still.photo;
     s->files = u->views.kept.files;
     s->order = ++SHOTS->taken;
-    s->repaired = s->preview = s->rows = s->coarse = s->bytes = 0;
+    s->repaired = s->preview = s->rows = s->coarse = s->bytes = s->number = s->stored = 0;
     barrier();
     s->state = SHOT_TAKEN;
 }
 
-// The emulated power switch, off when the pin is low. Kaizen first develops what is
-// waiting. Fuji stores that, sees the switch too and shuts the camera down.
+// The emulated power switch, off when the pin is low. Kaizen first stores what is
+// waiting. Fuji sees the switch too and shuts the camera down.
 static bool still_off(uint32_t ms)
 {
     if (PORT(0) >> 5 & 1 || ms < still.on) still.on = ms;
     return ms - still.on >= 50;
-}
-
-// Is there something to store, and nobody at the camera? A series is stored at its
-// end, or as soon as something can be when there is no room for another still.
-static bool still_storable(const struct ui *u, uint32_t ms)
-{
-    if (ui_buttons() || u->clicks || still.state != STILL_READY || still.ours || ms < still.touched) still.touched = ms;
-    return ms - still.touched >= STILL_REST_MS && u->views.view == KZ_LIVE && u->menu.mode == KZ_SHOOTING &&
-           !u->opening && shot_oldest(SHOT_READY) >= 0 && (shot_oldest(SHOT_TAKEN) < 0 || shot_free() < 0);
 }
 
 // True while the still has the buttons.
@@ -279,6 +272,12 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         still.waiting = waiting;
         u->redraw = true;
     }
+    if (STORE->notice) {
+        still_notice(u, (enum kz_notice)STORE->notice);
+        STORE->notice = 0;
+    }
+    for (unsigned i = 0; u->views.view == KZ_LIVE && i < SHOT_MOST; i++)
+        if (SHOTS->each[i].state == SHOT_STORED) SHOTS->each[i].state = SHOT_NONE;
     // Contacts bounce. A later press stays with Fuji, which takes a photo of its own then.
     if (still.ours) {
         SHUTTER_WAITS = 1 << 10 | 1 << 11;
@@ -343,7 +342,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         e->row = e->sum = 0;
         e->next = ms + METER_EVERY;
         TRACE(22) = ms - still.pressed;
-        if (!TRACE(21)) still_taken(u);
+        if (!TRACE(21)) still_taken(u, still.pressed);
         still.state = STILL_READY;
         still.ours = true;                  /* until the button is up; nothing hands over */
         still.up = ms;
@@ -361,65 +360,4 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
     }
     still.since = ms;
     return true;
-}
-
-static volatile uint32_t still_removed;
-static void still_remove_done(uint32_t status) { still_removed = 1 + status; }
-
-static bool still_write(const char *path, uint32_t from, uint32_t bytes)
-{
-    void (*discard)(void (*)(uint32_t), const char *) = (void (*)(void (*)(uint32_t), const char *))0x9a4bcc;
-    uint32_t (*open)(const char *, uint32_t) = (uint32_t (*)(const char *, uint32_t))0x9a48d4;
-    uint32_t (*write)(uint32_t, uint32_t, const void *) = (uint32_t (*)(uint32_t, uint32_t, const void *))0x9a49e4;
-    uint32_t (*close)(uint32_t, uint32_t, uint32_t) = (uint32_t (*)(uint32_t, uint32_t, uint32_t))0x9a4a44;
-    uint32_t file = open(path, 1);
-    if (!file) return false;
-    uint32_t written = write(file, bytes, (const void *)from);
-    if (!close(file, 0, 0) && written == bytes) return true;
-    // A full card keeps the name without its data. Only this call's own file goes.
-    still_removed = 0;
-    discard(still_remove_done, path);
-    for (unsigned i = 0; i < 300 && !still_removed; i++) fuji_delay(1);
-    return false;
-}
-
-// In Kaizen's task, with Fuji running. Fuji's own numbering names the files, so
-// both kinds of photo share one sequence. Fuji's calls return when its storage
-// task is done.
-static void still_store(void)
-{
-    uint32_t (*name)(char *, const char *, const char *) = (uint32_t (*)(char *, const char *, const char *))0x997e54;
-    void (*calendar)(uint8_t *) = (void (*)(uint8_t *))0x951f98;
-    static const uint8_t place[6] = { 2, 5, 8, 11, 14, 17 };
-    for (int slot; (slot = shot_oldest(SHOT_READY)) >= 0;) {
-        volatile struct shot *s = &SHOTS->each[slot];
-        uint32_t raw = shot_raw(slot), jpeg = shot_jpeg(slot), files = s->files;
-        char path[48] = { 0 }, date[19];
-        uint8_t now[16] = { 0 };
-        calendar(now);                      /* year, month, day, hour, minute, second */
-        for (unsigned i = 0; i < 19; i++) date[i] = "2000:00:00 00:00:00"[i];
-        for (unsigned i = 0; i < 6; i++) {
-            uint32_t tens = divide(now[i], 10);
-            date[place[i]] = (char)('0' + tens);
-            date[place[i] + 1] = (char)('0' + now[i] - 10 * tens);
-        }
-        kz_dng_date((uint8_t *)(raw | 0x40000000u), date);
-        if (files != 1) kz_photo_date((uint8_t *)(jpeg | 0x40000000u), date);
-        barrier();
-        bool stored = !name(path, 0, 0), some = false;
-        unsigned end = 0;
-        while (path[end]) end++;
-        for (unsigned kind = 0; stored && kind < 2; kind++) {
-            if (files == !kind) continue;   /* 0 is the JPEG alone, 1 the DNG alone */
-            for (unsigned i = 0; i < 5; i++) path[end + i] = (kind ? ".DNG" : ".JPG")[i];
-            stored = still_write(path, kind ? raw : jpeg, kind ? KZ_DNG_BYTES : s->bytes);
-            TRACE(20) += stored;
-            some |= stored;
-        }
-        if (!stored) {
-            TRACE(21) = STILL_CARD;
-            still.notice = some ? KZ_RAW_NOT_SAVED : KZ_NOT_SAVED;   /* the JPEG goes first */
-        }
-        s->state = SHOT_NONE;
-    }
 }
