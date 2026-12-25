@@ -275,7 +275,7 @@ or removable media are involved. To run just the repeated capture test, use
 `both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
-`still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
+`still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card`, `still-locked` and `still-failure`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
@@ -477,15 +477,15 @@ Sensor cold start and physical timing remain open.
 
 ### Kaizen full-frame stills
 
-Run `make session-run SESSION_MODES="still still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off still-card still-locked still-failure"`.
+Run `make session-run SESSION_MODES="still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off still-card still-locked still-failure"`.
 In these tests Kaizen takes the photo itself, at 4992 × 3300 samples, and makes
 its own full-size JPEG. The [capture code](../camera/experiment/still.h) is only in
-the emulator build and only acts when the test sets trace word 19. Otherwise Fuji
-takes every photo.
+the emulator build and only acts when the test sets trace word 19: 2 for the mechanical
+shutter, 1 for the electronic one. Otherwise Fuji takes every photo.
 
-1. Kaizen stops live view, switches the sensor to its full mode with Fuji's own
-   table and command order for the electronic shutter, and lets the first good
-   frame go, as Fuji does.
+1. Kaizen stops live view and switches the sensor to its full mode with Fuji's own
+   table and command order. The [mechanical shutter](#the-mechanical-shutter) then
+   makes the exposure. With the electronic one, Kaizen lets the first good frame go, as Fuji does.
 2. RAW channel 2 writes the next frame to RAM, into one of four places from
    `0x14000000`. Live view returns and the next still can follow.
 3. Core 1, which is idle while Fuji is paused, [develops](../camera/experiment/develop.h)
@@ -508,8 +508,8 @@ takes every photo.
 
 "Saving" stays above the shooting line until everything is on the card. Review
 shows waiting stills from RAM and the others from the card, which it shares with core 1
-in pieces of 1 MB. When Fuji is needed for something else, such as a setting or a Bulb
-exposure, the work stops and goes on afterwards; a file that was half written starts again.
+in pieces of 1 MB. When Fuji is needed for something else, such as a setting,
+the work stops and goes on afterwards; a file that was half written starts again.
 After Fn2 and the power switch, Kaizen finishes everything first.
 
 The [card writer](../camera/media/write.c) knows FAT32. It takes the highest number in
@@ -549,12 +549,40 @@ photo are then the same as Fuji's and in the same order, at ISO 200 and 3200, an
 hardware, core 1 gives each listed sample the middle value of up to eight samples of its
 color around it.
 
+#### The mechanical shutter
+
+In live view the shutter is open. For a photo, a motor closes it and tensions its springs, and two
+magnets hold the curtains. The exposure begins when the first magnet lets go and ends when the second
+one does. Then the motor opens the shutter again. The [motor and magnets](../camera/experiment/shutter.h) and the
+[times](../camera/xe2/shutter.h) come from recordings of what Fuji's software writes at each place of the dial.
+
+- The motor runs until a contact says that the shutter is closed (18.8 ms in the emulator) or open (43.8 ms).
+  Kaizen looks at the contact without a pause and brakes. After 80 ms it stops in any case, says "Photo not
+  taken" and uses the electronic shutter from then on.
+- Two timing outputs of the sensor's receiver let the curtains go, at a line and a clock of
+  a sensor frame. Up to about 1/100 s both go in the same frame. For longer times the second
+  one goes some frames of 24.97 ms later. The frame after that reads the sensor.
+- The factory measured the curtains of each camera. Kaizen takes the same four values as Fuji. The virtual
+  camera's adjustment is zero, so the host test also calculates with that of a real X-E2S. If the
+  data cannot be right, Kaizen takes no photo.
+- Bulb lasts as long as the button is down. For Time, one press opens the shutter and the next one closes
+  it, and so it is for Bulb after the self-timer. The power switch and a full hour also end the exposure. The photo is stored in each case.
+  The seconds so far take the place of the speed. Between 1/4 s and an hour the sensor
+  uses less power while it collects light, as with Fuji's software.
+- The flash contact closes for 10 ms when the first curtain is across.
+
+`still-shutter` and `still-shutter-slow` compare whole photos with Fuji's at seven places of the dial. `still-endless` checks
+that Bulb and Time collect light in proportion to the time in the photo's tags.
+
 Results of the reference run:
 
 | Check | Result |
 | --- | --- |
-| Samples that differ from Fuji's RAW at 1/125, 1/1000 and 1/15 s | 0 of 15,980,544 |
-| Live view after the press | 255 to 270 ms |
+| Mechanical shutter: samples that differ from Fuji's RAW at 1/4000, 1/250, 1/125, 1/60, 1/30, 1/15 and 1/4 s | 0 of 15,980,544 |
+| Electronic shutter: the same at 1/125, 1/1000 and 1/15 s | 0 of 15,980,544 |
+| Bulb for 0.06 and 1 s, Time for 2 s: light for each second of the time in the tags | the same within 0.2 % |
+| Live view after the press, mechanical | 142 ms at 1/125 s, 169 at 1/30 s, 394 at 1/4 s |
+| Live view after the press, electronic | 255 to 270 ms |
 | Files on the card after the full press: JPEG alone, RAW alone, both | 0.75, 0.78 and 0.85 s; Fuji alone takes 1.12, 1.17 and 1.20 s |
 | Pixels from the still processor against Fuji's photo | identical where the white balance is too (ISO 800): 0 of 31,961,088 bytes differ |
 | JPEG against Fuji's of the same light, Daylight and Pastel looks, largest mean channel error of 255 | 0.6 at a quarter of the size, 1.1 at 100%; 1.2 and 1.6 without the hardware |
@@ -565,14 +593,15 @@ Results of the reference run:
 | Fuji's own playback of Kaizen's JPEG | opens with date, number, shutter speed and ISO; mean error 1.8 |
 | Four JPEGs in a row | taken within 1.3 s, all stored after 2.3 s; a fifth press meanwhile says "Photo not taken" |
 | Two waiting JPEGs after Fn2, without the hardware | stored after 14 s; until then Kaizen stays |
-| Power switch | off after 1.5 s, or 1.8 s with two JPEG and DNG pairs waiting; all four files stored |
+| Power switch | off after 1.5 s, 1.8 s with two JPEG and DNG pairs waiting, 2.2 s with the shutter open for Time; everything stored |
 | File too long for the encoder | made again with coarser steps, or without the hardware if none fits |
-| Self-timer of 2 s | live view after 2267 ms; BACK cancels |
+| Self-timer of 2 s | live view after 2142 ms; BACK cancels |
 | Press while a still is stored | the next still, with the next number |
 | Fuji's next photo after Kaizen has stored | takes the number after Kaizen's; Fuji mounts the card again first, 0.1 s |
 | ISO 6400 | stored with a BaselineExposure of 1.52 stops |
 | Six photos and a restart | all files intact, file system without errors |
-| No frame from the sensor | live view after 398 ms, nothing stored |
+| No frame from the sensor | live view after 263 ms, nothing stored |
+| Motor does not start | "Photo not taken", live view after 89 ms, then photos with the electronic shutter |
 | Card with room for the JPEG only | JPEG stored, "RAW not saved", no empty DNG |
 | Locked card | "Photo not saved", the card is not touched |
 
@@ -607,7 +636,16 @@ Limits:
 - Without the hardware, the JPEG has no noise reduction or sharpening. Neither way corrects the lens.
 - A still that cannot be stored is lost. Kaizen says so on screen until the next press.
 - Aperture and focus stay as live view has them. Kaizen does not drive the lens.
-- Bulb and Time still go to Fuji.
+- The mechanical shutter has only run in the emulator. A wrong order could damage a real
+  one, so its code is not in the camera build, and a first run on the camera needs its own plan.
+- The receiver tells when a frame begins only with an interrupt, and those are off. Kaizen counts the
+  frames with its own clock. Over an hour that has to stay right within a few milliseconds.
+- For each change of the sensor's mode Fuji also switches two clocks (`0xfff8802c`, `0xfff88024`) and sets up
+  `0xfff11000`. Kaizen does not, and the emulator shows no difference.
+- The virtual curtains let 0.42 ms more light through than their outputs say, for Fuji as well, so photos at 1/1000 s
+  and faster are brighter than live view there. The tests that compare brightness use the electronic shutter.
+- That pin 5 of port 7 is the flash contact is a guess from its timing.
+- Long exposures get no dark frame against hot pixels.
 - Fuji's recorder ignores a new ISO that arrives during a half-press. Kaizen now holds the
   press back until the recorder has it, 15 to 80 ms, once per change and only in the emulator
   build. Before, at most the first change after the start reached Fuji's photos.

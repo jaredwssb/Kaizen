@@ -44,10 +44,12 @@ enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_RAW_NOT_SAVED, KZ_
 struct kz_strip {
     uint8_t notice; // Set by the caller. Shown above the shooting line.
     uint8_t saving; // Also set by the caller: how many photos are not on the card yet.
+    uint16_t seconds; // And this: how long the shutter has been open. Takes the place of the speed.
     struct kz_rect dirty[KZ_DIRTY_MOST];
     uint32_t writes; // Includes overdraw.
     uint8_t selected[KZ_ROWS], committed[KZ_ROWS];
     struct kz_dials dials;
+    uint16_t counted;
     uint8_t count, row, status, noticed, waited;
     bool valid, open;
 };

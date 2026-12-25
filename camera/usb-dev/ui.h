@@ -187,6 +187,7 @@ static void ui_show(struct ui *u, struct kz_rect r)
 
 #ifdef KZ_XE2_EMULATOR
 static void fuji_delay(uint32_t ticks);
+static void ui_draw(struct ui *u);
 #include "../experiment/develop.h"
 #include "../experiment/store.h"
 #include "../experiment/playback.h"
@@ -237,6 +238,20 @@ static void ui_opening(struct ui *u)
 }
 
 /* True when the user wants Fuji back: the shutter or Fn2 (trash) button. */
+static void ui_draw(struct ui *u)
+{
+    struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
+    u->redraw = false;
+#ifdef KZ_XE2_EMULATOR
+    u->strip.notice = still.notice;
+    u->strip.saving = (uint8_t)still.waiting;
+    u->strip.seconds = still.seconds;
+#endif
+    kz_draw_strip(&u->strip, &out, &u->menu, &u->dials, UI_PICTURES);
+    for (int i = 0; i < u->strip.count; i++)
+        ui_show(u, u->strip.dirty[i]);
+}
+
 static bool ui_step(struct ui *u, uint32_t ms)
 {
     uint32_t now = ui_buttons();
@@ -288,17 +303,7 @@ static bool ui_step(struct ui *u, uint32_t ms)
 #ifdef KZ_XE2_EMULATOR
     if (u->views.view != KZ_LIVE) return false;
 #endif
-    if (u->redraw) {
-        struct kz_surface out = { UI_DRAWN, STRIP, W, KZ_STRIP_H, W };
-        u->redraw = false;
-#ifdef KZ_XE2_EMULATOR
-        u->strip.notice = still.notice;
-        u->strip.saving = (uint8_t)still.waiting;
-#endif
-        kz_draw_strip(&u->strip, &out, &u->menu, &u->dials, UI_PICTURES);
-        for (int i = 0; i < u->strip.count; i++)
-            ui_show(u, u->strip.dirty[i]);
-    }
+    if (u->redraw) ui_draw(u);
     return false;
 }
 

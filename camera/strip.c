@@ -101,6 +101,30 @@ static int text(struct brush b, int x, int baseline, const char *s, const uint32
     return x;
 }
 
+static char *decimal(char end[6], unsigned value)
+{
+    char *p = end + 5;
+    *p = 0;
+    do {
+        *--p = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    return p;
+}
+
+// The speed, or how long the shutter has been open so far.
+static struct kz_rect speed(struct brush b, const struct kz_dials *dials)
+{
+    const struct kz_rect r = {KZ_MARGIN, FADE_Y + FADE_H, KZ_CELL_X - KZ_MARGIN, KZ_STRIP_H - FADE_Y - FADE_H};
+    char digits[6];
+    box(b, r.x, r.y, r.w, r.h, (uint32_t)SHADE << 24);
+    if (b.strip->seconds)
+        text(b, text(b, r.x, LAST_LINE, decimal(digits, b.strip->seconds), white_on_picture), LAST_LINE, " s", white_on_picture);
+    else
+        text(b, r.x, LAST_LINE, speeds[dials->speed], white_on_picture);
+    return r;
+}
+
 // Only what is set, at the bottom of the picture: nothing for a compensation of
 // zero or a timer that is off.
 static void shooting(struct brush b, const struct kz_menu *m, const struct kz_dials *dials, int status)
@@ -115,7 +139,7 @@ static void shooting(struct brush b, const struct kz_menu *m, const struct kz_di
         text(b, KZ_MARGIN, MIDDLE_LINE, notices[b.strip->notice], orange_on_picture);
     else if (b.strip->saving)
         text(b, KZ_MARGIN, MIDDLE_LINE, "Saving", white_on_picture);
-    text(b, KZ_MARGIN, LAST_LINE, speeds[dials->speed], white_on_picture);
+    speed(b, dials);
     if (thirds)
         x = text(b, x, LAST_LINE, thirds < 0 ? "-" : "+", white_on_picture);
     text(b, x, LAST_LINE, stops[thirds < 0 ? -thirds : thirds], white_on_picture);
@@ -191,9 +215,11 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
     s->writes = 0;
     if (!open) {
         full = full || differ(s->committed, m->committed) || s->status != status ||
-               s->noticed != s->notice || !s->waited != !s->saving || s->dials.speed != dials->speed || s->dials.compensation != dials->compensation;
+               s->noticed != s->notice || !s->waited != !s->saving || s->dials.compensation != dials->compensation;
         if (full)
             shooting(b, m, dials, status);
+        else if (s->dials.speed != dials->speed || s->counted != s->seconds)
+            s->dirty[s->count++] = speed(b, dials);
     } else if (full || s->row != m->row) {
         full = true;
         box(b, 0, 0, KZ_STRIP_W, KZ_STRIP_H, BLACK);
@@ -219,6 +245,7 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
         s->committed[i] = m->committed[i];
     }
     s->dials = *dials;
+    s->counted = s->seconds;
     s->row = m->row;
     s->open = open;
     s->status = status;
@@ -230,17 +257,6 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
 
 // Full-screen views reuse the strip's glyphs and straight-alpha pixel format.
 // The caller clears the display to black and supplies the requested pictures.
-static char *decimal(char end[6], unsigned value)
-{
-    char *p = end + 5;
-    *p = 0;
-    do {
-        *--p = (char)('0' + value % 10);
-        value /= 10;
-    } while (value);
-    return p;
-}
-
 bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out)
 {
     if (!v || !out || !out->pixels || out->width != KZ_STRIP_W || out->height != KZ_DISPLAY_H ||

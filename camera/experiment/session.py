@@ -4,6 +4,7 @@ Run via make session-run. Requires the local reference emulator and private
 firmware inputs. Only the emulated board is accessed.
 """
 import asyncio
+from datetime import datetime
 import json
 from io import BytesIO
 import math
@@ -354,7 +355,7 @@ def review():
     # The same without the hardware.
     camera.key(890, 6)
     assert camera.word(TRACE) == 0
-    Stills(camera).hardware(1)
+    Stills(camera, 1).hardware(1)
     timed(lambda: camera.key(890, 6))
     verify(camera.screen(1, "review-raf-alone", count=2), photos[0])
     times["alone"] = timed(lambda: camera.dial(1))
@@ -623,7 +624,7 @@ def auto_iso():
     before = limits()
     camera.launch(electronic=True)
     assert camera.field("iso_kept") == 0
-    stills, number = Stills(camera), 0
+    stills, number = Stills(camera, 1), 0
     camera.setup("jpeg")
     for choice, speeds in ((2, ("125",)), (-2, ("15", "60", "125", "1000"))):
         camera.quick_menu(1)
@@ -649,7 +650,7 @@ def metering(scenes):
     import numpy
     camera = Camera()
     camera.launch(electronic=True)
-    stills, number = Stills(camera), 0
+    stills, number = Stills(camera, 1), 0
     camera.setup("raw")
     camera.quick_menu(1)
     camera.dial(-1)
@@ -738,7 +739,7 @@ def light_changes():
     last saw it, and whenever the button comes. Fuji also learns only then that the speed dial has turned."""
     camera = Camera()
     camera.launch(electronic=True)
-    stills = Stills(camera)
+    stills = Stills(camera, 1)
     stills.native(False)
     camera.quick_menu(1)
     camera.dial(-1)
@@ -781,7 +782,7 @@ def look_range():
     camera = Camera()
     setting = lambda: (camera.word(0xcbf18c), camera.word(0xcbf77c), camera.word(0xcbf1b8), camera.word(0xcbf194))
     camera.launch(electronic=True, slowest=4)  # 1/250 s for AUTO1, which goes from 200 to 800.
-    stills, number, now = Stills(camera), 0, [0, 0]
+    stills, number, now = Stills(camera, 1), 0, [0, 0]
     assert setting() == (2, 10, 11, 1) and camera.field("iso_kept") == 0
     camera.setup("both")
 
@@ -975,9 +976,10 @@ def electronic():
 
 
 class Stills:
-    """Photos that Kaizen takes itself. TRACE 19 turns them on."""
-    def __init__(self, camera):
+    """Photos that Kaizen takes itself. TRACE 19 turns them on: 1 with the electronic shutter, 2 with the mechanical one."""
+    def __init__(self, camera, shutter=2):
         self.camera = camera
+        self.shutter = shutter
         self.stored = 0
         self.native(True)
 
@@ -989,7 +991,7 @@ class Stills:
         return self.camera.word(TRACE + 92)
 
     def native(self, on):
-        self.camera.b.write_memory(TRACE + 76, struct.pack("<I", on))
+        self.camera.b.write_memory(TRACE + 76, struct.pack("<I", on and self.shutter))
 
     def press(self, hold_ms=100):
         for pin, level in ((2, 0), (3, 0)):
@@ -1042,7 +1044,7 @@ def still():
     import numpy
     camera = Camera()
     camera.launch(electronic=True)
-    stills = Stills(camera)
+    stills = Stills(camera, 1)
     camera.setup("raw")
     for number, speed in ((1, "125"), (3, "1000"), (5, "15")):
         stills.native(False)
@@ -1069,10 +1071,117 @@ def still():
     print("PASS  Kaizen's full frames are Fuji's, sample for sample, and share its numbering")
 
 
+def still_shutter(speeds):
+    """The mechanical shutter: Kaizen's frames against Fuji's at the same place of the dial."""
+    camera = Camera()
+    camera.launch()
+    stills = Stills(camera)
+    camera.setup("raw")
+    for number, speed in zip(range(1, 99, 2), speeds):
+        stills.native(False)
+        camera.speed(speed)
+        camera.shutter(True)
+        fuji = camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.RAF")
+        stills.native(True)
+        data = stills.take(number + 1)
+        ours, theirs = developed(data)[0], developed(fuji)[0]
+        different = int((ours != theirs).sum())
+        seconds = float(Image.open(BytesIO(data)).getexif().get_ifd(34665)[33434])
+        print(f"1/{speed}: {different} of {ours.size} samples differ from Fuji's RAW, mean {ours.mean():.0f}, "
+              f"time 1/{1 / seconds:.1f} s, live view after {camera.word(TRACE + 88)} ms", flush=True)
+        assert not different and abs(seconds * int(speed) - 1) < 0.07
+    print("PASS  With the mechanical shutter too, Kaizen's full frames are Fuji's, sample for sample")
+
+
+def still_endless():
+    """Bulb and Time without Fuji's software: as long as the shutter was open, as much light, and the tags say so."""
+    camera = Camera()
+    camera.launch()
+    camera.b.set_scene_rgb(6, 4, bytes(72 * [90]), white_luminance=2)
+    stills = Stills(camera)
+    camera.setup("raw")
+    number, light = 0, []
+
+    def photo(speed, act, seconds):
+        nonlocal number
+        number += 1
+        camera.speed(speed)
+        camera.b.write_memory(TRACE + 88, bytes(4))
+        act()
+        camera.advance(6000, lambda: camera.word(TRACE + 88) > 0)
+        stills.saved(1)
+        data = stills.read(number)
+        tags = Image.open(BytesIO(data)).getexif().get_ifd(34665)
+        rows, time = developed(data)[0], float(tags[33434])
+        light.append(float(rows.mean()) / (time + 0.00042))    # The emulated curtains pass that much more.
+        print(f"{speed}: {time:.3f} s at ISO {tags[34855]}, mean {rows.mean():.0f}, {light[-1]:.0f} for a second", flush=True)
+        assert tags[34855] == 200 and rows.max() < 16383 and abs(time - seconds) < 0.06, (rows.max(), seconds)
+        assert abs(light[-1] / light[0] - 1) < 0.01
+
+    def press(level):
+        camera.pin(2, level)
+        camera.pin(3, level)
+
+    def hold(ms):
+        def act():
+            press(0)
+            camera.advance(ms)
+            press(1)
+        return act
+
+    def line():
+        """Everything Kaizen shows while shooting, and the place of the speed in it."""
+        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        screen = Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR").crop((0, 320, 720, 480))
+        speed = screen.crop((24, 112, 144, 160))
+        screen.paste(0, (24, 112, 144, 160))
+        return screen.tobytes(), speed
+
+    def twice():
+        before, name = line()
+        hold(100)()
+        camera.advance(900)
+        counted = []
+        for second in (1, 2):               # The first look is between 0.8 and 0.9 s.
+            assert line()[0] == before
+            counted.append(line()[1])
+            camera.advance(500 if second == 1 else 0)
+            if second == 1:
+                counted.append(line()[1])
+                camera.advance(500)
+        counted[0].save(OUT / "still-second-0.png")
+        counted[1].save(OUT / "still-second-1.png")
+        assert counted[0].tobytes() == name.tobytes() != counted[1].tobytes()
+        assert not camera.word(TRACE + 88)
+        hold(100)()
+        camera.advance(500)
+        assert line()[1].tobytes() == name.tobytes()
+
+    # The shutter opens 40 ms after the press, and closes in the second frame after the button is up.
+    photo("4", hold(100), 0.25)
+    photo("B", hold(1000), 1.0)
+    photo("B", hold(20), 0.06)
+    photo("T", twice, 2.0)
+
+    # After the self-timer the button is up already, so Bulb is like Time.
+    camera.quick_menu(2)
+    camera.dial(1)
+    camera.key(100)
+    assert camera.field("timer_kept") == 1
+
+    def later():
+        hold(100)()
+        camera.advance(2900)
+        hold(100)()
+
+    photo("B", later, 1.0)
+    print("PASS  Bulb and Time without Fuji's software, by the button and with the right light and tags")
+
+
 def still_review():
     """A still next to Fuji's JPEG with the same look: single photo, grid and 100 % crop."""
     camera = Camera()
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("raw")
     camera.speed("30")
@@ -1106,7 +1215,7 @@ def still_jpeg():
     """Kaizen's JPEG next to its own DNG and to Fuji's JPEG of the same light, with two looks.
     First from Fuji's hardware, then Kaizen's own work."""
     camera = Camera()
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("both")
     camera.speed("125")
@@ -1138,7 +1247,9 @@ def still_jpeg():
         more, other = tags.get_ifd(34665), theirs.get_ifd(34665)
         assert more[34855] == other[34855] == 200 and more[40962] == 4896 and more[40963] == 3264
         assert abs(float(more[33434]) / float(other[33434]) - 1) < 0.05
-        assert tags[306] == more[36867] and "2000" < tags[306] <= theirs[306], (tags[306], theirs[306])
+        # Fuji's photo came a second later, but its first one has a time that is up to 3 s old.
+        taken, later = (datetime.strptime(date, "%Y:%m:%d %H:%M:%S") for date in (tags[306], theirs[306]))
+        assert tags[306] == more[36867] and -3 < (later - taken).total_seconds() < 5, (taken, later)
         # The thumbnail is the second directory's.
         first, = struct.unpack_from("<I", ours, 16)
         second, = struct.unpack_from("<I", ours, 12 + first + 2 + 12 * struct.unpack_from("<H", ours, 12 + first)[0])
@@ -1160,7 +1271,7 @@ def still_jpeg():
 def still_press():
     """Live view and the buttons while stills are developed, a full series, the self-timer and its cancel."""
     camera = Camera()
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.speed("125")
 
@@ -1212,7 +1323,7 @@ def still_press():
     start = camera.b.virtual_ticks
     stills.take(5)
     print(f"Self-timer: live view back {camera.word(TRACE + 88)} ms after the press", flush=True)
-    assert 2200 < camera.word(TRACE + 88) < 2400 and camera.b.virtual_ticks > start + 2 * 12_000_000
+    assert 2100 < camera.word(TRACE + 88) < 2400 and camera.b.virtual_ticks > start + 2 * 12_000_000
     # BACK stops the timer. Nothing is stored or handed over.
     returned = camera.field("returns")
     stills.press()
@@ -1229,7 +1340,7 @@ def still_hardware(high):
     photo with the same look, at each ISO and dynamic range. Some of them, with a look each."""
     camera = Camera()
     native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("jpeg")
     camera.speed("250")
@@ -1315,7 +1426,7 @@ def still_repair():
     low += lists(0x3b4940, 0x28f2, [(1500 + 12 * i, 1500) for i in range(6)], [(30, 1503)])
     lists(0x11c840, 0x28e6, [(900, 77)], [(100 + i, 2100 + 3 * i) for i in range(9)])
     lists(0x3b8ba8, 0x28f8, [(1700, 1600)], [(300, 903), (301, 909)])
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("raw")
     camera.speed("125")
@@ -1387,7 +1498,7 @@ def still_repair():
 def still_long():
     """Files that are too long for the hardware, then leaving right after a series."""
     camera = Camera()
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("jpeg")
     camera.speed("125")
@@ -1423,9 +1534,9 @@ def still_long():
 
 
 def still_leave():
-    """Fuji is needed while a still is developed without its hardware: a setting, a Bulb exposure, and Fn2."""
+    """While a still is developed without Fuji's hardware: a setting, for which Fuji is needed, a Bulb exposure, and Fn2."""
     camera = Camera()
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     stills.hardware(1)
     camera.speed("125")
@@ -1442,12 +1553,10 @@ def still_leave():
     stills.taken()
     camera.advance(700)
     camera.speed("B")
-    camera.shutter(True, hold_ms=1000, timeout_ms=12000)
-    # Fuji's is stored first, so it has the lower number.
-    assert not camera.word(TRACE + 80) - 1 and camera.field("photos") == 1
-    seconds = float(camera.jpeg(2).getexif().get_ifd(34665)[33434])
-    stills.saved(1)
-    assert abs(seconds - 1) < 0.1 and float(camera.jpeg(3).getexif().get_ifd(34665)[33434]) < 0.01
+    stills.taken(1000)
+    stills.saved(2)
+    seconds = [float(camera.jpeg(number).getexif().get_ifd(34665)[33434]) for number in (2, 3)]
+    assert seconds[0] < 0.01 and abs(seconds[1] - 1) < 0.1 and not camera.field("photos"), seconds
 
     camera.speed("125")
     for _ in range(2):
@@ -1459,7 +1568,7 @@ def still_leave():
     camera.advance(60000, lambda: camera.field("phase") == 3)
     print(f"Both waiting stills stored {(camera.b.virtual_ticks - start) / 12e6:.1f} s after Kaizen left", flush=True)
     camera.advance(500)
-    assert not camera.media.state()["busy"] and not camera.word(TRACE + 84) and camera.word(TRACE + 80) == 4
+    assert not camera.media.state()["busy"] and not camera.word(TRACE + 84) and camera.word(TRACE + 80) == 5
     camera.jpeg(4)
     camera.jpeg(5)
     # Fuji's own playback opens Kaizen's JPEG.
@@ -1492,18 +1601,23 @@ def still_leave():
 
 
 def still_off():
-    """The power switch while Kaizen has the camera: with nothing to do, and with two photos waiting."""
+    """The power switch while Kaizen has the camera: with nothing to do, with two photos waiting, and with the shutter open."""
     inputs = json.loads(Path(registry.ROOT / emulator_target.RECIPES[FID].persistence_template).read_text())["off_inputs"]
     previous = None
-    for count in (0, 2):
+    for count, kind in ((0, "nothing"), (2, "two photos waiting"), (1, "the shutter open")):
         camera = Camera(previous=previous)
-        camera.launch(electronic=True)
+        camera.launch()
         stills = Stills(camera)
         if count:
             camera.setup("both")
-        for _ in range(count):
+        if count == 1:
+            camera.speed("T")
+            stills.press()
+            camera.advance(700)
+            assert not camera.word(TRACE + 88)
+        for _ in range(count - 1 and count):
             stills.taken()
-        if count:
+        if count == 2:
             camera.key(890, 6)
             camera.screen(1, "still-off", count=count)
         switch(camera.b, inputs)
@@ -1515,12 +1629,12 @@ def still_off():
                 if not camera.b.failure:
                     raise
         assert str(camera.b.failure["message"]).startswith("supply off:"), camera.b.failure
-        print(f"Off {(camera.b.virtual_ticks - start) / 12e6:.1f} s after the switch, {count} photos waiting", flush=True)
+        print(f"Off {(camera.b.virtual_ticks - start) / 12e6:.1f} s after the switch with {kind}", flush=True)
         assert camera.word(TRACE + 80) == 2 * count and not camera.word(TRACE + 84) and not camera.field("crashes")
         previous = camera
-    for number in (1, 2):
-        camera.jpeg(number)
-        assert len(stills.read(number)) == 34282496
+    for number in (1, 2, 3):
+        time = float(camera.jpeg(number).getexif().get_ifd(34665)[33434])
+        assert len(stills.read(number)) == 34282496 and (time > 0.5) == (number == 3), time
     check_card(camera.media.medium())
     print("PASS  The power switch works under Kaizen, and photos that were waiting are stored first")
 
@@ -1528,7 +1642,7 @@ def still_off():
 def still_card():
     """Stills in a row, a press while one is stored, one by Fuji, the highest ISO, and a restart."""
     camera = Camera()
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("raw")
     camera.speed("125")
@@ -1576,7 +1690,7 @@ def still_card():
     assert camera.field("phase") == 3
     strict_rec.stock_power_off(camera.b, firmware_document(registry.load(FID)), on_progress=lambda _: None)
     fresh = Camera(previous=camera)
-    fresh.launch(electronic=True)
+    fresh.launch()
     again = Stills(fresh)
     files[8] = again.take(8)
     medium = fresh.media.medium()
@@ -1605,9 +1719,9 @@ def filled(medium, free):
 
 
 def still_failure():
-    """No frame from the sensor, then a card with room for a JPEG but not for its DNG."""
+    """No frame from the sensor, a card with room for a JPEG but not for its DNG, and a shutter that does not close."""
     camera = Camera(free_clusters=600)
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.setup("both")
     camera.speed("125")
@@ -1627,7 +1741,7 @@ def still_failure():
         camera.advance(3000)
         assert camera.word(TRACE + 80) == files and camera.field("photos") == 0
         assert camera.field("phase") == 2 and camera.field("returns") == returned
-        assert not camera.field("crashes") and abs(camera.mean_y() - luma) < 2 and camera.live_frames(200) > 3
+        assert not camera.field("crashes") and abs(camera.mean_y() - luma) < 2 and camera.live_frames(200) > 3, camera.mean_y() - luma
         print(f"Failure {failure}: live view after {camera.word(TRACE + 88)} ms", flush=True)
         # Orange above the shooting line, until any press.
         panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
@@ -1646,19 +1760,30 @@ def still_failure():
     failed(5, 1)
     assert "DSCF0002" not in str(camera.media.medium().tree())
     camera.setup("jpeg")
-    # What is left has room for Fuji's JPEG.
-    stills.native(False)
-    camera.shutter(True)
+    # A motor that does not start, so the shutter stays open. The electronic one takes over.
+    # The code has 0x20002, its first pin high, and then 0x40000, its second pin low.
+    start = [i for i in range(len(code) - 3) if [word & 0xffff0fff for word in (*code[i:i + 2], code[i + 3])]
+             == [0xe3000002, 0xe3400002, 0xe3a00701]]
+    assert len(start) == 1, start
+    camera.b.write_memory(kaizen.HOME + 4 * start[0], struct.pack("<I", code[start[0]] - 2))
+    failed(6, 1)
+    camera.speed("T")
+    camera.advance(1000)
+    luma = camera.mean_y()                  # the live picture for T has its own brightness
+    failed(6, 1)
+    camera.speed("125")
+    stills.stored = 1
+    stills.take(2, ("JPG",))
     camera.jpeg(2)
     # Only what was filled in advance belongs to no file.
     check_card(camera.media.medium(), 261951 - 600 - 1)
-    print("PASS  Live view returns without a frame and with a full card, and no empty file stays")
+    print("PASS  Live view returns without a frame, with a full card and with a stuck shutter, and no empty file stays")
 
 
 def still_locked():
     """A card with its lock on: live view goes on, a notice says it, and the card stays as it is."""
     camera = Camera(locked=True)
-    camera.launch(electronic=True)
+    camera.launch()
     stills = Stills(camera)
     camera.speed("125")
     before = camera.media.state()["revision"]
@@ -1897,6 +2022,12 @@ if __name__ == "__main__":
             electronic()
         elif mode == "still":
             still()
+        elif mode == "still-shutter":
+            still_shutter(("125", "4000", "250", "30"))
+        elif mode == "still-shutter-slow":
+            still_shutter(("60", "15", "4"))
+        elif mode == "still-endless":
+            still_endless()
         elif mode == "still-review":
             still_review()
         elif mode == "still-jpeg":

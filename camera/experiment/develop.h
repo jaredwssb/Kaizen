@@ -18,7 +18,7 @@ _Static_assert(SHOT_STEP >= KZ_DNG_BYTES && SHOT_LINES + sizeof(struct sample_li
 _Static_assert(KZ_PHOTO_W / 16 % RESTART_UNITS == 0, "each row of units starts with a mark");
 _Static_assert((KZ_RAW_TOP + KZ_CROP_Y) % 6 == 0 && KZ_CROP_X % 6 == 0, "develop_cell() and develop_row() need that");
 
-enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD };
+enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD, STILL_SHUTTER };
 enum shot_state { SHOT_NONE, SHOT_TAKEN, SHOT_READY, SHOT_STORED /* Review may still show it from here */ };
 struct shot {
     uint32_t state, order;      // enum shot_state; from 1 up in the order they were taken

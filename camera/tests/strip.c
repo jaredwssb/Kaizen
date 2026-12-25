@@ -16,7 +16,7 @@ static const struct kz_surface surface = {
 
 static void check_frame(const struct kz_menu *m)
 {
-    struct kz_strip fresh = {.notice = strip.notice, .saving = strip.saving};
+    struct kz_strip fresh = {.notice = strip.notice, .saving = strip.saving, .seconds = strip.seconds};
     struct kz_surface expected = {
         reference, KZ_STRIP_W * KZ_STRIP_H, KZ_STRIP_W, KZ_STRIP_H, KZ_STRIP_W
     };
@@ -124,6 +124,23 @@ static void shooting_line(void)
     check_frame(&m);
     assert(strip.count == 1 && !memcmp(before, reference, sizeof before));
     strip.saving = 0;
+    // An hour at most, in the place of the speed and in no other.
+    dials.speed = KZ_SPEED_T;
+    dials.compensation = -9;
+    check_frame(&m);
+    memcpy(before, reference, sizeof before);
+    static const uint16_t times[] = {1, 59, 3600};
+    for (int i = 0; i < 3; i++) {
+        strip.seconds = times[i];
+        check_frame(&m);
+        assert(strip.count == 1 && strip.writes < 7000);
+        for (int y = 0; y < KZ_STRIP_H; y++)
+            for (int x = 0; x < KZ_STRIP_W; x++)
+                assert((x >= KZ_MARGIN && x < KZ_CELL_X && y >= 112) || at(x, y) == before[y * KZ_STRIP_W + x]);
+    }
+    strip.seconds = 0;
+    check_frame(&m);
+    assert(strip.count == 1 && !memcmp(before, reference, sizeof before));
     strip.notice = KZ_NOTICE_COUNT;
     assert(!kz_draw_strip(&strip, &surface, &m, &dials, &thumbs));
     strip.notice = KZ_NO_NOTICE;
