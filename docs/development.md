@@ -233,7 +233,7 @@ make build/kaizen/arm/card.elf
 uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.img DSCF0001.JPG
 ```
 
-- The [reader](../camera/media/card.c) accepts a FAT32 volume at sector zero
+- The [reader](../camera/media/card.c) accepts a FAT32 or [exFAT](#exfat) volume at sector zero
   or in the first MBR partition. It walks short uppercase DCIM names, caps
   directory reads at 4096 sectors and retains the highest 256 folder/file
   numbers. Ordering by number does not account for counter rollover. File
@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance` and `cold-power`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power` and `cold-exfat`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -358,6 +358,24 @@ timer and files from the card.
 
 Limits: another card has its own settings. A computer that formats the card removes them. The
 camera build does not have this yet, since it writes nothing to the card.
+
+### exFAT
+
+SDXC cards, 64 GB and more, come with exFAT. Kaizen [reads and writes](../camera/media/exfat.h) it with the code for FAT32: the three
+entries that a file has there become the one of FAT32, and back. Checksums, the map of what is taken and files that do
+without the FAT are the differences that remain.
+
+- The order is the same: data, FAT if the file is in pieces, map, name. The three entries of a file are always in one sector, so they are all there or none.
+- A folder never grows, because its size is also in the entry of the folder itself. When fewer than two more files fit, the next photo
+  gets a new folder and the numbers go on. With clusters of 128 KB that is after about 1280 files.
+- The map has to be in one piece, as every formatter makes it. Otherwise the card counts as unreadable.
+- Kaizen does not mark the card as being in use while it writes, and leaves the note of how full it is as it was.
+
+The host test pulls the card at 216 moments. macOS checked a virtual 64 GB card that it had made itself, after
+15 photos by Kaizen, some of them in pieces between other files: no errors, and every file the same byte for byte. In the
+`cold-exfat` test Kaizen alone gets such a card while the camera is on. Then the same card is in the camera for a start with Fuji's
+software, which reads it and goes on with the next number, and so does Kaizen next to it. macOS checks the card there too.
+Only an emulated X-E2 has done this so far.
 
 ### Switching off
 
@@ -447,7 +465,7 @@ does all of this with 6 s instead of two minutes. One run with the real time was
 
 Limits:
 
-- Only SDHC cards with FAT32. SDXC cards come with exFAT, which Kaizen cannot read yet.
+- The boot ROM only reads FAT, so a card that starts Kaizen has to have FAT32. [exFAT cards](#exfat) work once Kaizen runs.
 - No autofocus, viewfinder or USB. The battery's level is not shown until it is low.
 - Both cores wait in loops and never sleep. That costs battery life on the camera, and the emulator cannot say how much.
 - The virtual battery only has the voltages that a test gives it. A real one drops while the shutter or the sensor needs more.
@@ -629,7 +647,7 @@ in pieces of 1 MB. When Fuji gets the camera, for a photo of its own or after Fn
 the work stops first and goes on afterwards; a file that was half written starts again.
 After Fn2 and the power switch, Kaizen finishes everything first. It [switches the camera off](#switching-off) itself.
 
-The [card writer](../camera/media/write.c) knows FAT32. It takes the highest number in
+The [card writer](../camera/media/write.c) knows FAT32 and [exFAT](#exfat). It takes the highest number in
 the highest numbered folder, or Fuji's last one if that is higher, and goes on from there. After 9999,
 or if that folder is not one of Fuji's, it makes a new one. It only ever adds: a file's data goes first, then its
 clusters in both copies of the FAT, and its name last. Its host test pulls the card at 110
@@ -746,7 +764,7 @@ Limits:
   it on the camera, so its use has to be checked there first.
 - The virtual card is much faster than a real one. Kaizen waits up to 2 s for each piece of
   1 MB and up to 60 s for all files after the power switch.
-- The writer only knows FAT32, so cards up to 32 GB as they are sold. Larger ones use exFAT.
+- No real card has seen the writer, neither with FAT32 nor with exFAT.
 - Only the emulator build writes to the card.
 - That the power switch is pin 5 of port 0 comes from the emulator's inputs. The build
   for the camera does not look at it and stays on until Kaizen is left.

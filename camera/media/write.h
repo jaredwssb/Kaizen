@@ -3,9 +3,10 @@
 #include "card.h"
 #include "settings.h"
 
-// New photos on a FAT32 card, next to those of Fuji's cameras: DCIM/100_FUJI/DSCF0001.JPG.
-// It only ever adds, but for Kaizen's own settings. A file's data goes first, then its place in both copies of the FAT, and its
-// name last, so whatever stops it in between, no photo is damaged and no broken one appears.
+// New photos on a FAT32 or exFAT card, next to those of Fuji's cameras: DCIM/100_FUJI/DSCF0001.JPG.
+// It only ever adds, but for Kaizen's own settings. A file's data goes first, then its place in both copies of the FAT, or in
+// exFAT's map of what is taken, and its name last, so whatever stops it in between, no photo is damaged and no broken one appears.
+// On exFAT a folder never grows, because that would change the entry it has itself. The next photo gets a new folder.
 enum { KZ_RUNS = 1100 /* pieces of a file. A DNG has at most 1047 clusters of 32 KB */,
        KZ_WINDOW = 32 /* sectors of the FAT or a folder at once */ };
 typedef bool (*kz_write_run)(void *, uint32_t sector, uint32_t count, const uint8_t *);
@@ -19,7 +20,9 @@ struct kz_writer {
     uint8_t date[6];                // year from 2000, month, day, hour, minute, second
     struct kz_volume volume;
     uint32_t from;                  // the cluster to look for room from
-    uint32_t folder, cluster;       // its number and where it starts
+    uint32_t folder, place[2];      // its number, where it starts, and its size if it does not need the FAT
+    uint32_t map;                   // exFAT: a bit for each cluster
+    bool straight;                  // the last new file does not need the FAT
     uint32_t window, filled;        // the first sector in `block`, and how many
     uint32_t dirty[2];              // which of them have changed
     struct { uint32_t first, count; } runs[KZ_RUNS];

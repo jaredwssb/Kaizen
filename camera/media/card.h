@@ -3,22 +3,24 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Read-only FAT32, short DCF names. Keep the highest numbered 256 exposures.
+// Read-only FAT32 and exFAT, short DCF names. Keep the highest numbered 256 exposures.
 enum { KZ_SECTOR = 512, KZ_ALBUM = 256 };
 typedef bool (*kz_read_block)(void *, uint32_t, uint8_t *);
 typedef bool (*kz_read_run)(void *, uint32_t sector, uint32_t count, uint8_t *);
 enum kz_kind { KZ_JPG, KZ_RAF, KZ_DNG };
 // `memory` holds a photo that is not on the card yet.
-struct kz_file { uint32_t number, first, size; enum kz_kind kind; const uint8_t *memory; };
-// Where a FAT32 volume has its parts, in sectors of the card.
+struct kz_file { uint32_t number, first, size; enum kz_kind kind; bool straight /* without the FAT */; const uint8_t *memory; };
+// Where a FAT32 or exFAT volume has its parts, in sectors of the card.
 struct kz_volume {
     uint32_t fat, fat_size, copies, data, per_cluster, info /* 0 for none */;
     uint32_t root, last;            // clusters
+    bool ex;                        // exFAT
 };
 struct kz_card {
     kz_read_block read;
     void *device;
     uint32_t fat, data, last, per_cluster, budget;
+    bool ex;
     uint32_t table;                 // the FAT sector in `links`, 0 for none
     uint8_t links[KZ_SECTOR];
     uint16_t count;
@@ -28,6 +30,7 @@ struct kz_stream {
     struct kz_card *card;
     const uint8_t *memory;
     uint32_t cluster, sector, pos, remaining;
+    bool straight;
     uint8_t block[KZ_SECTOR];
 };
 // Finds the volume at sector 0 or in the first partition. `block` is for one sector.

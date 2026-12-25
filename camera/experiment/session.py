@@ -9,6 +9,7 @@ import json
 from io import BytesIO
 import math
 from pathlib import Path
+import plistlib
 import random
 import re
 import struct
@@ -30,6 +31,7 @@ from tools.bringup import strict_rec, emulator_target
 from tools.bringup.probe_plan import prepare
 from tools.bringup.reference_inputs import firmware_document
 from tools.emulator.prepare.card import CardFiles
+from fujimod._native.emulator import CardMedium
 from tools.emulator_workflow.scene import load_scene
 from tools.raw_exposure.remote import connect_controls
 from tools.verify_sd_boot_v1_emulator import hold_contacts
@@ -50,7 +52,7 @@ class Camera:
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
             previous.b.retain_persistent_media(board)
-            CardFiles.for_board(board).retain(previous.media.medium(), True, False)
+            CardFiles.for_board(board).retain(CardFiles.for_board(previous.b).medium(), True, False)
 
         def fill(board):
             card = CardFiles.for_board(board)
@@ -119,6 +121,9 @@ class Camera:
             self.pin(9, phase >> 1, 3)
             self.advance(6)
         self.advance(60)
+
+    def names(self):
+        return re.findall(r"[\w.]+\.\w+", json.dumps(self.media.medium().tree()))
 
     def launch(self, *, electronic=False, slowest=0):
         assert self.word(0xf9ecf4) == 0xeaffff23
@@ -1001,7 +1006,7 @@ class Cold(Camera):
             card = CardFiles.for_board(board)
             if previous:
                 previous.b.retain_persistent_media(board)
-                card.retain(previous.media.medium(), True, False)
+                card.retain(CardFiles.for_board(previous.b).medium(), True, False)
             else:
                 probe = ROOT / "build/kaizen/autostart/probe"
                 at = json.loads((probe / "manifest.json").read_text())["blocks"][0]["native_offset"]
@@ -1024,9 +1029,6 @@ class Cold(Camera):
         self.started = self.b.virtual_ticks / 12000
         self.advance(500)
         self.files = self.kept()[3] if "KAIZEN.SET" in self.names() else 0
-
-    def names(self):
-        return re.findall(r"[\w.]+\.\w+", json.dumps(self.media.medium().tree()))
 
     def card(self, present, wait_ms=800):
         self.media.board.native.card_contacts(self.media.name, present, False)
@@ -2029,6 +2031,50 @@ def cold_power():
     print("PASS  The camera switches itself off after two idle minutes and before the battery is empty")
 
 
+def cold_exfat():
+    """An SDXC card's file system. Kaizen stores and shows photos on it, and Fuji's software goes on with the same card."""
+    camera = Cold()
+    stills = Stills(camera)
+    stills.take(1, ("JPG",))
+    camera.card(False)
+    camera.b.native.card_insert(camera.media.name, exfat({"NOTES.TXT": b"Somebody's"}), False, False)
+    camera.media = Exfat.for_board(camera.b)
+    camera.card(True)
+    assert camera.names() == ["KAIZEN.SET", "NOTES.TXT"], camera.names()
+    camera.key(890, 6)
+    camera.screen(1, "cold-exfat", 0)
+    camera.key(650)
+    camera.setup("both")
+    stills.take(2, ("JPG", "DNG"))                  # numbers go on over a change of cards
+    stills.take(3, ("JPG", "DNG"))
+    camera.key(890, 6)
+    verify(camera.screen(1, "cold-exfat", 2), camera.jpeg(3))
+    camera.key(650)
+    stills.taken()
+    power_off(camera)
+    camera.jpeg(4)
+    stills.read(4)
+    assert camera.media.read("NOTES.TXT") == b"Somebody's" and camera.kept()[3] == 2
+
+    # The boot ROM cannot read this card, so the same camera starts with Fuji's software.
+    fuji = Camera(previous=camera)
+    fuji.media = Exfat.for_board(fuji.b)
+    fuji.launch()
+    stills = Stills(fuji)
+    assert fuji.kept()[3] == 2
+    stills.take(5, ("JPG", "DNG"))
+    stills.native(False)
+    fuji.setup("jpeg")
+    fuji.shutter(True)
+    names = fuji.names()
+    print(names, flush=True)
+    for number in (2, 3, 4, 5, 6):
+        fuji.jpeg(number)
+    fuji.key(890, 6)
+    verify(fuji.screen(1, "cold-exfat-fuji", 5), fuji.jpeg(6))
+    print("PASS  Photos and settings on an exFAT card, by Kaizen alone and next to Fuji's software")
+
+
 def cold_flash():
     """Flash with bad blocks, and the factory's data the way a used camera has them: in one record of 33 blocks
     that lie anywhere. The virtual camera has only its short copy."""
@@ -2266,6 +2312,94 @@ def still_locked():
     camera.advance(3000, lambda: camera.word(TRACE) == 1)
     assert not camera.word(TRACE + 4) and not camera.word(TRACE + 8)  # no error and no photos
     print("PASS  A locked card stays as it is, and live view goes on")
+
+
+def exfat(files=()):
+    """A card with exFAT, as SDXC cards have it. The emulator itself only makes FAT32."""
+    total, start, table, heap, spc = 16777216, 32768, 2048, 4096, 256
+    clusters = (total - start - heap) // spc
+    def checksum(data, bits, skip=()):
+        value = 0
+        for i, byte in enumerate(data):
+            if i not in skip:
+                value = ((value >> 1 | value << bits - 1) + byte) & ((1 << bits) - 1)
+        return value
+
+    upper = struct.pack("<30H", 0xffff, 0x61, *range(0x41, 0x5b), 0xffff, 0x10000 - 0x7b)
+    contents = [bytes((clusters + 7) // 8), upper, bytes(spc * 512)]                # the last is the root
+    entries = [struct.pack("<BB22s", 0x83, 6, "KAIZEN".encode("utf-16le")).ljust(32, b"\0"), bytes(32),
+               struct.pack("<B3xI12xIQ", 0x82, checksum(upper, 32), 3, len(upper))]
+    fat, at = [0xfffffff8, 0xffffffff] + [0xffffffff] * 3, 5
+    for name, data in dict(files).items():
+        text = name.encode("utf-16le")
+        entry = bytearray(struct.pack("<BB2xH26x", 0x85, 2, 0x20) + struct.pack(
+            "<BBxBH2xQ4xIQ", 0xc0, 3, len(name), checksum(name.upper().encode("utf-16le"), 16), len(data), at, len(data))
+            + struct.pack("<BB30s", 0xc1, 0, text))
+        struct.pack_into("<3I", entry, 8, *[(2026 - 1980) << 25 | 1 << 21 | 1 << 16] * 3)
+        struct.pack_into("<H", entry, 2, checksum(entry, 16, (2, 3)))
+        entries.append(bytes(entry))
+        contents.append(data)
+        at += -(-len(data) // (spc * 512))
+    contents[0] = ((1 << at - 2) - 1).to_bytes(len(contents[0]), "little")
+    entries[1] = struct.pack("<B19xIQ", 0x81, 2, len(contents[0]))
+    contents[2] = b"".join(entries).ljust(spc * 512, b"\0")
+    boot = bytearray(11 * 512)
+    boot[:11] = b"\xeb\x76\x90EXFAT   "
+    struct.pack_into("<QQ5IIHHBBBBB", boot, 64, start, total - start, table, heap - table, heap, clusters, 4, 0x4b5a4e31, 0x100, 0,
+                     9, 8, 1, 0x80, 0xff)
+    boot[120:510] = b"\xf4" * 390
+    for sector in range(9):
+        boot[sector * 512 + 510:sector * 512 + 512] = b"\x55\xaa"
+    boot += struct.pack("<I", checksum(boot, 32, (106, 107, 112))) * 128
+    medium = CardMedium.blank(json.dumps(dict(sectors=total, max_dirty_sectors=1 << 21)))
+    medium.write_sectors(0, bytes(446) + struct.pack("<4sB3sII", b"\0\xfe\xff\xff", 7, b"\xfe\xff\xff", start, total - start)
+                         + bytes(48) + b"\x55\xaa")
+    medium.write_sectors(start, bytes(boot) * 2)
+    medium.write_sectors(start + table, struct.pack("<5I", *fat).ljust(512, b"\0"))
+    at = 2
+    for data in contents:
+        medium.write_sectors(start + heap + (at - 2) * spc, data.ljust(-(-len(data) // 512) * 512, b"\0"))
+        at += -(-len(data) // (spc * 512))
+    return medium
+
+
+class Exfat(CardFiles):
+    """What macOS finds on the emulated camera's exFAT card, after macOS has checked it. The emulator itself only reads FAT32."""
+    revision = None
+
+    def medium(self):
+        medium = super().medium()
+        if medium.revision != self.revision:
+            self.revision, self.files = medium.revision, on_mac(medium)
+        return self
+
+    def tree(self):
+        return json.dumps(sorted(self.files))
+
+    def read(self, path):
+        return self.files[path]
+
+
+def on_mac(medium):
+    with TemporaryDirectory() as directory:
+        path, place = Path(directory).resolve() / "card.img", Path(directory).resolve() / "card"
+        place.mkdir()
+        with path.open("wb") as image:
+            image.truncate(medium.sectors * 512)
+            for sector, data in medium.sparse_sectors().items():
+                image.seek(sector * 512)
+                image.write(data)
+        # A file as a disk that nothing can write to. No other disk has a part in this.
+        found = plistlib.loads(subprocess.run(["hdiutil", "attach", "-readonly", "-nomount", "-imagekey", "diskimage-class=CRawDiskImage",
+                                               "-plist", path], capture_output=True, check=True).stdout)["system-entities"]
+        disk, part = sorted((entry["dev-entry"] for entry in found), key=len)
+        try:
+            check = subprocess.run(["/sbin/fsck_exfat", "-n", part.replace("disk", "rdisk", 1)], capture_output=True, text=True)
+            assert not check.returncode and "appears to be OK" in check.stdout, check.stdout + check.stderr
+            subprocess.run(["diskutil", "mount", "readOnly", "-mountPoint", place, part], capture_output=True, check=True)
+            return {str(file.relative_to(place)): file.read_bytes() for file in place.rglob("*") if file.is_file()}
+        finally:
+            subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True, check=True)
 
 
 def check_card(medium, lost=0):
@@ -2568,6 +2702,8 @@ if __name__ == "__main__":
             cold_balance()
         elif mode == "cold-power":
             cold_power()
+        elif mode == "cold-exfat":
+            cold_exfat()
         elif mode == "cold-flash":
             cold_flash()
         elif mode == "still-press":

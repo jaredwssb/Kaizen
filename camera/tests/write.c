@@ -196,6 +196,234 @@ static unsigned settings(void)
     return cut;
 }
 
+// The same on exFAT, with a volume of its own: 4 KB clusters, so 40 files fill a folder.
+enum { EX_SPC = 8, EX_FAT = 24, EX_FATS = 16, EX_DATA = 48, EX_CLUSTERS = 1500, EX_MAP = 2, EX_ROOT = 4, EX_DCIM = 5, EX_FOLDER = 6,
+       EX_SIZE = EX_SPC * 512 };
+static uint8_t *ex_cluster(uint32_t c) { return card + (size_t)(PART + EX_DATA + (c - 2) * EX_SPC) * 512; }
+static uint8_t *ex_link(uint32_t c) { return card + (size_t)(PART + EX_FAT) * 512 + c * 4; }
+static bool ex_taken(uint32_t c) { return ex_cluster(EX_MAP)[(c - 2) / 8] >> (c - 2) % 8 & 1; }
+static void ex_take(uint32_t c) { ex_cluster(EX_MAP)[(c - 2) / 8] |= (uint8_t)(1 << (c - 2) % 8); }
+static uint32_t ex_sum(const uint8_t *p, unsigned n, unsigned skip)
+{
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < n; i++)
+        if (!skip || (i != 2 && i != 3)) sum = ((sum << 15 | sum >> 1) + p[i]) & 0xffff;
+    return sum;
+}
+static void ex_set(uint8_t *e, const char *name, unsigned kind, unsigned flags, uint32_t first, uint32_t size)
+{
+    uint8_t upper[64] = { 0 };
+    unsigned n = (unsigned)strlen(name), names = (n + 14) / 15;
+    memset(e, 0, 64 + 32 * names);
+    e[0] = 0x85;
+    e[1] = (uint8_t)(1 + names);
+    e[4] = (uint8_t)kind;
+    e[32] = 0xc0;
+    e[33] = (uint8_t)flags;
+    e[35] = (uint8_t)n;
+    set(e + 40, 4, size);
+    set(e + 52, 4, first);
+    set(e + 56, 4, size);
+    for (unsigned i = 0; i < n; i++) {
+        e[64 + i / 15 * 32] = 0xc1;
+        e[66 + i / 15 * 32 + i % 15 * 2] = (uint8_t)name[i];
+        upper[2 * i] = (uint8_t)(name[i] >= 'a' && name[i] <= 'z' ? name[i] - 32 : name[i]);
+    }
+    set(e + 36, 2, ex_sum(upper, 2 * n, 0));
+    set(e + 2, 2, ex_sum(e, 64 + 32 * names, 1));
+}
+static void ex_format(bool folders)
+{
+    memset(card, 0, (size_t)(PART + EX_DATA + EX_CLUSTERS * EX_SPC) * 512);
+    set(card + 454, 4, PART);
+    set(card + 458, 4, SECTORS - PART);
+    set(card + 510, 2, 0xaa55);
+    uint8_t *b = card + PART * 512, *root = ex_cluster(EX_ROOT);
+    memcpy(b, "\xeb\x76\x90" "EXFAT   ", 11);
+    set(b + 64, 4, PART);
+    set(b + 72, 4, SECTORS - PART);
+    set(b + 80, 4, EX_FAT);
+    set(b + 84, 4, EX_FATS);
+    set(b + 88, 4, EX_DATA);
+    set(b + 92, 4, EX_CLUSTERS);
+    set(b + 96, 4, EX_ROOT);
+    set(b + 104, 2, 0x100);
+    memcpy(b + 108, "\x09\x03\x01\x80\xff", 5);
+    set(b + 510, 2, 0xaa55);
+    set(ex_link(0), 4, 0xfffffff8);
+    for (uint32_t c = 1; c < 5; c++) set(ex_link(c), 4, 0xffffffff);
+    for (uint32_t c = 2; c < 5; c++) ex_take(c);
+    memcpy(root, "\x83\x02K\0Z\0", 6);
+    root[32] = 0x81;
+    set(root + 52, 4, EX_MAP);
+    set(root + 56, 4, (EX_CLUSTERS + 7) / 8);
+    root[64] = 0x82;
+    set(root + 84, 4, 3);
+    set(root + 88, 4, 256);
+    if (!folders) return;
+    ex_set(root + 96, "dcim", 0x10, 3, EX_DCIM, EX_SIZE);
+    ex_set(ex_cluster(EX_DCIM), "103_FUJI", 0x10, 1, EX_FOLDER, EX_SIZE);
+    ex_set(ex_cluster(EX_DCIM) + 96, "Somebody's photos", 0x10, 3, 7, EX_SIZE);
+    set(ex_link(EX_FOLDER), 4, 0xffffffff);
+    for (uint32_t c = 5; c < 8; c++) ex_take(c);
+}
+static uint8_t ex_owner[EX_CLUSTERS + 2];
+static bool ex_straight[64];
+static void ex_folder(uint32_t first, uint32_t size, bool straight, unsigned depth)
+{
+    bool over = false;
+    unsigned left = size / EX_SIZE;
+    for (uint32_t c = first;; c = straight ? c + 1 : at(ex_link(c), 4)) {
+        if (straight ? !left-- : c == 0xffffffff) return;
+        for (uint8_t *e = ex_cluster(c); e < ex_cluster(c) + EX_SIZE; e += 32) {
+            if (!e[0]) over = true;
+            assert(!over || !e[0]);
+            if (e[0] != 0x85) {
+                assert(!(e[0] & 0x80) || (!depth && e[0] < 0x84));
+                continue;
+            }
+            char name[13] = "";
+            uint8_t upper[24] = { 0 };
+            unsigned n = e[35], total = (e[1] + 1u) * 32;
+            assert(at(e + 2, 2) == ex_sum(e, total, 1) && e[32] == 0xc0 && e[64] == 0xc1 && at(e + 40, 4) == at(e + 56, 4));
+            assert(total > 96 || (e - card) % 512 <= 512 - 96 || first == EX_ROOT || first == EX_DCIM);
+            for (unsigned i = 0; n < 13 && i < n; i++) {
+                name[i] = (char)e[66 + 2 * i];
+                upper[2 * i] = (uint8_t)(name[i] >= 'a' && name[i] <= 'z' ? name[i] - 32 : name[i]);
+            }
+            assert(n > 12 || at(e + 36, 2) == ex_sum(upper, 2 * n, 0));
+            uint32_t file = at(e + 52, 4), bytes = at(e + 56, 4), clusters = 0;
+            bool flat = e[33] & 2, inside = e[4] & 0x10;
+            for (uint32_t i = file; clusters < (bytes + EX_SIZE - 1) / EX_SIZE; clusters++, i = flat ? i + 1 : at(ex_link(i), 4)) {
+                assert(i >= 2 && i < EX_CLUSTERS + 2 && ex_taken(i) && !ex_owner[i]);
+                ex_owner[i] = 1;
+                if (!flat && clusters + 1 == (bytes + EX_SIZE - 1) / EX_SIZE) assert(at(ex_link(i), 4) == 0xffffffff);
+            }
+            e += total - 32;
+            if (inside) {
+                ex_folder(file, bytes, flat, depth + 1);
+            } else {
+                snprintf(names[files % 64], 12, "%.11s", name);
+                ex_straight[files % 64] = flat;
+                firsts[files % 64] = file;
+                sizes[files++ % 64] = bytes;
+            }
+        }
+    }
+}
+static unsigned ex_check(void)
+{
+    unsigned loose = 0;
+    memset(ex_owner, 0, sizeof ex_owner);
+    files = 0;
+    ex_owner[2] = ex_owner[3] = ex_owner[4] = 1;
+    ex_folder(EX_ROOT, 0, false, 0);
+    for (uint32_t c = 2; c < EX_CLUSTERS + 2; c++) loose += ex_taken(c) && !ex_owner[c];
+    return loose;
+}
+static bool ex_holds(unsigned file, const uint8_t *data)
+{
+    uint32_t c = firsts[file], left = sizes[file];
+    for (; left; c = ex_straight[file] ? c + 1 : at(ex_link(c), 4)) {
+        uint32_t n = left < EX_SIZE ? left : EX_SIZE;
+        if (memcmp(ex_cluster(c), data, n)) return false;
+        data += n;
+        left -= n;
+    }
+    return true;
+}
+static bool read_one(void *device, uint32_t sector, uint8_t *to) { return read_run(device, sector, 1, to); }
+
+// Returns how many cards were pulled out.
+static unsigned ex_test(const uint8_t *data, uint32_t bytes)
+{
+    static struct kz_card review;
+    struct kz_stream s;
+    struct kz_settings kept = wish(9), seen;
+    static uint8_t copy[300000 + 1024];
+    uint32_t n;
+    ex_format(false);
+    start(41);
+    assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 42 && w.folder == 100);
+    assert(kz_write_file(&w, n, "JPG", data, bytes) == KZ_WRITTEN && kz_write_file(&w, n, "DNG", data + 512, bytes - 700) == KZ_WRITTEN);
+    assert(!ex_check() && files == 2 && !strcmp(names[0], "DSCF0042.JP") && ex_holds(0, data) && ex_holds(1, data + 512) && ex_straight[0]);
+    const uint8_t *entry = ex_cluster(w.place[0]);
+    assert(at(entry + 8, 4) == (((46u << 9 | 12 << 5 | 25) << 16) | (13 << 11 | 45 << 5 | 15)) && entry[4] == 0x20);
+    for (unsigned i = 0; i < 40; i++) {
+        kept = wish(i);
+        assert(kz_keep(&w, &kept) == KZ_WRITTEN && kz_recall(&w, &seen) && kz_same_settings(&kept, &seen));
+    }
+    assert(!ex_check() && files == 3);
+
+    // Other names, a folder that uses the FAT, and holes: a file in pieces needs the FAT too.
+    ex_format(true);
+    uint8_t *folder = ex_cluster(EX_FOLDER);
+    ex_set(folder, "dscf0007.raf", 0x20, 3, 8, 100);
+    ex_set(folder + 96, "._DSCF0900.JPG", 0x20, 3, 9, 100);
+    folder[96] = 5;                                     // deleted, with the rest of its entries
+    folder[128] = 0x40;
+    folder[160] = 0x41;
+    ex_take(8);
+    for (uint32_t c = 9; c < 900; c += c % 3 ? 2 : 1) ex_take(c);
+    start(3);
+    unsigned lost = ex_check();
+    assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 8 && w.folder == 103);
+    assert(kz_write_file(&w, n, "JPG", data, bytes) == KZ_WRITTEN && ex_check() == lost && files == 2);
+    assert(!strcmp(names[1], "DSCF0008.JP") && !ex_straight[1] && ex_holds(1, data) && folder[96] == 0x85);
+    assert(kz_scan(&review, read_one, 0, SECTORS) && review.count == 2 && review.files[0].number == 1030008 && !review.files[0].straight &&
+           review.files[1].straight && review.files[1].kind == KZ_RAF);
+    assert(kz_open(&s, &review, 0) && kz_read(&s, copy, bytes) == bytes && !memcmp(copy, data, bytes));
+    assert(kz_open(&s, &review, 0) && kz_load(&s, copy + 512, sizeof copy - 512, read_run) == copy + 512 && !memcmp(copy + 512, data, bytes));
+
+    // A full folder: the next number is in the next one. No photo has its two files in different ones.
+    ex_format(true);
+    start(0);
+    for (unsigned i = 1; i <= 60; i++) {
+        assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == i && w.folder == 103 + (i > 20) + (i > 40));
+        assert(kz_write_file(&w, n, "JPG", data + i, 5000) == KZ_WRITTEN && kz_write_file(&w, n, "DNG", data + 2 * i, 5000) == KZ_WRITTEN);
+    }
+    assert(!ex_check() && files == 120 && kz_scan(&review, read_one, 0, SECTORS) && review.count == 60);
+    for (unsigned i = 0; i < 60; i++)
+        assert(kz_open(&s, &review, i) && kz_read(&s, copy, 5000) == 5000 && !memcmp(copy, data + (60 - i), 5000));
+
+    // Pulled out after any number of sectors.
+    unsigned cut = 0;
+    unsigned long all = 0;
+    for (unsigned pieces = 0; pieces < 2; pieces++, all = 0)
+        for (unsigned long most = 0; !all || most <= all; most += most < 90 || most + 60 > all ? 1 : 97) {
+            ex_format(pieces);
+            for (uint32_t c = 9; pieces && c < 700; c += 2) ex_take(c);
+            lost = ex_check();
+            start(0);
+            assert(kz_write_begin(&w, &n) == KZ_WRITTEN);
+            for (unsigned i = 0; i < 5; i++) assert(kz_write_file(&w, i + 1, "JPG", data, 5000) == KZ_WRITTEN);
+            writes = 0;
+            allowed = most;
+            bool done = kz_write_begin(&w, &n) == KZ_WRITTEN && kz_write_file(&w, n, "JPG", data + 512, bytes - 512) == KZ_WRITTEN;
+            if (!all) {
+                allowed = ~0ul;
+                assert(!done && kz_write_file(&w, n, "JPG", data + 512, bytes - 512) == KZ_WRITTEN);
+                all = writes;
+                continue;
+            }
+            unsigned loose = ex_check() - lost;
+            assert(files == (done ? 6 : 5) && ex_holds(0, data) && (!done || ex_holds(5, data + 512)) && loose <= bytes / EX_SIZE + 1);
+            cut += !done;
+            // The next one is right again, whatever the last one has left.
+            allowed = ~0ul;
+            assert(kz_write_begin(&w, &n) == KZ_WRITTEN && kz_write_file(&w, n, "DNG", data, 9000) == KZ_WRITTEN);
+            assert(ex_check() - lost == loose && files == (done ? 7 : 6));
+        }
+    // Full, or with a map that is somewhere else.
+    ex_format(true);
+    memset(ex_cluster(EX_MAP), 0xff, (EX_CLUSTERS + 7) / 8);
+    start(0);
+    assert(kz_write_begin(&w, &n) == KZ_WRITTEN && kz_write_file(&w, n, "JPG", data, 5000) == KZ_CARD_FULL && !writes);
+    set(ex_cluster(EX_ROOT) + 52, 4, EX_CLUSTERS + 2);
+    assert(kz_write_begin(&w, &n) == KZ_CARD_LOST && !writes);
+    return cut;
+}
+
 int test_write(void)
 {
     enum { BYTES = 300000 };
@@ -282,6 +510,7 @@ int test_write(void)
         cut += !done;
     }
     cut += settings();
+    unsigned ex = ex_test(data, BYTES);
     // A FAT that leads nowhere is not followed.
     format(true, 0xffffffff);
     link_both(3, 3);
@@ -289,6 +518,7 @@ int test_write(void)
     start(0);
     assert(kz_write_begin(&w, &n) == KZ_CARD_LOST && !writes);
     free(card);
-    printf("PASS  Card writer: folders, numbers, pieces, settings, a full card, and %u cards pulled out while writing (host)\n", cut);
+    printf("PASS  Card writer: folders, numbers, pieces, settings, a full card, and %u cards pulled out while writing (host)\n"
+           "PASS  exFAT: the same, folders that are full, Review, and %u cards pulled out (host)\n", cut, ex);
     return 0;
 }

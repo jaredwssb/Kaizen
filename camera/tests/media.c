@@ -66,7 +66,7 @@ static void loading(void)
     // Every length around the ends of sectors and clusters, from the start and from inside the file.
     for (unsigned size = 1; size <= 24 * 512; size += size % 512 < 3 || size % 512 > 508 ? 1 : 101)
         for (unsigned skip = 0; skip < size && skip < 2300; skip = skip * 2 + 148) {
-            c.files[0] = (struct kz_file){1, 10, size, KZ_JPG, 0};
+            c.files[0] = (struct kz_file){1, 10, size, KZ_JPG, false, 0};
             assert(kz_open(&s, &c, 0) && kz_read(&s, NULL, skip) == skip);
             memset(memory, 0xa5, sizeof memory);
             runs = 0;
@@ -86,7 +86,7 @@ static void loading(void)
     failing = 0;
     c.files[0].size++;                                  // longer than its chain
     assert(kz_open(&s, &c, 0) && !kz_load(&s, memory, 25 * 512, run));
-    c.files[0] = (struct kz_file){1, 10, 600, KZ_JPG, memory};
+    c.files[0] = (struct kz_file){1, 10, 600, KZ_JPG, false, memory};
     assert(kz_open(&s, &c, 0) && !kz_load(&s, memory + 512, 24 * 512, run));        // that is in memory already
 }
 
