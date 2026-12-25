@@ -235,6 +235,12 @@ class Camera:
         frame.save(OUT / (name + ".png"))
         return frame
 
+    def work(self, ms=1000):
+        """How many instructions both cores need for a ms."""
+        before = self.b.instructions, self.b.virtual_ticks
+        self.advance(ms)
+        return (self.b.instructions - before[0]) * 12000 / (self.b.virtual_ticks - before[1])
+
     def noticed(self, name=None):
         """Whether anything is orange above the shooting line."""
         panel = self.b.read_memory(self.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
@@ -1788,6 +1794,12 @@ def cold():
     camera.b.write_memory(0xf6a9c0, b"\0\0\0\xef" * ((0x146d000 - 0xf6a9c0) // 4))
     assert abs(camera.field("luma") - 100) < 5 and abs(camera.mean_y() - 105) < 15, (camera.field("luma"), camera.mean_y())
     assert camera.live_frames(500) > 7            # 10 after a start from Fuji's software, too
+    work = camera.work()
+    camera.key(890, 6)
+    camera.screen(1, "cold-empty", 0)
+    print(f"Both cores: {work:.0f} instructions per ms in live view, {camera.work():.0f} in Review", flush=True)
+    assert max(work, camera.work()) < 20000     # 574,000 without sleep
+    camera.key(650)
     camera.speed("250")
     camera.speed("A")
     camera.quick_menu(0)
@@ -1998,15 +2010,14 @@ def cold_power():
         return (camera.b.virtual_ticks - start) / 12e6
 
     camera = Cold()
-    camera.b.write_memory(TRACE + 108, struct.pack("<I", 6000))     # instead of 120 s
-    camera.advance(5000)
+    camera.advance(100000)
     camera.quick_menu(0)
     camera.key(100)
-    camera.advance(4000)
+    camera.advance(100000)
     camera.dial(1)
-    seconds = off(camera, 10)
+    seconds = off(camera, 130)
     print(f"Off {seconds:.1f} s after the dial", flush=True)
-    assert 5.8 < seconds < 6.5
+    assert 119.8 < seconds < 120.5          # Fuji's software: 120.06 s
 
     camera = Cold(camera)
     stills = Stills(camera)

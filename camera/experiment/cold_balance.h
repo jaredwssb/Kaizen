@@ -2,6 +2,8 @@
 // TRACE 26 has the gains, blue in the upper half.
 #include "../xe2/balance.h"
 
+static uint32_t balance_row;                    /* 0 between two looks at the picture */
+
 // The gains a picture has are divided out of it, so what comes out does not depend on them.
 static void balance_step(struct look_state *l, uint32_t ms)
 {
@@ -9,14 +11,14 @@ static void balance_step(struct look_state *l, uint32_t ms)
     static struct balance sum;
     static uint16_t level[256];
     static int color[2], red, blue;
-    static uint32_t row, next, last;
+    static uint32_t next, last;
     static uint8_t shown = 0xff;
     static bool known, moves;
     const struct look *k = &looks[l->shown];
 
     if (l->shown != shown || ms - last > 50) {  /* another look, or a photo or menu came between */
         shown = l->shown;
-        row = 0;
+        balance_row = 0;
         next = ms + LOOK_SHOWS;
         if (look_reversible(l)) {
             look_levels(LOOK_CURVES[shown], level);
@@ -26,21 +28,21 @@ static void balance_step(struct look_state *l, uint32_t ms)
     last = ms;
     if (!look_reversible(l) || (int32_t)(ms - next) < 0)        /* black and white stays as it is */
         return;
-    if (!row) {
+    if (!balance_row) {
         sum = (struct balance){ 0 };
         red = meter_log(l->red) - meter_log(BALANCE_RED);
         blue = meter_log(l->blue) - meter_log(BALANCE_BLUE);
     }
-    const volatile uint32_t *from = (const volatile uint32_t *)(l->picture + (8 + row * 16) * 1440 + 16);
+    const volatile uint32_t *from = (const volatile uint32_t *)(l->picture + (8 + balance_row * 16) * 1440 + 16);
     for (unsigned x = 0; x < METER_COLUMNS; x++) {
         uint32_t point = from[x * 8];
         const uint8_t *p = (const uint8_t *)&point;
         int scene[3];
         if (look_undo(k, color, level, p, scene)) balance_point(&sum, scene, red, blue);
     }
-    if (++row < METER_ROWS)
+    if (++balance_row < METER_ROWS)
         return;
-    row = 0;
+    balance_row = 0;
     next = ms + METER_EVERY;
     int more_red = balance_mean(sum.red, sum.weight) - red, more_blue = balance_mean(sum.blue, sum.weight) - blue;
     int most = more_red < 0 ? -more_red : more_red, other = more_blue < 0 ? -more_blue : more_blue;

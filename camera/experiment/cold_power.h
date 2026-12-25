@@ -1,6 +1,6 @@
 // When the camera switches itself off: two minutes after the last button or dial, as with Fuji's
-// software, and before the battery is too weak. TRACE 27 is another time than two minutes, in ms. The factory's data has the voltages, as the
-// upper eight of the converter's ten bits, and for how many seconds.
+// software, and before the battery is too weak. The factory's data has the voltages, as the upper eight of
+// the converter's ten bits, and for how many seconds.
 #define BATTERY VOLTAGE(5)
 enum { BATTERY_LOW = 0x383, BATTERY_LOW_FOR = 0x380, BATTERY_END = 0x385, BATTERY_END_FOR = 0x382,
        NOBODY_FOR = 120000 /* ms */ };
@@ -39,7 +39,7 @@ static bool nobody_there(const struct ui *u, uint32_t ms)
         compensation = (int8_t)u->dials.compensation;
         since = ms;
     }
-    return ms - since >= (TRACE(27) ? TRACE(27) : NOBODY_FOR);
+    return ms - since >= NOBODY_FOR;
 }
 
 // Photos that wait are stored first, unless the card takes more than a minute.

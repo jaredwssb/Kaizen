@@ -256,6 +256,9 @@ static void develop_begin(uint32_t per_ms, void (*work)(void))
     barrier();
     SECOND->work = (uint32_t)work;
     barrier();
+#ifdef KZ_XE2_COLD
+    REG(0xfffb40cc) = 1 << 24;              // it sleeps until line 120
+#endif
 }
 
 static void develop_service(uint32_t per_ms)

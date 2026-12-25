@@ -461,13 +461,20 @@ The camera [switches itself off](../camera/experiment/cold_power.h) two minutes 
 software does in the emulator, and when the battery is at its end. Waiting photos are stored first. The sensor is only cleaned
 when the power switch is used. The voltages for a low and an empty battery, and for how many seconds they have to last, are the factory's.
 "Battery low" stands in the place of the other notices, comes back every minute, and goes with the next press. The `cold-power` test
-does all of this with 6 s instead of two minutes. One run with the real time was off after 120.0 s.
+does all of this, and the camera was off after 120.0 s.
+
+Between two looks at the buttons and the picture [core 0 sleeps](../camera/experiment/cold.h) until a timer wakes it, once a ms.
+Core 1 sleeps until core 0 has work for it, with the interrupt that Fuji's software uses for the same. During a
+photo core 0 stays awake. In the emulator's live view both cores together need 4,800 instructions per ms. They were 574,000 without
+sleep, and Fuji's software needs 121,000. A photo is 1 to 5 ms slower than before, the Q menu 2 ms, and no step
+of the dial was lost with its contacts changing every 2 ms.
 
 Limits:
 
 - The boot ROM only reads FAT, so a card that starts Kaizen has to have FAT32. [exFAT cards](#exfat) work once Kaizen runs.
 - No autofocus, viewfinder or USB. The battery's level is not shown until it is low.
-- Both cores wait in loops and never sleep. That costs battery life on the camera, and the emulator cannot say how much.
+- What the sleep saves in battery life only shows on the camera. The sensor, the LCD and the image hardware need power too, and nothing is slowed down or switched off for them.
+- Next to Fuji's software and in the build for the camera, both cores still wait in loops.
 - The virtual battery only has the voltages that a test gives it. A real one drops while the shutter or the sensor needs more.
 - The card stays at 25 MHz. The virtual card does not offer the faster mode, so Fuji's switch to it is untested.
 - The emulator accepts some orders and waits that a real panel, sensor or card may not.

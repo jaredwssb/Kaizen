@@ -235,6 +235,7 @@ static void picture_fresh(void)
 
 #ifdef KZ_XE2_COLD
 static void cold_step(struct ui *u);
+static void cold_rest(const struct ui *u);
 #endif
 
 __attribute__((used)) void kz_loop(void)
@@ -312,6 +313,9 @@ __attribute__((used)) void kz_loop(void)
         if (took > STATE->worst_loop_us) STATE->worst_loop_us = took;       /* counts; host converts */
         if (STATE->reason)
             return;
+#ifdef KZ_XE2_COLD
+        cold_rest(&ui);
+#endif
     }
 }
 

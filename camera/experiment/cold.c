@@ -114,12 +114,14 @@ __attribute__((naked)) void kaizen_second(void)
     __asm__("   cpsid if, #0x13\n"
             "   bl kz_memory\n"
             "   ldr r4, =0x40394000\n"         /* struct second */
-            "1: ldr r2, [r4, #40]\n   cmp r2, #0\n   beq 2f\n"
+            "   ldr r5, =0xfffb4000\n   mov r6, #0x1000000\n"
+            "   str r6, [r5, #0x8c]\n"         /* line 120 may wake it, */
+            "1: str r6, [r5, #0xec]\n   dsb\n" /* also when core 0 pulls it from here on */
+            "   ldr r2, [r4, #40]\n   cmp r2, #0\n   beq 2f\n"
             "   ldr sp, [r4, #44]\n   blx r2\n"
             "   mov r3, #0\n   dsb\n   str r3, [r4, #40]\n   dsb\n"
             "2: ldr r3, [r4, #16]\n   add r3, r3, #1\n   str r3, [r4, #16]\n   dsb\n"
-            "   mov r2, #1024\n"
-            "3: subs r2, r2, #1\n   bne 3b\n   b 1b\n"
+            "   wfi\n   b 1b\n"
             ".ltorg");
 }
 _Static_assert((uint32_t)0x40394000 == 0x40394000u && offsetof(struct second, work) == 40 && offsetof(struct second, stack) == 44 &&

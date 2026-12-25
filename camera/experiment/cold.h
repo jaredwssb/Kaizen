@@ -11,7 +11,7 @@
 #define SIZE(o) REG(0xfff28000u + (o))          /* makes the live picture smaller */
 #define FACTORY_POINTER REG(0x40bfd92cu)
 
-enum { PER_MS = 3000, LCD_WAKES = 0xee9, LCD_TONES = 0xbbe, OVERLAY = 0x2b47000, LIVE_PICTURE = 0x60545c0 };
+enum { WAKES = 1 << 0 | 1 << 3 /* lines 32 and 35, of the two timers */, PER_MS = 3000, LCD_WAKES = 0xee9, LCD_TONES = 0xbbe, OVERLAY = 0x2b47000, LIVE_PICTURE = 0x60545c0 };
 enum { FLASH_PAGE = 2048, FLASH_PAGES = 64, FLASH_BLOCK = FLASH_PAGE * FLASH_PAGES };
 
 struct set { uint16_t at; uint32_t value; };
@@ -46,7 +46,7 @@ static void cold_pins(void)
 }
 
 // Kaizen looks at the hardware itself and takes no interrupts. But the emulated devices write
-// nothing to RAM before a core has taken their line once.
+// nothing to RAM before a core has taken their line once. In the end only two timers can wake core 0.
 static void cold_lines(void)
 {
     enum { ON = 0x80, OFF = 0xa0, CALM = 0xe0, SEEN = 0x120 };
@@ -68,16 +68,29 @@ static void cold_lines(void)
         REG(0xfffb3000 + ON + word) = 0xffffffff;
         REG(0xfffb3000 + OFF + word) = REG(0xfffb3000 + CALM + word) = REG(0xfffb3000 + SEEN + word) = 0xffffffff;
     }
+    REG(0xfffb3000 + ON + 4) = WAKES;
 }
 
-// The tick timer that Kaizen's clock reads: 10 ms again and again, 3000 steps each.
+// The tick timer that Kaizen's clock reads: 10 ms again and again, 3000 steps each. Another one ends each ms.
 static struct clock cold_clock(void)
 {
+    enum { AGAIN = 0x23 };
     TIMER = 0;
     PERIOD = 10 * PER_MS;
-    REG(0xfff91008) = 0x23;
+    REG(0xfff91008) = AGAIN;
+    REG(0xfff91030) = 0;
+    REG(0xfff91034) = PER_MS;
+    REG(0xfff91038) = AGAIN;
     barrier();
     return start_clock(PER_MS);
+}
+
+// Core 0 sleeps until the next ms, unless it is in the middle of something, such as a photo. With its interrupts off, one only wakes it.
+static void cold_rest(const struct ui *u)
+{
+    if (still.state > STILL_COUNTING || u->opening || u->redraw || exposure.row || balance_row) return;
+    REG(0xfffb30e4) = WAKES;
+    __asm__ volatile("dsb\n wfi" ::: "memory");
 }
 
 // Start one read of the internal flash, and wait for it.
