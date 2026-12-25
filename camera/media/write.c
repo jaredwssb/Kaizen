@@ -46,7 +46,10 @@ static uint8_t *look(struct kz_writer *w, uint32_t sector, uint32_t end)
         uint32_t count = end - sector < KZ_WINDOW ? end - sector : KZ_WINDOW;
         if (!flush(w)) return 0;
         forget(w);
-        if (!w->read(w->device, sector, count, w->block)) return 0;
+        if (!w->read(w->device, sector, count, w->block)) {
+            w->unread = true;
+            return 0;
+        }
         w->window = sector;
         w->filled = count;
     }
@@ -355,7 +358,9 @@ static void see_photo(const uint8_t *entry, uint32_t *found)
 static bool one_sector(void *writer, uint32_t sector, uint8_t *to)
 {
     struct kz_writer *w = writer;
-    return w->read(w->device, sector, 1, to);
+    bool ok = w->read(w->device, sector, 1, to);
+    w->unread |= !ok;
+    return ok;
 }
 
 // The file system, and where exFAT has its map, which has to be in one piece.
@@ -641,12 +646,83 @@ static bool free_others(struct kz_writer *w, unsigned count)
     return flush(w);
 }
 
+// Nothing in so many sectors, and in the window.
+static bool clear(struct kz_writer *w, uint32_t sector, uint32_t count)
+{
+    forget(w);
+    for (uint32_t i = 0; i < sizeof w->block; i++) w->block[i] = 0;
+    for (uint32_t some; count; sector += some, count -= some) {
+        some = count < KZ_WINDOW ? count : KZ_WINDOW;
+        if (!w->write(w->device, sector, some, w->block)) return false;
+    }
+    return true;
+}
+static void say(uint8_t *to, const char *text) { while (*text) *to++ = (uint8_t)*text++; }
+
+// FAT32 for a card of any size, because the camera cannot start from anything else. One partition 4 MB from the
+// beginning with 32 KB in a cluster, and the clusters start at a multiple of 4 MB too, as the SD Association has it for
+// such cards. What was there goes first and the partition comes last, so a card that is pulled out has no file system.
+static enum kz_written format(struct kz_writer *w)
+{
+    enum { START = 8192, PER = 64, COPY = 6, FEWEST = 65525, SIGNED = 0xaa55 };
+    uint32_t size = w->sectors > START ? w->sectors - START : 0, fat = size / PER / 128 + 1;
+    uint32_t front = (32 + 2 * fat + START - 1) / START * START, reserved = front - 2 * fat;
+    if (size < front || (size - front) / PER < FEWEST) return KZ_CARD_LOST;
+    // Another kind of partition table can take the first 34.
+    if (!clear(w, 0, 2 * KZ_WINDOW) || !clear(w, START, front + PER)) return KZ_CARD_LOST;
+    store_le(w->block, 4, 0x0ffffff8);
+    store_le(w->block + 4, 4, END);
+    store_le(w->block + 8, 4, END);                 // the root
+    for (unsigned copy = 0; copy < 2; copy++)
+        if (!w->write(w->device, START + reserved + copy * fat, 1, w->block)) return KZ_CARD_LOST;
+    store_le(w->block, 4, 0);
+    store_le(w->block + 4, 4, 0);
+    store_le(w->block + 8, 4, 0);
+    for (unsigned copy = 0; copy < 2; copy++) {
+        uint8_t *b = w->block + copy * COPY * KZ_SECTOR, *info = b + KZ_SECTOR;
+        const uint8_t *d = w->date;
+        say(b, "\xeb\x58\x90KAIZEN  ");
+        store_le(b + 11, 2, KZ_SECTOR);
+        b[13] = PER;
+        store_le(b + 14, 2, reserved);
+        b[16] = 2;
+        b[21] = 0xf8;
+        b[24] = 63;
+        b[26] = 255;
+        store_le(b + 28, 4, START);
+        store_le(b + 32, 4, size);
+        store_le(b + 36, 4, fat);
+        b[44] = 2;
+        b[48] = 1;
+        b[50] = COPY;
+        b[64] = 0x80;
+        b[66] = 0x29;
+        store_le(b + 67, 4, (uint32_t)(d[0] << 4 | d[1]) << 24 | (uint32_t)d[2] << 17 | (uint32_t)d[3] << 12 | (uint32_t)d[4] << 6 | d[5]);
+        say(b + 71, "NO NAME    FAT32   ");
+        store_le(b + 510, 2, SIGNED);
+        store_le(info, 4, 0x41615252);
+        store_le(info + 484, 4, 0x61417272);
+        store_le(info + 488, 4, (size - front) / PER - 1);
+        store_le(info + 492, 4, 2);
+        store_le(info + 510, 2, SIGNED);
+    }
+    if (!w->write(w->device, START, 2 * COPY, w->block)) return KZ_CARD_LOST;
+    for (uint32_t i = 0; i < KZ_SECTOR; i++) w->block[i] = 0;
+    say(w->block + 447, "\xfe\xff\xff\x0c\xfe\xff\xff");
+    store_le(w->block + 454, 4, START);
+    store_le(w->block + 458, 4, size);
+    store_le(w->block + 510, 2, SIGNED);
+    w->from = 0;
+    return w->write(w->device, 0, 1, w->block) && mount(w) ? KZ_WRITTEN : KZ_CARD_LOST;
+}
+
 enum kz_written kz_erase(struct kz_writer *w)
 {
     struct walk to;
     struct stays s;
     uint32_t photos[2] = { 0, 0 }, highest[4] = { 0, 0, 0, 0 }, last = 0;
-    if (!mount(w)) return KZ_CARD_LOST;
+    w->unread = false;
+    if (!mount(w)) return w->unread ? KZ_CARD_LOST : format(w);
     if (walk(w, (const uint32_t[2]){ w->volume.root, 0 }, &to, see_photos, photos) && photos[0] &&
         walk(w, photos, &to, see_folder, highest) && highest[3] &&
         walk(w, highest + 1, &to, see_photo, &last) && last > w->last) w->last = last;

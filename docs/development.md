@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom` and `cold-focus-steps`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-prepare`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom`, `cold-focus-steps`, `cold-long` and `cold-fast`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -398,9 +398,15 @@ The host test pulls the card at 244 moments, on FAT32 and exFAT, with the start 
 long names. The start file was whole each time, and a second attempt left a clean card. The `cold-erase` test does it in
 the emulator, stores a photo that was waiting, and starts the camera again from the empty card. macOS finds no errors.
 
+If the card can be read but Kaizen finds no file system on it, "Erase all" makes one, FAT32 at any size, because the camera cannot start from exFAT.
+It has one partition 4 MB from the beginning and 32 KB in a cluster, and the clusters start at a multiple of 4 MB as well. What another system
+left at the beginning goes first and the partition comes last, so a card that is pulled out meanwhile has none, as before. A sector that
+cannot be read stops everything before the first write. The host test does it with cards of 2 GB to 2 TB and pulls 244 of them out. In the `cold-prepare`
+test macOS finds no errors on such a card, copies `FM_EXR2.BIN` to it, and the camera starts from it.
+
 Limits:
 
-- A card without a file system cannot be prepared for use. That needs a computer, or Fuji's software.
+- A new file system has no `FM_EXR2.BIN`. A computer has to copy it, or the next start with this card is Fuji's.
 - The card is not told that its blocks are free. SD cards write faster after the command for that.
 - No real card has been erased by it. FAT32 on 32 GB needs 8 MB of writing, so it takes a second or more there.
 
@@ -445,7 +451,7 @@ What [Fuji's software did before](../camera/experiment/cold.h) is now Kaizen's:
 1. Memory protection, caches and vectors for both cores, the clocks and pins, and the interrupt controllers. Core 1 gets a small
    loop that waits for work.
 2. The factory's data and the sensor's tables, from the flash. The LCD, the dials' converter and the date.
-3. [The card](../camera/experiment/cold_card.h), from its first command to four lines at 25 MHz, and the settings on it.
+3. [The card](../camera/experiment/cold_card.h), from its first command to four lines at 50 MHz, and the settings on it.
 4. The sensor and the hardware for the live picture.
 
 In the emulator live view is there 1.25 s after power. The boot ROM and the flash block take 1.05 s of that and Kaizen 0.2 s,
@@ -462,7 +468,15 @@ the short copy of that data.
 
 The `cold-card` test pulls the card out and puts one in while the camera is on. Kaizen shows the live picture, says that a photo was not saved,
 and starts the next card, which gets the settings too. The shutter button leads back to the live picture
-from every screen, and the same press takes the photo. The `cold-crash` test makes Kaizen
+from every screen, and the same press takes the photo.
+
+A card that offers 50 MHz gets it, and any other one 25, by the same questions as from Fuji's software and with the factory's
+strengths for the card's signals. The `cold-fast` test compares what both send to a card of each kind, and the clock they go on
+with. If a transfer fails, Kaizen goes back to 25 MHz until the next card, and if the card has no answer to the questions it
+starts from the beginning. Four tries in all, 50 ms apart, are as many as in Fuji's driver, which stays at the same clock. In trials
+with transfers made to fail, three failures in a row cost no photo, at either clock. After four the photo is not saved, and the notice says so.
+
+The `cold-crash` test makes Kaizen
 crash. Live view goes on, and after the fourth crash the camera switches itself off.
 
 White balance is [Kaizen's own](../camera/experiment/cold_balance.h) here. When Fuji's software has started the camera, Kaizen still takes
@@ -477,11 +491,12 @@ have casts of their own, which count as errors here, and none of this has seen a
 
 | Stops for red and blue | Fuji | Kaizen |
 | --- | ---: | ---: |
-| Root mean square | 0.42 | 0.22 |
-| Nine of ten photos within | 1.02 | 0.45 |
-| Worst | 1.91 | 1.21 |
+| Root mean square | 0.42 | 0.21 |
+| Nine of ten photos within | 1.02 | 0.46 |
+| Worst | 1.91 | 1.22 |
 
-Kaizen is closer in 79 % of them. The `cold-balance` test has gray in six lights and gets within 0.12 stops.
+Kaizen is closer in 82 % of them. The `cold-balance` test has gray in six lights and gets within 0.1 stops.
+In 112 random lights the picture was at rest after 0.6 s at most, and stayed so.
 To review with photos from the real camera: how much the usual white counts (`BALANCE_USUAL`), and the line itself.
 
 The camera [switches itself off](../camera/experiment/cold_power.h) two minutes after the last button or dial, which is what Fuji's
@@ -529,8 +544,8 @@ puts it on again, and compares the last words before the camera is off with Fuji
 follows it at C. It also presses all the way at once, lets the button go at seven moments of a search, takes the lens off during one, switches between LCD and viewfinder
 during two, and looks at an even gray. `cold-focus-zoom` and `cold-focus-steps` do the first part with an XF18-55 and with an XF27, whose ring
 counts steps. In the emulator a search takes 0.5 to 0.9 s and ends within 20 units of 1700, most often within 5. Fuji's own autofocus does not
-finish in the emulator, so there is no comparison of the times. The host test searches 16,000 times with noise, soft
-and hard scenes, and slow and fast motors.
+finish finish in the emulator, so there is no comparison of the times. The host test searches 16,000 times with noise, soft
+and hard scenes, slow and fast motors, and a lens that hears of each order up to 8 ms late, so that it can arrive somewhere just when it is to go elsewhere.
 
 These sessions let the image outputs finish a picture 14 ms after its frame starts. The emulator's own value for this camera is 33 ms, longer than a
 frame, and gave only one picture of three.
@@ -548,7 +563,8 @@ Limits:
 
 Between two looks at the buttons and the picture [core 0 sleeps](../camera/experiment/cold.h) until a timer wakes it, once a ms.
 Core 1 sleeps until core 0 has work for it, with the interrupt that Fuji's software uses for the same. During a
-photo core 0 stays awake. In the emulator's live view both cores together need 5,200 instructions per ms, 400 of them for the eye sensor and the panel. They were 574,000 without
+photo core 0 stays awake, but while the shutter is open it sleeps until 1 ms before the next frame. With T that is 19,000 instead of
+288,000 instructions per ms, and the `cold-long` test finds the same light for each second as at 1/4 s. In the emulator's live view both cores together need 5,200 instructions per ms, 400 of them for the eye sensor and the panel. They were 574,000 without
 sleep, and Fuji's software needs 121,000. A photo is 1 to 5 ms slower than before, the Q menu 2 ms, and no step
 of the dial was lost with its contacts changing every 2 ms.
 
@@ -562,7 +578,7 @@ Limits:
 - What the sleep saves in battery life only shows on the camera. The sensor, the LCD and the image hardware need power too, and nothing is slowed down or switched off for them.
 - Next to Fuji's software and in the build for the camera, both cores still wait in loops.
 - The virtual battery only has the voltages that a test gives it. A real one drops while the shutter or the sensor needs more.
-- The card stays at 25 MHz. The virtual card does not offer the faster mode, so Fuji's switch to it is untested.
+- The virtual card takes no time, so what 50 MHz brings only shows with a real one. So does whether its signals are good enough at that clock.
 - The emulator accepts some orders and waits that a real panel, sensor or card may not.
 
 ### Dynamic range and Auto ISO of a look

@@ -23,6 +23,7 @@ struct kz_writer {
     uint32_t folder, place[2];      // its number, where it starts, and its size if it does not need the FAT
     uint32_t map;                   // exFAT: a bit for each cluster
     bool straight;                  // the last new file does not need the FAT
+    bool unread;                    // the card did not give a sector
     uint32_t window, filled;        // the first sector in `block`, and how many
     uint32_t dirty[2];              // which of them have changed
     struct { uint32_t first, count; } runs[KZ_RUNS];
@@ -40,5 +41,6 @@ bool kz_recall(struct kz_writer *w, struct kz_settings *s);
 enum kz_written kz_keep(struct kz_writer *w, const struct kz_settings *s);
 // Takes everything off the card but FM_EXR2.BIN, which starts Kaizen, the settings and the card's name. These
 // are there at any moment, and so is a file system. `last` is the highest number of the photos that were there, or more.
+// A card that can be read but has no file system gets FAT32.
 enum kz_written kz_erase(struct kz_writer *w);
 #endif

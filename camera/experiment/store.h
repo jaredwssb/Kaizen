@@ -88,7 +88,7 @@ static bool card_ready(struct clock *c)
 
 // As Fuji's own driver does it: DMA that stops at every 4 KB until its address is written again.
 // `u` reads the dial meanwhile, if there is one. Writing nothing waits until the card is done.
-static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t count, uint32_t ram, bool write)
+static bool card_once(struct clock *c, struct ui *u, uint32_t lba, uint32_t count, uint32_t ram, bool write)
 {
     enum { DONE = 2, STEP = 8, FAILED = 0xffff8000 };
     uint16_t clock = SD16(0x2c);
@@ -128,6 +128,25 @@ static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
     if (!(clock & 4)) SD16(0x2c) = clock;
     barrier();
     return ok;
+}
+#define CARD_IS_IN (!(PORT(12) >> 7 & 1))
+#ifdef KZ_XE2_COLD
+static bool card_slower(struct clock *c);       /* cold_card.h */
+#else                                           /* the clock is Fuji's */
+static bool card_slower(struct clock *c) { return !c; }
+#endif
+// A bad contact for a moment must not cost a photo. So up to four times, as in Fuji's driver, but not for long
+// if there is no answer at all.
+static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t count, uint32_t ram, bool write)
+{
+    enum { TRIES = 4, PAUSE = 50, LONG = 1000 };
+    uint32_t began = tick(c);
+    for (unsigned tries = 1; !card_once(c, u, lba, count, ram, write); tries++) {
+        if (!CARD_IS_IN || (!card_slower(c) && (tries >= TRIES || tick(c) - began >= LONG))) return false;
+        for (uint32_t failed = tick(c); tick(c) - failed < PAUSE;)
+            if (u) ui_dial(u);
+    }
+    return true;
 }
 
 // The writer's window is in core 1's cache, the photos are not. Only they are left unfinished.

@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 from io import BytesIO
 import math
+import os
 from pathlib import Path
 import plistlib
 import random
@@ -49,8 +50,23 @@ FORMATS = ("jpeg", "raw", "both")
 SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), range(1, 16)))
 
 
+def watch(board, *ranges):
+    """What the program writes to these registers from now on, for `written`."""
+    native = board.native if hasattr(board.native, "transaction_watch_begin") else board._native
+    native.transaction_watch_begin(list(ranges), 400000)
+
+
+def written(board):
+    """[(ms, address, value)]"""
+    native = board.native if hasattr(board.native, "transaction_watch_end") else board._native
+    seen = json.loads(native.transaction_watch_end())
+    assert not seen["omitted"]
+    return [(one["tick"] / 12000, one["address"], one["value"]) for one in seen["transactions"] if one["operation"] == "write"]
+
+
 class Camera:
-    def __init__(self, previous=None, *, continuous=False, free_clusters=None, locked=False, files=None, lens=None):
+    def __init__(self, previous=None, *, continuous=False, free_clusters=None, locked=False, files=None, lens=None, fast=None,
+                 watched=()):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
@@ -65,13 +81,20 @@ class Camera:
             card = CardFiles.for_board(board)
             card.board.native.card_contacts(card.name, True, True)
 
+        def observe(board):
+            change = restore if previous else fill if free_clusters else lock if locked else None
+            if change:
+                change(board)
+            if watched:
+                watch(board, *watched)
+
         self.b = asyncio.run(strict_rec.boot(
             doc, prepare(FID), {}, stock_card=True, card_present=True,
-            cold_observer=restore if previous else fill if free_clusters else lock if locked else None,
+            cold_observer=observe,
             option_overlay_id=recipe.still_option_overlay_id, instruction_limit=1_200_000_000, card_files=files,
             # Continuous drive waits for a face result on every frame. A single
             # electronic shot stalls if the virtual detector gives one early.
-            stock_face_results=continuous, stock_lens=lens))
+            stock_face_results=continuous, stock_lens=lens, card_high_speed=fast))
         self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
         connect_controls(self.b)
@@ -1009,7 +1032,7 @@ def electronic():
 class Cold(Camera):
     """Kaizen alone, from the boot ROM on: the start block that is in the camera's flash since stage 1 finds it
     on the card. Fuji's software never runs."""
-    def __init__(self, previous=None, *, flash=None, locked=False, lens=None):
+    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=()):
         """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each."""
         def insert(board):
             card = CardFiles.for_board(board)
@@ -1024,12 +1047,14 @@ class Cold(Camera):
                 board.native.nand_retain("nand", board.native.nand_medium("nand").with_inputs(data, spare))
             if locked:
                 card.board.native.card_contacts(card.name, True, True)
+            if watched:
+                watch(board, *watched)
 
         self.b = strict_rec.construct(
             firmware_document(registry.load(FID)), prepare(FID), {}, stock_card=True, card_present=True, cold_observer=insert,
             option_overlay_id=emulator_target.RECIPES[FID].still_option_overlay_id, instruction_limit=1_200_000_000,
             card_files=None if previous else {"FM_EXR2.BIN": (OUT / "FM_EXR2.BIN").read_bytes()}, stock_lens=lens,
-            picture_ticks=PICTURE_TICKS)
+            picture_ticks=PICTURE_TICKS, card_high_speed=fast)
         self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
         connect_controls(self.b)
@@ -1896,6 +1921,73 @@ def cold_card():
     print("PASS  The shutter button works from every screen, and cards can be changed while the camera is on")
 
 
+def cold_long():
+    """Both cores rest while the shutter is open for long, and the sensor gets the same light for each second."""
+    camera = Cold()
+    stills = Stills(camera)
+    camera.setup("raw")
+    camera.b.set_scene_rgb(6, 4, bytes([90]) * 72, white_luminance=2)
+    camera.speed("4")
+    short = stills.take(1)
+    camera.speed("T")
+    stills.press()
+    camera.advance(300)
+    work = camera.work(1000)
+    stills.press()
+    stills.saved(1)
+    long = stills.read(2)
+    light = []
+    for data in (short, long):
+        tags = Image.open(BytesIO(data)).getexif().get_ifd(34665)
+        light.append((developed(data)[0].mean() / float(tags[33434]) / tags[34855], float(tags[33434])))
+    print(f"{light[1][1]:.2f} s: {work:.0f} instructions per ms with the shutter open, light {light[1][0] / light[0][0]:.3f} of that at 1/4 s", flush=True)
+    assert light[1][1] > 1.2 and work < 40000 and abs(light[1][0] / light[0][0] - 1) < 0.02
+    print("PASS  The camera rests during a long exposure, which gets the right light")
+
+
+def cold_fast():
+    """50 MHz for a card that offers it, and 25 for another one: what Fuji's software and Kaizen say to both, and with
+    which clock and signals they go on."""
+    HOST, PADS = 0xfff50000, 0xfff8941c
+
+    def divider(writes):
+        # Fuji stops the clock after each command.
+        return [value for _, at, value in writes if at == HOST + 0x2c and value & 4][-1] >> 8 & 255
+
+    def seen(kind, fast):
+        camera = kind(fast=fast, watched=((HOST, HOST + 0x40), (PADS, PADS + 4)))
+        writes = written(camera.b)
+        said, argument = [], 0
+        for _, at, value in writes:
+            if at == HOST + 8:
+                argument = value
+            elif at == HOST + 0xa:              # Fuji writes it in halves, the lower one first
+                argument |= value << 16
+            elif at in (HOST + 0xc, HOST + 0xe) and value >> (24 if at == HOST + 0xc else 8) & 63 == 6:
+                said.append(argument)
+        # The first six is for the four lines. What the boot ROM did before does not count.
+        said = said[len(said) - 1 - said[::-1].index(2):]
+        return camera, said, divider(writes), [value for _, at, value in writes if at == PADS][-1] >> 6 & 0xfff
+
+    for fast in (True, False):
+        (_, *fuji), (camera, *kaizen) = seen(Camera, fast), seen(Cold, fast)
+        print(f"{'Fast' if fast else 'Other'} card: commands {[hex(one) for one in kaizen[0]]}, clock divider {kaizen[1]}, "
+              f"signals {kaizen[2]:#x}; Fuji {[hex(one) for one in fuji[0]]}, {fuji[1]}, {fuji[2]:#x}", flush=True)
+        assert kaizen == fuji and kaizen[0] == [2, 1] + [0x80fffff1] * fast and kaizen[1] == (0 if fast else 1)
+        stills = Stills(camera)
+        camera.setup("both")
+        stills.take(1, ("JPG", "DNG"))
+        camera.card(False)
+        watch(camera.b, (HOST, HOST + 0x40))
+        camera.card(True)
+        assert divider(written(camera.b)) == kaizen[1]
+        stills.take(2, ("JPG", "DNG"))
+        camera.key(890, 6)
+        verify(camera.screen(1, "cold-fast", 2), camera.jpeg(2))
+        check_card(camera.media.medium())
+    print("PASS  Fast cards get 50 MHz and the others 25, as from Fuji's software")
+
+
 def cold_crash():
     """Nobody else takes over after a crash. Live view goes on, and the camera switches off if they do not end."""
     camera = Cold()
@@ -2525,6 +2617,7 @@ def cold_focus(other=None):
     camera.advance(600)
     before = lens.place()
     said, ms = lens.press("cold-focus-not")
+    camera.advance(50)                  # the lens says where it is a little later
     assert said == "not in focus" and lens.place() == before, (said, lens.place(), before)
     camera.pin(3, 0)
     camera.advance(60)
@@ -2579,19 +2672,21 @@ def cold_exfat():
     print("PASS  Photos and settings on an exFAT card, by Kaizen alone and next to Fuji's software")
 
 
+def erase(camera, turn=1):
+    """Setup with "Format card" turned to "Erase all", and OK."""
+    camera.key(100)
+    for key in (400, 400):
+        camera.key(key, 8)
+    camera.dial(turn)
+    camera.advance(200)
+    panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+    Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR").convert("RGB").save(OUT / f"cold-erase-{turn > 0}.png")
+    camera.key(100)
+    assert not camera.word(TRACE)
+
+
 def cold_erase():
     """The card is empty after two deliberate steps in Setup. It still starts Kaizen, and the numbers go on."""
-    def erase(camera, turn=1):
-        camera.key(100)
-        for key in (400, 400):
-            camera.key(key, 8)
-        camera.dial(turn)
-        camera.advance(200)
-        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
-        Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR").convert("RGB").save(OUT / f"cold-erase-{turn > 0}.png")
-        camera.key(100)
-        assert not camera.word(TRACE)
-
     camera = Cold()
     program = camera.media.medium().read("FM_EXR2.BIN")
     camera.setup("both")
@@ -2644,6 +2739,48 @@ def cold_erase():
     locked.advance(500)
     assert locked.noticed("cold-erase-locked") and locked.media.state()["revision"] == before
     print("PASS  Erasing the card takes two steps, leaves what starts Kaizen, and photos still to come are safe")
+
+
+def cold_prepare():
+    """A card without a file system gets one in Setup. macOS likes it, puts Kaizen on it, and the camera starts from it."""
+    camera = Cold()
+    stills = Stills(camera)
+    camera.setup("both")
+    stills.take(1, ("JPG", "DNG"))
+    # From another system: a partition table for large disks, and data where the new file system comes.
+    foreign = CardMedium.blank(json.dumps(dict(sectors=16777216, max_dirty_sectors=1 << 21)))
+    foreign.write_sectors(0, bytes(446) + struct.pack("<4x B3xII", 0xee, 1, 0xffffffff) + bytes(48) + b"\x55\xaa" + b"EFI PART".ljust(512, b"\1") + b"\xa5" * 32 * 512)
+    foreign.write_sectors(8192, b"\xa5" * 512 * 20000)
+    camera.card(False)
+    camera.b.native.card_insert(camera.media.name, foreign, False, False)
+    camera.card(True)
+    assert camera.media.medium().sparse_sectors() == foreign.sparse_sectors()
+    stills.press()
+    camera.advance(4000, lambda: camera.word(TRACE + 84))
+    camera.advance(500)
+    assert camera.noticed() and camera.media.medium().sparse_sectors() == foreign.sparse_sectors()
+    began = camera.b.virtual_ticks
+    erase(camera)
+
+    def ready():
+        try:
+            return camera.names() == ["KAIZEN.SET"]
+        except Exception:                       # no file system yet
+            return False
+
+    camera.advance(4000, ready)
+    print(f"Ready {(camera.b.virtual_ticks - began) / 12000:.0f} ms after Setup was opened", flush=True)
+    check_card(camera.media.medium())
+    stills.take(2, ("JPG", "DNG"))
+    check_card(camera.media.medium())
+    power_off(camera)
+
+    camera.b.native.card_insert(camera.media.name, by_mac(camera.media.medium(), {"FM_EXR2.BIN": (OUT / "FM_EXR2.BIN").read_bytes()}), False, False)
+    again = Cold(camera)
+    stills = Stills(again)
+    stills.take(3, ("JPG", "DNG"))
+    check_card(again.media.medium())
+    print("PASS  A card without a file system gets one, which macOS accepts and the camera starts from")
 
 
 def cold_flash():
@@ -2949,6 +3086,41 @@ class Exfat(CardFiles):
 
     def read(self, path):
         return self.files[path]
+
+
+def by_mac(medium, files):
+    """The card after macOS has put these files on it."""
+    with TemporaryDirectory() as directory:
+        path, place = Path(directory).resolve() / "card.img", Path(directory).resolve() / "card"
+        place.mkdir()
+        with path.open("wb") as image:
+            image.truncate(medium.sectors * 512)
+            for sector, data in medium.sparse_sectors().items():
+                image.seek(sector * 512)
+                image.write(data)
+        found = plistlib.loads(subprocess.run(["hdiutil", "attach", "-nomount", "-imagekey", "diskimage-class=CRawDiskImage",
+                                               "-plist", path], capture_output=True, check=True).stdout)["system-entities"]
+        disk, part = sorted((entry["dev-entry"] for entry in found), key=len)
+        try:
+            subprocess.run(["diskutil", "mount", "nobrowse", "-mountPoint", place, part], capture_output=True, check=True)
+            for name, data in files.items():
+                (place / name).write_bytes(data)
+        finally:
+            subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True, check=True)
+        after = CardMedium.blank(json.dumps(dict(sectors=medium.sectors, max_dirty_sectors=1 << 21)))
+        with path.open("rb") as image:
+            at = 0
+            while at < medium.sectors * 512:
+                try:
+                    at = os.lseek(image.fileno(), at, os.SEEK_DATA)
+                except OSError:                 # only a hole is left
+                    break
+                end = os.lseek(image.fileno(), at, os.SEEK_HOLE)
+                image.seek(at)
+                for at in range(at, end, 1 << 20):
+                    after.write_sectors(at // 512, image.read(min(1 << 20, end - at)))
+                at = end
+        return after
 
 
 def on_mac(medium):
@@ -3267,6 +3439,10 @@ if __name__ == "__main__":
             cold()
         elif mode == "cold-card":
             cold_card()
+        elif mode == "cold-long":
+            cold_long()
+        elif mode == "cold-fast":
+            cold_fast()
         elif mode == "cold-crash":
             cold_crash()
         elif mode == "cold-balance":
@@ -3283,6 +3459,8 @@ if __name__ == "__main__":
             cold_focus("xf18-55" if mode == "cold-focus-zoom" else "xf27")
         elif mode == "cold-exfat":
             cold_exfat()
+        elif mode == "cold-prepare":
+            cold_prepare()
         elif mode == "cold-erase":
             cold_erase()
         elif mode == "cold-flash":

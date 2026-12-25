@@ -531,6 +531,117 @@ static unsigned erase_test(const uint8_t *data)
     return cut;
 }
 
+// A card of any size, of which only the sectors with something in them are kept.
+enum { KEPT = 4096 };
+static struct { uint32_t sector; uint8_t data[512]; } kept[KEPT];
+static uint32_t kept_count, thin_sectors, thin_fails;
+static uint8_t *thin(uint32_t sector)
+{
+    for (uint32_t i = 0; i < kept_count; i++) if (kept[i].sector == sector) return kept[i].data;
+    return 0;
+}
+static bool thin_read(void *device, uint32_t sector, uint32_t count, uint8_t *to)
+{
+    (void)device;
+    assert(count && count <= thin_sectors && sector <= thin_sectors - count);
+    if (thin_fails && !--thin_fails) return false;
+    for (; count--; sector++, to += 512) {
+        const uint8_t *have = thin(sector);
+        if (have) memcpy(to, have, 512); else memset(to, 0, 512);
+    }
+    return true;
+}
+static bool thin_write(void *device, uint32_t sector, uint32_t count, const uint8_t *from)
+{
+    static const uint8_t nothing[512];
+    (void)device;
+    assert(count && count <= thin_sectors && sector <= thin_sectors - count);
+    for (; count--; sector++, from += 512, writes++) {
+        if (writes == allowed) return false;
+        uint8_t *have = thin(sector);
+        bool empty = !memcmp(from, nothing, 512);
+        if (!have && !empty) {
+            assert(kept_count < KEPT);
+            kept[kept_count].sector = sector;
+            have = kept[kept_count++].data;
+        }
+        if (have) memcpy(have, from, 512);
+    }
+    return true;
+}
+static bool thin_block(void *device, uint32_t sector, uint8_t *to) { return thin_read(device, sector, 1, to); }
+
+// Another system's partition table and data, and nothing that Kaizen knows.
+static void thin_start(uint32_t sectors)
+{
+    static uint8_t old[KZ_WINDOW * 512];
+    memset(old, 0xa5, sizeof old);
+    thin_sectors = sectors;
+    kept_count = thin_fails = 0;
+    allowed = ~0ul;
+    thin_write(0, 0, KZ_WINDOW, old);
+    thin_write(0, KZ_WINDOW, 2, old);
+    for (uint32_t at_sector = 8192; at_sector < 8192 + 1024; at_sector += KZ_WINDOW) thin_write(0, at_sector, KZ_WINDOW, old);
+    memset(&w, 0, sizeof w);
+    w = (struct kz_writer){ .read = thin_read, .write = thin_write, .sectors = sectors, .last = 41, .date = { 26, 12, 25, 13, 45, 31 } };
+    writes = 0;
+}
+static unsigned format_test(const uint8_t *data)
+{
+    static const uint32_t sizes[] = { 4300000, 7744512, 31116288, 62333952, 124735488, 1000215216, 4000000000u };
+    static struct kz_card review;
+    unsigned cut = 0;
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+        uint32_t n;
+        thin_start(sizes[i]);
+        assert(kz_write_begin(&w, &n) == KZ_CARD_LOST && !writes);
+        assert(kz_erase(&w) == KZ_WRITTEN);
+        unsigned long all = writes;
+        // The numbers in the first sector of the partition, as Microsoft's description relates them.
+        const uint8_t *table = thin(0), *b = thin(8192), *info = thin(8193);
+        uint32_t reserved = at(b + 14, 2), fat = at(b + 36, 4), size = at(b + 32, 4), clusters = (size - reserved - 2 * fat) / 64;
+        assert(at(table + 454, 4) == 8192 && at(table + 458, 4) == size && size == sizes[i] - 8192 && table[450] == 12 && at(table + 510, 2) == 0xaa55);
+        assert(b[0] == 0xeb && b[2] == 0x90 && at(b + 11, 2) == 512 && b[13] == 64 && b[16] == 2 && !at(b + 17, 4) && b[21] == 0xf8 && !at(b + 22, 2) &&
+               at(b + 28, 4) == 8192 && at(b + 44, 4) == 2 && at(b + 48, 2) == 1 && at(b + 50, 2) == 6 && at(b + 510, 2) == 0xaa55);
+        assert(reserved >= 32 && !((reserved + 2 * fat) % 8192) && clusters >= 65525 && clusters < 0x0ffffff5 && fat * 128 >= clusters + 2 && fat <= clusters / 128 + 2 + (reserved + 2 * fat) / 8192);
+        assert(!memcmp(b, thin(8198), 512) && !memcmp(info, thin(8199), 512) && at(info + 488, 4) == clusters - 1);
+        for (unsigned copy = 0; copy < 2; copy++) {
+            const uint8_t *links = thin(8192 + reserved + copy * fat);
+            assert(at(links, 4) == 0x0ffffff8 && at(links + 4, 4) == 0x0fffffff && at(links + 8, 4) == 0x0fffffff && !at(links + 12, 4));
+        }
+        unsigned something = 0;
+        for (uint32_t k = 0; k < kept_count; k++)
+            for (unsigned j = 0; j < 512; j++) if (kept[k].data[j]) { something++; break; }
+        assert(something == 7);
+        // Photos, their numbers going on, and an empty card again without a new file system.
+        assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 42 && kz_write_file(&w, n, "JPG", data, 90000) == KZ_WRITTEN);
+        assert(kz_scan(&review, thin_block, 0, sizes[i]) && review.count == 1 && review.files[0].number == 1000042);
+        thin(8192)[200] = 1;
+        assert(kz_erase(&w) == KZ_WRITTEN && thin(8192)[200] == 1 && kz_scan(&review, thin_block, 0, sizes[i]) && !review.count);
+        if (i > 1) continue;
+        // Pulled out at any moment there is none, and the next attempt makes one.
+        for (unsigned long most = 0; most < all; most += most < 80 || most + 40 > all ? 1 : 197, cut++) {
+            struct kz_volume v;
+            uint8_t block[512];
+            thin_start(sizes[i]);
+            allowed = most;
+            assert(kz_erase(&w) == KZ_CARD_LOST && !kz_mount(&v, thin_block, 0, sizes[i], block));
+            allowed = ~0ul;
+            assert(kz_erase(&w) == KZ_WRITTEN && kz_scan(&review, thin_block, 0, sizes[i]));
+        }
+        // If the card does not give a sector, nobody knows whether it has one, and nothing happens. The first erasing reads two for that.
+        for (unsigned nth = 1; nth < 3; nth++) {
+            writes = 0;
+            thin_fails = nth;
+            assert(kz_erase(&w) == KZ_CARD_LOST && !writes);
+        }
+        thin_fails = 0;
+    }
+    thin_start(4000000);
+    assert(kz_erase(&w) == KZ_CARD_LOST && !writes);    // too small for FAT32
+    return cut;
+}
+
 int test_write(void)
 {
     enum { BYTES = 300000 };
@@ -617,7 +728,7 @@ int test_write(void)
         cut += !done;
     }
     cut += settings();
-    unsigned ex = ex_test(data, BYTES), erased = erase_test(data);
+    unsigned ex = ex_test(data, BYTES), erased = erase_test(data), prepared = format_test(data);
     // A FAT that leads nowhere is not followed.
     format(true, 0xffffffff);
     link_both(3, 3);
@@ -627,6 +738,7 @@ int test_write(void)
     free(card);
     printf("PASS  Card writer: folders, numbers, pieces, settings, a full card, and %u cards pulled out while writing (host)\n"
            "PASS  exFAT: the same, folders that are full, Review, and %u cards pulled out (host)\n"
-           "PASS  Erasing a card but for what Kaizen starts from, and %u cards pulled out meanwhile (host)\n", cut, ex, erased);
+           "PASS  Erasing a card but for what Kaizen starts from, and %u cards pulled out meanwhile (host)\n"
+           "PASS  A file system for a card that has none, 2 GB to 2 TB, and %u cards pulled out (host)\n", cut, ex, erased, prepared);
     return 0;
 }

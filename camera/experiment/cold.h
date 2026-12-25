@@ -37,6 +37,7 @@ static void cold_pins(void)
         { 0x04, 0x800000 }, { 0x0c, 0xc0000000 }, { 0x84, 0x10000000 }, { 0x90, 0x3000000 }, { 0x80, 0x10001000 },
         { 0x344, 0x1000000 }, { 0x350, 0x30000 }, { 0x340, 0x1000100 }, { 0x344, 0x40000 }, { 0x34c, 0x300000 },
         { 0x340, 0x40004 }, { 0x344, 0x200000 }, { 0x34c, 0xc000000 }, { 0x340, 0x200020 },
+        { 0x418, 0 }, { 0x41c, 0x552aa95 }, { 0x458, 0xffffff }, { 0x45c, 0 },      /* two more have no levels. One is the card's */
     };
     for (unsigned p = 0; p < 16; p++) {
         static const uint8_t at[7] = { 0x18, 0xc, 0x10, 8, 0, 4, 0x1c };
@@ -85,10 +86,12 @@ static struct clock cold_clock(void)
     return start_clock(PER_MS);
 }
 
-// Core 0 sleeps until the next ms, unless it is in the middle of something, such as a photo. With its interrupts off, one only wakes it.
+// Core 0 sleeps until the next ms, unless it is in the middle of something, such as a photo. But while the shutter is
+// open, nothing happens until the next frame. With its interrupts off, one only wakes it.
 static void cold_rest(const struct ui *u)
 {
-    if (still.state > STILL_COUNTING || u->opening || u->redraw || exposure.row || balance_row) return;
+    bool open = still.state == STILL_OPEN && still.frames && shutter.motor == MOTOR_OFF && (int32_t)(still.next_ms - tick(&now)) > 1;
+    if (!open && (still.state > STILL_COUNTING || u->opening || u->redraw || exposure.row || balance_row)) return;
     REG(0xfffb30e4) = WAKES;
     __asm__ volatile("dsb\n wfi" ::: "memory");
 }

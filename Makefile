@@ -130,7 +130,7 @@ card-run: $(OUT)/arm/card.elf
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
 SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness settings restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers native-burst electronic burst-low burst-high \
-	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-finder cold-lens cold-focus cold-focus-zoom cold-focus-steps
+	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-long cold-fast cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-prepare cold-finder cold-lens cold-focus cold-focus-zoom cold-focus-steps
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)

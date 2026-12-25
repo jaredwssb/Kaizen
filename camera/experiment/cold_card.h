@@ -16,7 +16,6 @@ static void cold_date(struct clock *c, volatile uint8_t *date)
 }
 
 #define CARD_IS_LOCKED (PORT(12) >> 6 & 1)       /* the slider on its side */
-#define CARD_IS_IN (!(PORT(12) >> 7 & 1))
 static bool card_command(struct clock *c, uint32_t command, uint32_t argument)
 {
     uint32_t began = tick(c), status;
@@ -27,30 +26,78 @@ static bool card_command(struct clock *c, uint32_t command, uint32_t argument)
     return (status & 0xffff0001) == 1;
 }
 
-// Slow for the card's first answers, then 25 MHz.
+// Slow for the card's first answers, then 25 MHz, and 50 for a card that can. The factory's data has how strong and how
+// late the signals are, for the last and for all others.
+enum { CARD_FIRST = 0x40, CARD_USUAL = 1, CARD_FAST = 0 };
 static void card_clock(struct clock *c, uint32_t divider)
 {
+    const uint8_t *factory = factory_data();
     SD16(0x2c) = 1;
-    for (uint32_t began = tick(c); !(SD16(0x2c) & 2) && tick(c) - began < 10;) {}
+    if (factory) {
+        factory += divider == CARD_FAST ? 0x2e0 : 0x2de;
+        PINS(0x41c) = (PINS(0x41c) & 0xfffc003f) | (factory[0] & 15u) << 6 | (uint32_t)factory[1] << 10;
+    }
     SD16(0x2c) = (uint16_t)(divider << 8 | 1);
+    for (uint32_t began = tick(c); !(SD16(0x2c) & 2) && tick(c) - began < 10;) {}
     SD16(0x2c) = (uint16_t)(divider << 8 | 7);
 }
 
+// Something the card says about itself, in up to 64 bytes.
+static uint8_t card_answer[64] __attribute__((aligned(64)));
+#define ANSWER(i) (((volatile uint8_t *)PAST_CACHE((uint32_t)card_answer))[i])
+static bool card_tells(struct clock *c, uint32_t command, uint32_t argument, uint32_t bytes)
+{
+    enum { DONE = 2, FAILED = 0xffff8000 };
+    uint32_t began = tick(c), status;
+    for (unsigned i = 0; i < sizeof card_answer; i++) ANSWER(i) = 0;
+    SD(0) = PAST_CACHE((uint32_t)card_answer);
+    SD(4) = 1 << 16 | bytes;
+    SD(8) = argument;
+    barrier();
+    SD(12) = command << 16 | 0x11;              /* with DMA, to RAM */
+    do status = SD(0x30); while (!(status & (FAILED | DONE)) && tick(c) - began < 100);
+    bool ok = (status & (FAILED | DONE)) == DONE;
+    if (!ok) card_reset(c);
+    SD(0x30) = 0xffffffff;
+    return ok;
+}
+
+// 50 MHz, if the card knows the command for it and has nothing against it. False if it is not certain what it does now.
+static bool card_hurries(struct clock *c)
+{
+    enum { NEXT_IS_ITS_OWN = 0x371a, ABOUT = 0x333a, SWITCH = 0x63a, ASK = 1, DO = 0x80fffff1 };
+    if (!card_command(c, NEXT_IS_ITS_OWN, STORE->address << 16) || !card_tells(c, ABOUT, 0, 8)) return false;
+    if (!(ANSWER(0) & 15)) return true;         /* from before 2004 */
+    if (!card_tells(c, SWITCH, ASK, 64)) return false;
+    if (!(ANSWER(13) & 2)) return true;
+    if (!card_tells(c, SWITCH, DO, 64)) return false;
+    if ((ANSWER(16) & 15) == 1) card_clock(c, CARD_FAST);
+    return true;
+}
+
+// What fast signals do to a card or its contacts only shows in use. It may stay as it is with a slower clock.
+static bool card_slower(struct clock *c)
+{
+    if (!STORE->sectors || SD16(0x2c) >> 8 != CARD_FAST) return false;
+    card_clock(c, CARD_USUAL);
+    return true;
+}
+
 // From no power to a card that takes and gives blocks on four lines. Only SDHC and later, which count
-// in blocks: older ones have 2 GB at most. False without a card, or with another one.
-static bool card_start(struct clock *c)
+// in blocks: older ones have 2 GB at most. How many blocks, or 0 without a card or with another one.
+static uint32_t card_opens(struct clock *c)
 {
     enum { GO = 0, ALL_IDS = 0x209, ADDRESS = 0x31a, SELECT = 0x71b, CHECK = 0x81a, SIZE = 0x909, BLOCK = 0x101a, NEXT_IS_ITS_OWN = 0x371a,
            LINES = 0x61a, CONDITION = 0x2902, PULL_UP = 0x2a1a, READY = 1u << 31, BLOCKS = 1 << 30 };
     STORE->sectors = STORE->address = 0;
     STORE->locked = 1;
-    if (!CARD_IS_IN) return false;
+    if (!CARD_IS_IN) return 0;
     CLOCK(0x28) = 0x60000;
     CLOCK(0x30) |= 0x200;
     SD16(0x28) = 0;
     SD16(0x2e) = 0x100;
     for (uint32_t began = tick(c); SD16(0x2e) & 0x100 && tick(c) - began < 10;) {}
-    card_clock(c, 0x40);
+    card_clock(c, CARD_FIRST);
     SD16(0x28) = 0xf00;                         /* 3.3 V */
     SD16(4) = 0x200;
     SD16(0x100) = 2;
@@ -61,23 +108,31 @@ static bool card_start(struct clock *c)
     SD(0x34) = 0x01ff000b;
     power_wait(c, 2);
     card_command(c, GO, 0);
-    if (!card_command(c, CHECK, 0x1aa) || (SD(0x10) & 0xfff) != 0x1aa) return false;
+    if (!card_command(c, CHECK, 0x1aa) || (SD(0x10) & 0xfff) != 0x1aa) return 0;
     for (uint32_t began = tick(c);;) {
-        if (!card_command(c, NEXT_IS_ITS_OWN, 0) || !card_command(c, CONDITION, 0x40100000)) return false;
+        if (!card_command(c, NEXT_IS_ITS_OWN, 0) || !card_command(c, CONDITION, 0x40100000)) return 0;
         if (SD(0x10) & READY) break;
-        if (tick(c) - began > 1000) return false;
+        if (tick(c) - began > 1000) return 0;
     }
-    if (!(SD(0x10) & BLOCKS) || !card_command(c, ALL_IDS, 0) || !card_command(c, ADDRESS, 0)) return false;
+    if (!(SD(0x10) & BLOCKS) || !card_command(c, ALL_IDS, 0) || !card_command(c, ADDRESS, 0)) return 0;
     uint32_t card = SD(0x10) & 0xffff0000;
-    if (!card_command(c, SIZE, card) || SD(0x1c) >> 22 != 1) return false;
+    if (!card_command(c, SIZE, card) || SD(0x1c) >> 22 != 1) return 0;
     uint32_t sectors = ((SD(0x14) >> 8 & 0x3fffff) + 1) << 10;
-    card_clock(c, 1);
+    card_clock(c, CARD_USUAL);
     if (!card_command(c, SELECT, card) || !card_command(c, BLOCK, 0x200) ||
         !card_command(c, NEXT_IS_ITS_OWN, card) || !card_command(c, PULL_UP, 0) ||
-        !card_command(c, NEXT_IS_ITS_OWN, card) || !card_command(c, LINES, 2)) return false;
+        !card_command(c, NEXT_IS_ITS_OWN, card) || !card_command(c, LINES, 2)) return 0;
     SD16(0x28) = 0xfc2;
     SD(0x30) = 0xffffffff;
     STORE->address = card >> 16;
+    return sectors;
+}
+
+static bool card_start(struct clock *c)
+{
+    uint32_t sectors = card_opens(c);
+    if (sectors && !card_hurries(c)) sectors = card_opens(c);
+    if (!sectors) return false;
     STORE->locked = CARD_IS_LOCKED;
     STORE->sectors = sectors;
     barrier();
