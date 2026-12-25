@@ -14,8 +14,18 @@
 enum { REST_LEAST = 259, REST_MOST = 4095, FRAME = 857, LINES_LEAST = 1, LINES_MOST = FRAME - 1,
        LINES_USUAL = 465 /* 1/100 s, as Fuji has it indoors */,
        FRAME_MS = 19, METER_EVERY = 110 /* ms, 6 frames */ };
+
+/* A place in the live picture, by where that is on the LCD: 720x480, bytes Y Y Cb Cr, x and y even
+ * or not. For the viewfinder the picture is 1024x682. */
+#ifdef KZ_XE2_COLD
+static struct { uint16_t scale, line; } live = { 64, 1440 };
+#define LIVE_POINT(x, y) (((y) * live.scale >> 6) * live.line + ((x) * live.scale >> 7) * 4)
+#else
+#define LIVE_POINT(x, y) ((y) * 1440 + (x) * 2)
+#endif
+
 struct exposure {
-    const volatile uint8_t *picture;            /* 720x480, bytes Y Y Cb Cr */
+    const volatile uint8_t *picture;
     uint32_t rest, lines, fuji_rest, fuji_lines, luma, changes, trouble;
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
     uint32_t row, sum, levels, next;
@@ -251,7 +261,7 @@ static void exposure_step(struct exposure *e, uint32_t ms)
         e->sum = e->levels = 0;
     }
     for (unsigned x = 0; x < METER_COLUMNS; x++) {
-        uint8_t level = e->picture[(8 + e->row * 16) * 1440 + 16 + x * 32];
+        uint8_t level = e->picture[LIVE_POINT(8 + x * 16, 8 + e->row * 16)];
         e->levels += level;
         e->sum += meter_weight(e->row, x) * e->film[level];
     }

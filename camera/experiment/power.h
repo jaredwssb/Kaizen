@@ -12,7 +12,7 @@ enum { DUST_MOST = 0x9ac2, DUST_LEAST = 0x9ac6, DUST_STEP = 0x9ac9, DUST_LINES =
        NOTE = 0x50, NOTE_BYTES = 16, NOTE_RUNNING = 6, NOTE_MARK = 14 /* the controller's registers */ };
 
 struct serial { uint8_t port, pin_port, pin; uint32_t mode, speed; };
-static const struct serial viewfinder = { 0, 11, 2, 0x40, 0x30 }, panel = { 1, 11, 3, 0x20060, 0x20 },
+static const struct serial shoe = { 0, 11, 2, 0x40, 0x30 } /* a flash on it */, panel = { 1, 11, 3, 0x20060, 0x20 },
                            light = { 1, 12, 3, 0x60, 0x30004 }, controller = { 1, 12, 3, 0x60, 6 };
 
 static void power_wait(struct clock *c, uint32_t ms)
@@ -124,6 +124,7 @@ static void power_off(struct ui *u, struct exposure *e)
     const uint8_t *factory = factory_data();
     LCD_LIGHT(0);
     BACKLIGHT = 0;
+    finder_dark(u);
     for (uint32_t began = tick(c); !exposure_settled(e, tick(c)) && tick(c) - began < 20 + FRAME_MS;) {}
     bool live = still_may(u, e) && still_pause(), switched = !SWITCH_IS_ON;
     still_stop_input();
@@ -133,18 +134,24 @@ static void power_off(struct ui *u, struct exposure *e)
         power_wait(c, 2 * FRAME_MS);
         still_consume();
         exposure_again(e, tick(c));
-        LCD_LIGHT(1);
+        if (finder_on()) finder_place(u);
+        else LCD_LIGHT(1);
         BACKLIGHT = backlight(u);
+        u->redraw = true;
         still.on = tick(c);
         return;
     }
     still_quiet();
     if (STORE->sectors) card_move(c, 0, 0, 0, 0, true);     /* the card may still be busy inside */
     PIN_DRIVE(11, 2, 1);
-    serial_send(c, &viewfinder, (const uint16_t[]){ 1, 2 }, 2);
+    serial_send(c, &shoe, (const uint16_t[]){ 1, 2 }, 2);
     PIN_DRIVE(11, 2, 0);
-    serial_send(c, &panel, &(uint16_t){ (uint16_t)(1 << 8 | (factory ? factory[LCD_SLEEPS] : 0x10)) }, 1);
     uint32_t asleep = tick(c);
+    if (finder_off(c)) asleep -= LCD_CALM_MS;   /* the LCD is off already */
+    else {
+        serial_send(c, &panel, &(uint16_t){ (uint16_t)(1 << 8 | (factory ? factory[LCD_SLEEPS] : 0x10)) }, 1);
+        asleep = tick(c);
+    }
     PIN_SET(5, 1, 0);
     power_wait(c, 1);
     power_pins(signals, sizeof signals / 2, true);
@@ -154,7 +161,7 @@ static void power_off(struct ui *u, struct exposure *e)
     power_pins(supplies, sizeof supplies / 2, false);
     power_wait(c, 25);
     PIN_SET(4, 2, 0);
-    power_wait(c, LCD_CALM_MS - (tick(c) - asleep));
+    while (tick(c) - asleep <= LCD_CALM_MS) {}
     PIN_SET(12, 2, 0);
     power_wait(c, 2);
     LCD(0) &= ~1u;

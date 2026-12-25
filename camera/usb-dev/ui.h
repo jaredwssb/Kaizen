@@ -188,6 +188,20 @@ static void ui_show(struct ui *u, struct kz_rect r)
 #ifdef KZ_XE2_EMULATOR
 static void fuji_delay(uint32_t ticks);
 static void ui_draw(struct ui *u);
+#ifdef KZ_XE2_COLD      /* ../experiment/finder.h */
+static bool finder_on(void), finder_moves(void), finder_photo(const struct ui *u, bool detail), finder_off(struct clock *c), finder_shows(void);
+static void finder_place(const struct ui *u), finder_waits(void), finder_forgets(void), finder_dark(struct ui *u);
+#else                   /* Fuji's software looks after the viewfinder, and Kaizen has the LCD */
+static bool finder_on(void) { return false; }
+static bool finder_moves(void) { return false; }
+static bool finder_shows(void) { return true; }
+static bool finder_photo(const struct ui *u, bool detail) { return !u && detail; }
+static bool finder_off(struct clock *c) { return !c; }
+static void finder_place(const struct ui *u) { (void)u; }
+static void finder_waits(void) {}
+static void finder_forgets(void) {}
+static void finder_dark(struct ui *u) { (void)u; }
+#endif
 #include "../experiment/develop.h"
 #include "../experiment/store.h"
 #include "../experiment/playback.h"

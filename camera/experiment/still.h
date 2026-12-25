@@ -537,7 +537,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
             still.state = STILL_READY;
             return true;
         }
-        if (ms - still.pressed < delays[u->menu.committed[KZ_TIMER]] || !exposure_settled(e, ms)) return true;
+        if (ms - still.pressed < delays[u->menu.committed[KZ_TIMER]] || finder_moves() || !exposure_settled(e, ms)) return true;
         // Without its shutter, the camera can still take the photos that do not need it.
         still.mechanical = (!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T;
         TRACE(21) = failed = still_begin(u, e);

@@ -96,6 +96,7 @@ static uint32_t whole_level(int v)
 // The open JPEG on the screen, or its middle. It goes there in bytes R G B and one more.
 static bool whole_draw(struct ui *u, const struct kz_image *tile)
 {
+    if (finder_on()) return finder_photo(u, tile->detail);
     uint32_t from = whole.place, pitch = whole.w;
     struct kz_image fit = kz_fit(*tile, whole.w, whole.h);
     if (tile->detail) from += ((whole.h - H) / 2 * pitch + (whole.w - W) / 2) * 2;
@@ -152,6 +153,7 @@ static bool whole_open(struct kz_decoder *d, struct kz_stream *s)
     if (!fit.h || !fit.w || (fit.w & 15) || w * scaler_lines(h, fit.h) * 2 > WHOLE_SMALL ||
         !scaler_plan(w, scaler_lines(h, fit.h), fit.w, scaler_blocks(fit.h), plan) || !develop_rests(u->clock->per_ms) || processor_taken()) return false;
     whole.failures++;
+    finder_forgets();
     if (!processor_decode((uint32_t)file & ~PAST_CACHE(0), bytes, place, w * h * 2, u->clock->per_ms)) return false;
     whole.place = place;
     whole.w = w;
@@ -185,7 +187,10 @@ static bool playback_key(struct ui *u, enum kz_control key)
     if (!kz_navigate(&u->views, &u->menu, key, album.count)) return false;
     u->scan = scan;
     u->redraw = true;
-    if (u->views.view == KZ_LIVE) playback_clear(u);
+    if (u->views.view == KZ_LIVE) {
+        playback_clear(u);
+        finder_place(u);
+    }
     return true;
 }
 
@@ -214,7 +219,7 @@ static bool playback_scan(struct ui *u)
 
 static void playback_service(struct ui *u)
 {
-    if (!u->redraw || u->views.view == KZ_LIVE) return;
+    if (!u->redraw || u->views.view == KZ_LIVE || (finder_on() && finder_moves())) return;
     u->redraw = false;
     TRACE(0) = 100 + u->views.view;
     ahead.count = 0;                                        // it may have changed since
@@ -231,8 +236,11 @@ static void playback_service(struct ui *u)
     }
     uint32_t *screen = (uint32_t *)u->panel;
     bool photo = u->views.count && (u->views.view == KZ_PHOTO || u->views.view == KZ_DETAIL);
-    if (!photo)
+    if (photo) finder_waits();
+    else {
         for (unsigned i = 0; i < SCREEN; i++) screen[i] = 0xff000000u;
+        finder_place(u);
+    }
     struct kz_image tile;
     for (unsigned i = 0; kz_image_at(&u->views, i, &tile); i++) {
         bool ok = photo ? playback_photo(u, &tile) :
@@ -250,6 +258,7 @@ static void playback_service(struct ui *u)
         kz_draw_view(&u->views, &out);
         for (unsigned i = 0; i < SCREEN; i++) screen[i] = __builtin_bswap32(screen[i]);
     }
+    if (!finder_shows()) finder_place(u);
     TRACE(1) = u->views.error;
     TRACE(2) = album.count;
     TRACE(3) = u->views.kept.files;

@@ -6,6 +6,7 @@
 #include "resident.c"
 #include "cold_balance.h"
 #include "cold.h"
+#include "finder.h"
 #include "cold_power.h"
 #include "cold_card.h"
 
@@ -55,6 +56,7 @@ __attribute__((used)) void cold_main(void)
     uint32_t woke = tick(&now);
     cold_dials();
     cold_date(&now, STORE->date);
+    finder.place = STORE->date[4] + STORE->date[5];     /* somewhere else after each start */
     card_start(&now);
     settings_recall(PER_MS);
     if (cold_tables(&now) && cold_sensor(&now)) cold_live();

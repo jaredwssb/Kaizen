@@ -235,6 +235,7 @@ static void picture_fresh(void)
 
 #ifdef KZ_XE2_COLD
 static void cold_step(struct ui *u);
+static void finder_step(struct ui *u, struct exposure *e, uint32_t ms);
 static void cold_rest(const struct ui *u);
 #endif
 
@@ -253,6 +254,9 @@ __attribute__((used)) void kz_loop(void)
         }
 #ifdef KZ_XE2_EMULATOR
         picture_seen(tick(&now));
+#ifdef KZ_XE2_COLD
+        if (STATE->ui) finder_step(&ui, &exposure, tick(&now));
+#endif
         bool still_busy = STATE->ui && !why && still_step(&ui, &exposure, tick(&now));
         // A press can come between the still's look at the buttons and the UI's. The UI
         // must not take what it saw then for a steady press of its own later.

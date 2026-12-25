@@ -1752,7 +1752,7 @@ def off():
     print(f"Off after {seconds:.2f} s, Fuji {fuji_seconds:.2f} s", flush=True)
 
     (words, waves, supplies, end), (their_words, their_waves, their_supplies, their_end) = actions(kaizen), actions(fuji)
-    # Fuji first has other things to do. What counts is from its first word to the viewfinder on.
+    # Fuji first has other things to do. What counts is from its first word to the hot shoe on.
     first = next(i for i, one in enumerate(their_words) if one[1] == (11, 2))
     note = [one for one in words if one[1] == (12, 3) and not one[2] >> 15]
     assert [one[2] for one in note] == [n << 8 for n in range(0x50, 0x60)]
@@ -2040,6 +2040,237 @@ def cold_power():
     camera.jpeg(2)
     check_card(camera.media.medium())
     print("PASS  The camera switches itself off after two idle minutes and before the battery is empty")
+
+
+def cold_finder():
+    """The viewfinder: an eye is enough. Fuji's software and Kaizen do the same to both panels, their supplies and
+    outputs. Then what Kaizen shows there, photos meanwhile, and an eye that comes at the wrong moment."""
+    import numpy
+    PORTS, PLACE = 0xfff89000, (0x16, 0x18, 0x1a, 0x1b)
+
+    def eye(camera, near, ms=600):
+        native = camera.b.native if hasattr(camera.b.native, "set_proximity") else camera.b._native
+        native.set_proximity("control_bus0", 0x44, int(near))
+        camera.advance(ms)
+
+    def watched(camera, near):
+        native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+        native.transaction_watch_begin([(0xfff6a000, 0xfff6f000), (0xfff84000, 0xfff84080), (0xfff88000, 0xfff88100),
+                                        (PORTS, PORTS + 0x400)], 4000000)
+        start = camera.b.virtual_ticks
+        eye(camera, near, 1600)
+        seen = json.loads(native.transaction_watch_end())
+        assert not seen["omitted"]
+        selected, words, pins, last = {}, [], [], {}
+        for one in seen["transactions"]:
+            ms, at, value = (one["tick"] - start) / 12000, one["address"], one["value"]
+            if one["operation"] != "write":
+                continue
+            port, register = divmod(at - PORTS, 0x40)
+            if 0 <= port < 16:
+                for pin in range(16):
+                    if register == 0 and value >> 16 + pin & 1:
+                        if port == 11 or (port, pin) == (12, 3):
+                            selected[port, pin] = not value >> pin & 1
+                        elif port in (3, 4, 9, 10, 12):
+                            pins.append((ms, port, pin, value >> pin & 1))
+                    if port in (9, 10) and register in (12, 16) and value >> 16 + pin & 1:
+                        last[at, pin] = value >> pin & 1
+            elif at == 0xfff8405c:
+                device = next(device for device, on in selected.items() if on)
+                if device != (12, 3):               # not the battery's voltage
+                    words.append((ms, device, value))
+            elif at < 0xfff70000:
+                last[at] = value
+            elif at in (0xfff88024, 0xfff8802c):
+                last[at] = value & (0x70700 if at == 0xfff88024 else 0xa00)
+        return words, pins, last
+
+    def compare(near, fuji, kaizen):
+        """The words of one switch, the pins, and what the registers have in the end."""
+        panels = {"finder": (11, 1), "lcd": (11, 3)}
+        runs, times = [], []
+        for words, pins, _ in (fuji, kaizen):
+            run = {name: [value for _, device, value in words if device == panel] for name, panel in panels.items()}
+            changes, level, at = [], {}, {}
+            for ms, port, pin, on in pins:
+                if port != 3 or pin in (11, 12, 15):
+                    if level.get((port, pin)) != on:
+                        changes.append((port, pin, on))
+                        at.setdefault((port, pin, on), ms)
+                    level[port, pin] = on
+            sent = [ms for ms, device, _ in words if device == panels["finder"]]
+            runs.append((run, changes))
+            times.append((at, sent))
+        (theirs, their_pins), (ours, our_pins) = runs
+        places = [[value & 255 for value in run["finder"][-55:] if value >> 8 in PLACE] for run in (theirs, ours)]
+        plain = [[value for value in run["finder"] if value >> 8 not in PLACE] for run in (theirs, ours)]
+        count = 51 if near else len(plain[1])       # once at the start; after that, again and again
+        assert plain[0][:count] == plain[1][:count] and len(plain[1]) >= count > 49, plain
+        assert all(some[count:][:50] == plain[1][count:][:50] for some in plain)
+        if near:
+            assert 0x110 in ours["lcd"] and ours["lcd"][-1] == 0x110
+        else:
+            assert theirs["lcd"][-16:] == ours["lcd"][-16:] and ours["lcd"][:2] == theirs["lcd"][:2] == [0x100, 0x110]
+        assert sorted(their_pins) == sorted(our_pins), set(their_pins) ^ set(our_pins)
+        steps = [[one for one in some if one[0] in (3, 4)] for some in (their_pins, our_pins)]
+        assert steps[0] == steps[1] or not near, steps
+        for (at, sent) in times:
+            if near:
+                assert at[12, 2, 0] - at[3, 15, 0] >= 90 or at[3, 15, 0] < 100
+                order = [at[12, 2, 0], at[3, 11, 1], at[3, 12, 1], at[4, 4, 1], sent[0]]
+            else:
+                order = [sent[0], at[4, 4, 0], at[3, 12, 0], at[3, 11, 0], at[9, 4, 0], at[9, 2, 0], at[12, 2, 0], at[12, 2, 1], at[3, 15, 1]]
+            assert order == sorted(order), order
+        differ = {(at if isinstance(at, int) else at[0]) for at, value in fuji[2].items() if kaizen[2].get(at, value) != value}
+        # Kaizen's own layer has another place and size, the finder's live picture is not Fuji's, and nothing
+        # looks at the three windows for the focus.
+        layer = {0x0c, 0x1c, 0x24, 0x2c, 0x94, 0xa4, 0xb4, 0x10c, 0x110, 0x194}
+        assert not {at for at in differ if not (0xfff6b000 <= at < 0xfff6c000 or 0xfff6e000 <= at) or at & 0xfff not in layer}, \
+            [(hex(at), hex(fuji[2][at]), hex(kaizen[2][at])) for at in sorted(differ)]
+        (at, sent), (_, theirs_sent) = times[1], times[0]
+        print(f"{'To the viewfinder' if near else 'Back'}: Kaizen {sent[0] if near else at[3, 15, 1]:.0f} ms, Fuji "
+              f"{theirs_sent[0] if near else times[0][0][3, 15, 1]:.0f} ms", flush=True)
+        return places
+
+    def shown(camera, name, finder=True):
+        """What the panel gets, with everything the outputs put together."""
+        assert camera.word(TRACE + 108) == (2 if finder else 0) and camera.b.scanout(1 if finder else 0) is None
+        frame = Image.fromarray(numpy.asarray(camera.b.scanout(0 if finder else 1).rgb))
+        assert frame.size == ((1024, 768) if finder else (720, 480)), frame.size
+        frame.save(OUT / f"cold-finder-{name}.png")
+        return frame
+
+    def near(one, other, most):
+        """Mean difference of two pictures, both made as small as the smaller."""
+        size = min(one.width, other.width), min(one.height, other.height)
+        rows = [numpy.asarray(some.resize(size, Image.Resampling.BOX), dtype=float) for some in (one, other)]
+        off = abs(rows[0] - rows[1]).mean()
+        assert off < most, off
+        return off
+
+    def black(frame, *boxes):
+        assert all(max(high for _, high in frame.crop(box).getextrema()) == 0 for box in boxes)
+
+    alone, camera = Camera(), Cold()
+    camera.setup("both")
+    before = [camera.field("luma"), camera.word(TRACE + 104)]
+    lcd = shown(camera, "lcd", False)
+    places = compare(True, watched(alone, True), watched(camera, True))
+    centre = camera.b.read_memory((camera.word(0xbfd92c) & 0x3fffffff) + 0xf62, 1)[0]
+    assert all(abs(some[0] - centre) <= 5 for some in places), places
+    compare(False, watched(alone, False), watched(camera, False))
+    near(shown(camera, "lcd-back", False), lcd, 1)
+    eye(camera, True)
+    live = shown(camera, "live")
+    print(f"Live picture, viewfinder against LCD: {near(live.crop((0, 0, 1024, 568)), lcd.crop((0, 0, 720, 400)), 4):.1f} of 255 apart", flush=True)
+    black(live, (0, 682, 1024, 700), (0, 700, 152, 768))
+    # The exposure and the white are the same as before.
+    assert abs(camera.field("luma") - before[0]) < 4 and camera.live_frames(500) > 7
+    assert all(abs((camera.word(TRACE + 104) >> shift & 0xffff) / (before[1] >> shift & 0xffff) - 1) < .02 for shift in (0, 16))
+    stills = Stills(camera)
+    stills.take(1, ("JPG", "DNG"))
+    near(shown(camera, "live-again"), live, 1)
+    photo = camera.jpeg(1).convert("RGB")
+    camera.quick_menu(1)
+    near(shown(camera, "q").crop((0, 0, 1024, 600)), live.crop((0, 0, 1024, 600)), 1)
+    eye(camera, False)
+    assert camera.field("menu") == 1 and camera.field("row") == 1
+    lcd_q = shown(camera, "q-lcd", False)
+    eye(camera, True)
+    near(shown(camera, "q-again").crop((152, 690, 872, 768)), lcd_q.crop((0, 402, 720, 480)), 1)
+    camera.key(100)
+    camera.advance(300)
+
+    camera.key(100)                                 # Setup
+    page = shown(camera, "setup")
+    black(page, (0, 0, 1024, 144), (0, 144, 152, 624), (872, 144, 1024, 624), (0, 624, 1024, 768))
+    assert max(high for _, high in page.getextrema()) == 255
+    eye(camera, False)
+    near(shown(camera, "setup-lcd", False), page.crop((152, 144, 872, 624)), .01)
+    eye(camera, True)
+    camera.key(650)
+
+    camera.key(890, 6)
+    camera.advance(30000, lambda: camera.word(TRACE) == 1)
+    whole = shown(camera, "photo")
+    black(whole, (0, 0, 1024, 40), (0, 730, 1024, 768))
+    print(f"Photo: {near(whole.crop((0, 43, 1024, 725)), photo, 6):.1f} of 255 apart", flush=True)
+    eye(camera, False)
+    camera.advance(2000, lambda: camera.word(TRACE) == 1)
+    near(shown(camera, "photo-lcd", False), photo, 6)
+    eye(camera, True)
+    camera.key(100)
+    camera.advance(2000, lambda: camera.word(TRACE) == 3)
+    near(shown(camera, "detail"), photo.crop((1936, 1248, 2960, 2016)), 4)
+    eye(camera, False)
+    camera.advance(2000, lambda: camera.word(TRACE) == 3)
+    near(shown(camera, "detail-lcd", False), photo.crop((2088, 1392, 2808, 1872)), 4)
+    eye(camera, True)
+    camera.key(650)
+    camera.advance(2000, lambda: camera.word(TRACE) == 1)
+    near(shown(camera, "photo-back"), whole, .01)
+    camera.key(650)
+    camera.advance(2000, lambda: camera.word(TRACE) == 2)
+    black(shown(camera, "grid"), (0, 0, 1024, 144), (0, 144, 152, 624), (872, 144, 1024, 624), (0, 624, 1024, 768))
+    camera.key(890, 6)
+    camera.advance(300)
+    near(shown(camera, "live-back"), live, 1)
+
+    # At the wrong moment: during a photo, the timer, and again and again.
+    camera.quick_menu(2)
+    camera.dial(1)
+    camera.key(100)
+    camera.advance(300)
+    camera.b.write_memory(TRACE + 88, bytes(4))
+    stills.press()
+    for on in (False, True, False, True, False):
+        eye(camera, on, 333)
+    camera.advance(3500, lambda: camera.word(TRACE + 88) > 0)
+    stills.saved(2)
+    camera.advance(300)
+    near(shown(camera, "timer", False).crop((0, 0, 720, 400)), lcd.crop((0, 0, 720, 400)), 1)
+    camera.quick_menu(2)
+    camera.dial(-1)
+    camera.key(100)
+    camera.advance(300)
+    for i in range(12):
+        eye(camera, not i & 1, 60 + 47 * i)
+    eye(camera, True)
+    near(shown(camera, "often"), live, 1)
+    camera.b.write_memory(TRACE + 88, bytes(4))
+    stills.press()
+    eye(camera, False, 0)
+    camera.advance(3500, lambda: camera.word(TRACE + 88) > 0)
+    stills.saved(2)
+    camera.advance(600)
+    shown(camera, "during", False)
+    eye(camera, True)
+    camera.crash()
+    camera.advance(300)
+    assert camera.field("crashes") == 1
+    near(shown(camera, "crash"), live, 1)
+
+    # Off with an eye there. First the switch goes back in time.
+    camera.pin(5, 0)
+    camera.advance(300)
+    assert camera.b.scanout(0) is None and camera.b.scanout(1) is None      # dark
+    camera.pin(5, 1)
+    camera.advance(600)
+    near(shown(camera, "stays"), live, 1)
+    seconds = power_off(camera)
+    print(f"Off after {seconds:.2f} s", flush=True)
+    check_card(camera.media.medium())
+    again = Cold(camera)
+    eye(again, True)
+    near(shown(again, "fresh"), live, 1)
+    start = again.b.virtual_ticks
+    try:
+        again.advance(125000)                       # an eye is no button
+    except Exception:
+        pass
+    assert str(again.b.failure["message"]).startswith("supply off:") and 118 < (again.b.virtual_ticks - start) / 12e6 < 121
+    print("PASS  The viewfinder comes with an eye and goes with it, whatever the camera shows or does")
 
 
 def cold_exfat():
@@ -2780,6 +3011,8 @@ if __name__ == "__main__":
             cold_balance()
         elif mode == "cold-power":
             cold_power()
+        elif mode == "cold-finder":
+            cold_finder()
         elif mode == "cold-exfat":
             cold_exfat()
         elif mode == "cold-erase":

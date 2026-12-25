@@ -23,7 +23,7 @@ static const uint16_t look_places[][3] = {
 };
 
 struct look_state {
-    const volatile uint8_t *picture;            /* 720x480, bytes Y Y Cb Cr */
+    const volatile uint8_t *picture;            /* see LIVE_POINT */
     uint32_t red, green, blue;                  /* Fuji's white balance */
     uint16_t level[256];                        /* light, 0 to 4095, behind each level of a point */
     uint8_t shown, taken;                       /* looks: on the picture, and when the points were */
@@ -128,10 +128,9 @@ static bool look_undo(const struct look *k, const int *color, const uint16_t *le
  * pixels is 4 bytes. Needs look_reversible. */
 static void look_take(struct look_state *l)
 {
-    for (int y = 0; y < KZ_THUMB_H; y++) {
-        const volatile uint32_t *row = (const volatile uint32_t *)(l->picture + (y * 10 + 5) * 1440);
-        for (int x = 0; x < KZ_THUMB_W; x++) LOOK_POINTS[y][x] = row[x * 5 + 2];
-    }
+    for (int y = 0; y < KZ_THUMB_H; y++)
+        for (int x = 0; x < KZ_THUMB_W; x++)
+            LOOK_POINTS[y][x] = *(const volatile uint32_t *)(l->picture + LIVE_POINT(x * 10 + 4, y * 10 + 5));
     look_levels(LOOK_CURVES[l->shown], l->level);
     l->taken = l->shown;
 }

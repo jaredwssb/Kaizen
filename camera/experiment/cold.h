@@ -58,7 +58,7 @@ static void cold_lines(void)
             for (unsigned i = 0; i < sizeof none / sizeof *none; i++) REG(core + none[i] + word) = 0;
         }
         for (uint32_t line = 0; line < 0x200; line += 4) {
-            REG(core + 0x400 + line) = 0;
+            REG(core + 0x400 + line) = (uint32_t)kz_undefined;      /* none is expected */
             REG(core + 0x800 + line) = 15;
         }
         REG(core + 0x1c8) = 1;
@@ -232,8 +232,25 @@ static void panel_write(struct clock *c, unsigned at, unsigned value)
     serial_send(c, &panel, &(uint16_t){ (uint16_t)(at << 8 | value) }, 1);
 }
 
-// The LCD: its clocks, what sends it the picture, the panel itself, and at last the light. Black until then.
-static void cold_screen(struct clock *c, const uint8_t *factory)
+// What the panel works with. Register, place in the factory data.
+static void lcd_words(struct clock *c, const uint8_t *factory)
+{
+    static const uint16_t words[][2] = {
+        { 4, 0xeea }, { 6, 0xeeb }, { 7, 0xeec }, { 8, 0xeed }, { 9, 0xeee }, { 0xa, 0xeef }, { 0xb, 0xef0 }, { 0xc, 0xef1 }, { 0xd, 0xef2 },
+        { 0xe, 0xef3 }, { 0xf, 0xef4 }, { 0x19, 0xf6b }, { 0x1a, 0xf6c }, { 0x1c, 0xef7 }, { 0x1d, 0xef8 }, { 1, LCD_WAKES },
+    };
+    for (unsigned i = 0; i < sizeof words / sizeof *words; i++) panel_write(c, words[i][0], factory[words[i][1]]);
+}
+
+static void output_clear(uint32_t output)
+{
+    for (uint32_t at = 4; at <= 0x1bc; at += 4)
+        if ((at < 0x104 && at != 0x18) || (at > 0x104 && at < 0x19c) || at == 0x1bc) REG(output + at) = 0;
+    REG(output + 0x9d0) = REG(output + 0x9d4) = 0;
+}
+
+// What sends the LCD its picture: 720x480 of Kaizen's above the live one. Black for now.
+static void lcd_output(const uint8_t *factory)
 {
     static const struct set timing[] = {
         { 0x08, 0x11ab0086 }, { 0x0c, 0x2090028 }, { 0x10, 0x1017005f }, { 0x14, 0x3e90027 }, { 0x18, 0x5c }, { 0x1c, 0x58 },
@@ -246,16 +263,47 @@ static void cold_screen(struct clock *c, const uint8_t *factory)
         { 0xc4, 0x130183 }, { 0x24, 0x400 }, { 0x28, 0x4000000 }, { 0x2c, 0x4000000 }, { 0x4c, 0x4000000 }, { 0x50, 0 }, { 0x54, 0x3c8 },
         { 0x58, 0 }, { 0x5c, 0 }, { 0x60, 0x3e8 }, { 0x100, 0x4000000 }, { 0x104, 0 }, { 0x108, 0x400 }, { 0x10c, 0 }, { 0x110, 0 },
         { 0x114, 0x400 }, { 0x00, 0x10021000 },
-    }, layers[] = {                             /* 720x480 of Kaizen's, above the live picture */
-        { 0x0c, 0x333 }, { 0x10, 0x2cf01df }, { 0x14, 0x2cf01df }, { 0x20, 0x27f01df }, { 0x3c, 0x27f01df }, { 0x8c, 0x2cf01df },
-        { 0x84, 1 }, { 0x90, 1 }, { 0xe4, 0x80 }, { 0xa4, 0x2cf01df }, { 0xb4, OVERLAY }, { 0xf0, 0x10001000 }, { 0x00, 0xb010106 },
+    }, layers[] = {
+        { 0x0c, 0x333 }, { 0x10, 0x2cf01df }, { 0x14, 0x2cf01df }, { 0x20, 0x2cf01df }, { 0x28, 0x2cf01df }, { 0x2c, LIVE_PICTURE },
+        { 0xd4, 0x10001000 }, { 0xe8, 0x80 }, { 0x3c, 0x27f01df }, { 0x8c, 0x2cf01df }, { 0x84, 1 }, { 0xe4, 0x80 }, { 0xa4, 0x2cf01df },
+        { 0xb4, OVERLAY }, { 0xf0, 0x10001000 }, { 0x00, 0xb010106 },
     };
-    // Register, place in the factory data.
-    static const uint16_t set_up[][2] = {
-        { 4, 0xeea }, { 6, 0xeeb }, { 7, 0xeec }, { 8, 0xeed }, { 9, 0xeee }, { 0xa, 0xeef }, { 0xb, 0xef0 }, { 0xc, 0xef1 }, { 0xd, 0xef2 },
-        { 0xe, 0xef3 }, { 0xf, 0xef4 }, { 0x19, 0xf6b }, { 0x1a, 0xf6c }, { 0x1c, 0xef7 }, { 0x1d, 0xef8 }, { 1, LCD_WAKES },
-    };
-    // The clock for its pixels, then those of the blocks.
+    SET(0xfff6d000, timing);
+    LCD(0) = 0x10000;
+    LCD(0) = 0;
+    LCD(0) = 0x10000;
+    TIMING(0) = 0x110;
+    LCD(0) = 0x10000;
+    LCD(0) = 0;
+    LCD(0) = 0x10000;
+    TONES(0) = 0x21000;
+    SET(0xfff6c000, tones);
+    const uint8_t *t = factory + LCD_TONES;     /* a curve of 23 points, and three of 24 */
+#define BYTES(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (p)[3])
+    for (unsigned i = 0; i < 24; i++)
+        TONES(0x64 + 4 * i) = i < 5 ? BYTES(t + 4 * i) : BYTES(t + 4 * i - 1) & (i == 5 ? 0xffffff : 0xffffffff);
+    SET(0xfff6c000, colors);
+    TIMING(0x34) = 0x13ce0000;
+    output_clear(0xfff6e000);
+    SET(0xfff6e000, layers);
+}
+
+// The panel itself, step by step. Returns for how many ms it then has to be left alone, 0 at the end.
+static uint32_t lcd_wake(struct clock *c, const uint8_t *factory, unsigned step)
+{
+    enum { FIRST = 0xee7 };
+    switch (step) {
+    case 0: PIN_SET(12, 2, 0); return 5;
+    case 1: PIN_SET(12, 2, 1); return 10;
+    case 2: panel_write(c, 1, factory[FIRST]); return 5;
+    case 3: panel_write(c, 1, factory[LCD_SLEEPS]); return 7;
+    default: lcd_words(c, factory); return 0;
+    }
+}
+
+// The clocks for its pixels and for the blocks, the output, and the panel. The light comes last.
+static void cold_screen(struct clock *c, const uint8_t *factory)
+{
     CLOCK(0x40) &= ~(1u << 28);
     CLOCK(0x24) &= ~(7u << 20);
     CLOCK(0x40) = (CLOCK(0x40) & ~3u) | 2;
@@ -274,31 +322,9 @@ static void cold_screen(struct clock *c, const uint8_t *factory)
     CLOCK(0x48) = 0x10000000;
     CLOCK(0x24) = (CLOCK(0x24) & ~0x3ff0u) | 0x3170;
     CLOCK(0x2c) |= 0x800;
-    SET(0xfff6d000, timing);
-    LCD(0) = 0x10000;
-    LCD(0) = 0;
-    LCD(0) = 0x10000;
-    TONES(0) = 0x21000;
-    SET(0xfff6c000, tones);
-    const uint8_t *t = factory + LCD_TONES;     /* a curve of 23 points, and three of 24 */
-#define BYTES(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (p)[3])
-    for (unsigned i = 0; i < 24; i++)
-        TONES(0x64 + 4 * i) = i < 5 ? BYTES(t + 4 * i) : BYTES(t + 4 * i - 1) & (i == 5 ? 0xffffff : 0xffffffff);
-    SET(0xfff6c000, colors);
-    for (uint32_t at = 4; at <= 0x1bc; at += 4)
-        if (at < 0x104 || (at > 0x104 && at < 0x19c) || at == 0x1bc) LCD(at) = 0;
-    LCD(0x9d0) = LCD(0x9d4) = 0;
-    SET(0xfff6e000, layers);
-
-    PIN_SET(12, 2, 0);
-    power_wait(c, 5);
-    PIN_SET(12, 2, 1);
-    power_wait(c, 10);
-    panel_write(c, 1, factory[0xee7]);
-    power_wait(c, 5);
-    panel_write(c, 1, factory[LCD_SLEEPS]);
-    power_wait(c, 7);
-    for (unsigned i = 0; i < sizeof set_up / sizeof *set_up; i++) panel_write(c, set_up[i][0], factory[set_up[i][1]]);
+    lcd_output(factory);
+    LCD(0x90) = 1;
+    for (uint32_t step = 0, wait; (wait = lcd_wake(c, factory, step)); step++) power_wait(c, wait);
 }
 
 // What the dials' voltages are read with.
@@ -404,8 +430,28 @@ static bool cold_sensor(struct clock *c)
     return true;
 }
 
-// From the sensor to the LCD without software: color, size, a picture in RAM, and the LCD's layer
-// for it. Kaizen's exposure and looks go on from here.
+// The live picture in RAM, without software: 720x480 for the LCD, 1024x682 for the viewfinder. It has
+// to be stopped to change that.
+static void live_output(bool finder)
+{
+    static const struct set lcd[] = { { 0x08, 0x3566 }, { 0x0c, 0x1ab3 }, { 0xb0, 0x1df02cf }, { 0xb4, 0x2cf }, { 0xc4, 0x2d0 } },
+                            eye[] = { { 0x08, 0x258c }, { 0x0c, 0x12ca }, { 0xb0, 0x2a903ff }, { 0xb4, 0x3ff }, { 0xc4, 0x400 } },
+    picture[] = {
+        { 0x04, 0x35409bf }, { 0x14, 0x36809a7 }, { 0xb8, 4 }, { 0xc0, LIVE_PICTURE }, { 0xf4, 0xf }, { 0x10, 0x10001000 },
+        { 0x18, 0x36809a7 }, { 0x1c, 0 }, { 0x20, 0x40002 }, { 0xd8, 1 }, { 0x00, PICTURE_RUNS },
+    };
+    PICTURE(1) = 0;
+    for (unsigned n = 0; n < 1000 && !(PICTURE(1) & 1); n++) {}
+    REG(0xfff130d4) = 0x33ff1;
+    for (uint32_t at = 0x30; at < 0xac; at += 4) REG(0xfff13000 + at) = 0x10000;
+    if (finder) SET(0xfff13000, eye);
+    else SET(0xfff13000, lcd);
+    SET(0xfff13000, picture);
+    live.scale = finder ? 91 : 64;
+    live.line = finder ? 2048 : 1440;
+}
+
+// From the sensor to there: color and size. Kaizen's exposure and looks go on from here.
 static void cold_live(void)
 {
     static const struct set size[] = {
@@ -419,12 +465,6 @@ static void cold_live(void)
         { 0x700, 0x10101010 }, { 0x800, 0x100 }, { 0x804, 0 }, { 0x808, 0x3c00000 }, { 0x80c, 0 }, { 0x810, 0 }, { 0x814, 0 },
         { 0x818, 0x966432 }, { 0x81c, 0x4040404 }, { 0x820, 0x7d2d }, { 0x824, 0x800080 }, { 0x828, 0x7d00 }, { 0x82c, 0x1a },
         { 0x830, 0x404051f }, { 0x834, 0x203 }, { 0x838, 0x20001c },
-    }, picture[] = {
-        { 0x04, 0x35409bf }, { 0x08, 0x3566 }, { 0x0c, 0x1ab3 }, { 0x14, 0x36809a7 }, { 0xb0, 0x1df02cf }, { 0xb4, 0x2cf }, { 0xb8, 4 },
-        { 0xc0, LIVE_PICTURE }, { 0xc4, 0x2d0 }, { 0xf4, 0xf }, { 0x10, 0x10001000 }, { 0x18, 0x36809a7 }, { 0x1c, 0 }, { 0x20, 0x40002 },
-        { 0xd8, 1 }, { 0x00, 0x10001 },
-    }, layer[] = {
-        { 0x20, 0x2cf01df }, { 0x28, 0x2cf01df }, { 0x2c, LIVE_PICTURE }, { 0xd4, 0x10001000 }, { 0xe8, 0x80 }, { 0x00, 0xb010107 },
     };
     CLOCK(0x2c) |= 4;
     SIZE(0) = 0;
@@ -433,12 +473,9 @@ static void cold_live(void)
     SET(0xfff19000, color);
     SET(0xfff28000, size);
     CLOCK(0x2c) |= 0x4000;
-    REG(0xfff13000) = 0;
-    REG(0xfff130d4) = 0x33ff1;
-    for (uint32_t at = 0x30; at < 0xac; at += 4) REG(0xfff13000 + at) = 0x10000;
     for (uint32_t at = LIVE_PICTURE; at < LIVE_PICTURE + SCREEN * 2; at += 4) REG(PAST_CACHE(at)) = 0x80800000;
-    SET(0xfff13000, picture);
-    SET(0xfff6e000, layer);
+    live_output(false);
+    LCD(0) |= 1;
     // What Fuji's software leaves behind, with the usual white balance.
     volatile uint32_t *look = (volatile uint32_t *)PAST_CACHE(FUJI_LOOK_AT);
     look[0x3c / 4] = BALANCE_GREEN << 16 | BALANCE_RED;

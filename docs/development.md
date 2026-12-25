@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat` and `cold-erase`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase` and `cold-finder`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -413,12 +413,12 @@ stored first, and a running self-timer stops. Then come the steps of Fuji's soft
 2. Ultrasound shakes the dust off the sensor for 1 s. The line clock of the sensor's receiver makes it: it goes
    from 900 clocks a line to 528, twice, one step every 50 lines. The factory data has these numbers.
    If the switch goes back on meanwhile, live view returns within 60 ms and nothing else has happened.
-3. The card finishes what it is doing, and the viewfinder and the LCD go to sleep.
+3. The card finishes what it is doing, and the hot shoe's flash and the LCD or the viewfinder go to sleep.
 4. The sensor's supplies and clocks go, then those of the LCD, 90 ms after it was sent to sleep.
 5. The power controller gets a note for Fuji's next start, that this one ended properly, and the command to switch
    off. No pin is driven any more, and the last write lets go of the supply.
 
-The `off` test records what Fuji's software does after the switch, and then Kaizen. From the viewfinder on, both send the same words
+The `off` test records what Fuji's software does after the switch, and then Kaizen. From the hot shoe on, both send the same words
 to the same devices. The 745 steps of the ultrasound and the last 97 writes are the same too. Kaizen takes
 1.17 s and Fuji 1.45 s. The test also turns the switch back on after 0.4 s and takes a photo, and afterwards Fuji starts normally from the
 same card and flash.
@@ -490,16 +490,33 @@ when the power switch is used. The voltages for a low and an empty battery, and 
 "Battery low" stands in the place of the other notices, comes back every minute, and goes with the next press. The `cold-power` test
 does all of this, and the camera was off after 120.0 s.
 
+An eye at the eyepiece switches [the viewfinder](../camera/experiment/finder.h) on and the LCD off, and the other way round. Every 0.1 s
+Kaizen asks the sensor beside the eyepiece, as Fuji's software does, and there is no setting and no button for it. The
+viewfinder has 1024 × 768 pixels. The live picture takes 1024 × 682 at the top, with the line of values below. Setup and the
+grid are in the middle, as large as on the LCD, and photos in Review fill the width. The display hardware
+reads all of it from RAM. Exposure, white balance and photos are the same with either. The picture lies a few pixels
+elsewhere each time, in Fuji's 121 places, to spare the OLED. An eye does not count as a button, so a camera that leans on something
+still switches itself off. During a photo the display stays as it is.
+
+The `cold-finder` test records Fuji's software and Kaizen while an eye comes and goes. The words for both panels, the
+order of their supplies and the registers that count are the same. The words for the viewfinder start 0.19 s after the eye with Kaizen
+and 0.38 s with Fuji. The LCD's light is back after 0.26 and 0.37 s. The test also compares the pictures that the outputs put together, and
+lets the eye come and go during Q, Setup, Review, the self-timer, a photo, twelve times in a row, after a crash and before the power switch.
+It needs the emulator from the submodule in `mod-source`, which has the eye sensor's input and the viewfinder's panel.
+
 Between two looks at the buttons and the picture [core 0 sleeps](../camera/experiment/cold.h) until a timer wakes it, once a ms.
 Core 1 sleeps until core 0 has work for it, with the interrupt that Fuji's software uses for the same. During a
-photo core 0 stays awake. In the emulator's live view both cores together need 4,800 instructions per ms. They were 574,000 without
+photo core 0 stays awake. In the emulator's live view both cores together need 5,200 instructions per ms, 400 of them for the eye sensor and the panel. They were 574,000 without
 sleep, and Fuji's software needs 121,000. A photo is 1 to 5 ms slower than before, the Q menu 2 ms, and no step
 of the dial was lost with its contacts changing every 2 ms.
 
 Limits:
 
 - The boot ROM only reads FAT, so a card that starts Kaizen has to have FAT32. [exFAT cards](#exfat) work once Kaizen runs.
-- No autofocus, viewfinder or USB. The battery's level is not shown until it is low.
+- No autofocus or USB. The battery's level is not shown until it is low.
+- The viewfinder's brightness is fixed at the middle of Fuji's eleven steps. The emulator has no panel to look at, only
+  its words. Three things to check on the camera: the clock of the wires to the eye sensor, that their state is 0 until
+  a byte is over, and the register that says where Kaizen's layer lies.
 - What the sleep saves in battery life only shows on the camera. The sensor, the LCD and the image hardware need power too, and nothing is slowed down or switched off for them.
 - Next to Fuji's software and in the build for the camera, both cores still wait in loops.
 - The virtual battery only has the voltages that a test gives it. A real one drops while the shutter or the sensor needs more.
