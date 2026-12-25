@@ -260,6 +260,9 @@ __attribute__((used)) void kz_loop(void)
 #ifdef KZ_XE2_COLD
         if (STATE->ui) finder_step(&ui, &exposure, tick(&now));
         if (STATE->ui) lens_step(&ui, &exposure, tick(&now));
+        static uint32_t switched;                       /* without a screen it still has to work */
+        if (STATE->ui || SWITCH_IS_ON) switched = tick(&now);
+        else if (tick(&now) - switched > 50) power_drop();
 #endif
         bool still_busy = STATE->ui && !why && still_step(&ui, &exposure, tick(&now));
         // A press can come between the still's look at the buttons and the UI's. The UI
@@ -339,10 +342,13 @@ __attribute__((used)) void kz_recover(void)
     uint8_t *out = LINK_OUT(&usb);
     STATE->crashes++;
 #ifdef KZ_XE2_COLD
+    if (STATE->crashes > 4 || (STATE->crashes > 3 && !ui.clock)) power_drop();       /* not even that went well */
     if (STATE->crashes > 3) {
         exposure.on = false;                            /* without a last clean of the sensor */
         power_off(&ui, &exposure);
     }
+    STORE->wanted = 0;                                  /* core 1 may have the card again */
+    still.crashed = still.begun;
     kz_loop();
 #endif
     STATE->ui = 0;              /* whatever it was, the link comes first */

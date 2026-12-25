@@ -38,7 +38,7 @@ static struct {
     struct curtains curtains;               /* of the mechanical shutter */
     uint32_t time /* in eighths of its lines, 0 until told to end */, frames, opened;
     uint32_t next_ms, next_part, frame, frame_rest, carry;  /* a frame in counts of the clock, and 33000ths of one */
-    bool mechanical, dozes /* the sensor */, ends, let_go /* the button, since the shutter opened */;
+    bool begun /* live view is not what it was */, crashed /* since then */, mechanical, dozes /* the sensor */, ends, let_go /* the button, since the shutter opened */;
     uint32_t input[INPUTS], reader[READERS], receiver /* its clock */, pictures /* that ran */;
     uint32_t pressed, since, frame_ms, lines, rest, on /* the switch */;
     unsigned slot, waiting /* stills not stored yet, as shown, or KZ_ERASING */;
@@ -400,6 +400,7 @@ static enum still_failure still_begin(struct ui *u, struct exposure *e)
     if (still.mechanical && (!factory || !SHUTTER_IS_OPEN || !SHUTTER_IS_HELD ||
                              !shutter_plan(factory, still.time, &still.curtains))) return STILL_UNKNOWN;
     if (!still_pause()) return STILL_UNKNOWN;
+    still.begun = true;
     if (still.mechanical) return still_mechanical(e, u->clock) ? STILL_FINE : STILL_COMMAND;
     uint32_t scans = 1;
     for (uint32_t n = still.lines; n >= STILL_LINES; n -= STILL_LINES) scans++;
@@ -418,17 +419,14 @@ static bool still_return(struct ui *u, struct exposure *e, uint32_t ms)
 {
     bool live = still_live(u, e);
     if (!still.mechanical) return live;
-    if (INPUT(CURTAIN(0)) >> 31 || INPUT(CURTAIN(1)) >> 31)
-        for (unsigned pin = 0; pin < 2; pin++) {
-            PIN_SET(7, pin, 0);
-            PIN_USE(7, pin, PIN_PLAIN);
-        }
+    shutter_release();
     if (shutter.flashing) shutter_flash(shutter.flash + FLASH_MS);
     for (uint32_t began = tick(u->clock); SHUTTER_IS_HELD && !SHUTTER_IS_OPEN && tick(u->clock) - began < 10;) {}
     motor_set(false, false);
     if (!SHUTTER_IS_HELD && !SHUTTER_IS_OPEN) shutter_move(true, ms);
     else {
         shutter.broken |= !SHUTTER_IS_OPEN;
+        PIN_SET(3, 7, 0);
         shutter.motor = MOTOR_OFF;
         shutter.since = ms;
     }
@@ -566,7 +564,9 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         still.state = STILL_COUNTING;
     }
     enum still_failure failed = STILL_FINE;
-    switch (still.state) {
+    if (still.crashed && still.state != STILL_RETURNING) failed = STILL_CRASH;
+    still.crashed = false;
+    if (!failed) switch (still.state) {
     case STILL_COUNTING:
         /* BACK stops the timer, and so does the power switch */
         if (buttons & 0x40 || (ms - still.pressed < delay && still_off(ms))) {
@@ -658,6 +658,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         if (still.mechanical && (shutter.motor != MOTOR_OFF || ms - shutter.since <= 2 * FRAME_MS + 1)) return true;
         if (ms - still.since < 2 * FRAME_MS) return true;
         still_consume();
+        still.begun = false;
         u->redraw |= still.seconds;
         still.seconds = 0;
         exposure_again(e, ms);

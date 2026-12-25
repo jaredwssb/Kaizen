@@ -480,8 +480,12 @@ with transfers made to fail, three failures in a row cost no photo, at either cl
 The RAM of a camera holds anything when it starts, while the emulator has the same byte everywhere. The `cold-ram` test starts with
 random contents, and with those of an earlier start. The photo is the same, bit for bit.
 
+The `cold-retry` test does the same with failures in the middle of a transfer: a photo that is lost takes nothing with it.
+
 The `cold-crash` test makes Kaizen
-crash. Live view goes on, and after the fourth crash the camera switches itself off.
+crash. Live view goes on, and after the fourth crash the camera switches itself off. A crash during a photo ends that photo the
+way any other failure does, so neither the shutter's motor nor its magnets stay on. If switching off fails too, all pins and the supply go at
+once.
 
 White balance is [Kaizen's own](../camera/usb-dev/balance.h), also next to Fuji's software, where it starts from what
 that measured last. Kaizen undoes the look and the gains at 1350 points of the live picture and

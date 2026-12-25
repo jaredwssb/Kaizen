@@ -40,7 +40,9 @@ If it stays in one color for more than five seconds, the start ended there:
 - Orange and green: the sensor's tables were not found, or the sensor did not start.
 
 Then the power switch should still work. If it does not, the camera hangs. The most likely reason is a device that was
-read without its clock, which stops the processor for good. The way back is the one above.
+read without its clock, which stops the processor for good. If it hangs right after the green, look at `cold_rest` in
+[cold.h](../camera/experiment/cold.h) first: both cores sleep between pictures, and what wakes them has only been seen in the
+emulator. The way back is the one above.
 
 ## The steps
 
@@ -54,6 +56,9 @@ Each build may do one thing more than the one before it. Go on only when a step 
 | 4 | `FM_EXR2.BIN` of `make session-build` | A lens with contacts, and erasing the card | Only with a lens that can be risked. Manual lenses need nothing from it |
 
 In step 1 the shutter button says "Photo not taken". That is right.
+
+If the battery goes during an exposure, the shutter stays closed and live view is black. Kaizen opens it at its next start
+from step 3 on. If it does not, one start of Fuji's software does.
 
 ## What to write down
 
@@ -85,4 +90,5 @@ tried.
 mounted. It checks that step 1 sends the card no command that writes, that the shutter's pins stay low and its curtains
 get no start before step 3, that the lens gets no power, and that the internal flash stays the same, bit for bit.
 `cold-ram` starts Kaizen with random contents in the RAM, and with those of the start before. `cold-broken` starts it
-without the factory's data and without the sensor's tables.
+without the factory's data, without the sensor's tables, and with a closed shutter. `cold-crash` makes it crash at nine moments
+of a photo, after which the motor and the magnets are off and the next photo is fine, and while a photo goes to the card.

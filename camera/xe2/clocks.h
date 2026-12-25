@@ -8,7 +8,7 @@
 #define CLOCKS(at) REG(0xfff88000u + (at))
 #define PAST_CACHE(at) ((at) | 0x40000000u)
 
-static uint32_t second_stack[2048] __attribute__((aligned(8)));     // core 1's. The compiler counts on 8
+static uint32_t second_stack[2048] __attribute__((aligned(32)));    // core 1's, in cache lines that nobody else uses
 
 // The cores have no number that they could read. Core 1 is the one with this stack.
 static uint32_t core_here(void) { return (uint32_t)__builtin_frame_address(0) - (uint32_t)second_stack < sizeof second_stack; }

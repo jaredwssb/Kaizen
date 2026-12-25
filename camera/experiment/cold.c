@@ -65,6 +65,7 @@ __attribute__((used)) void cold_main(void)
     settings_recall(PER_MS);
     bool tables = cold_tables(&now), sensor = tables && cold_sensor(&now);
     if (sensor) cold_live();
+    else clocks_on(0x2c, 0x400e);               /* the receiver and the picture: everything else still looks at them */
     TRACE(31) = tick(&now) | (uint32_t)(factory != NULL) << 16 | (uint32_t)tables << 17 | (uint32_t)sensor << 18;
     if (factory && sensor) lamp(true, false);
     while (tick(&now) - woke < 123) lens_step(&ui, &exposure, tick(&now));
@@ -77,6 +78,8 @@ __attribute__((used)) void cold_main(void)
     STATE->ui = ui_start(&ui, &now, kept_look);
     if (STATE->ui) settings_use(&ui);
     ui.views.erases = KZ_MAY >= MAY_LENS;
+    // The battery can have gone during an exposure. The shutter is closed then, as at the end of each one.
+    if (KZ_MAY >= MAY_SHUTTER && !SHUTTER_IS_HELD && !SHUTTER_IS_OPEN) shutter_move(true, tick(&now));
     exposure_start(&exposure);
     STATE->trouble = exposure.trouble;
     BACKLIGHT = backlight(&ui);

@@ -215,6 +215,7 @@ static bool cold_factory(struct clock *c)
            SHORT = 7, SHORT_BYTES = 0x42000, MARK = 0x202 };
     const volatile uint8_t *mark = (const volatile uint8_t *)PAST_CACHE(TO + MARK);
     uint16_t place[COUNT] = { 0 };
+    FACTORY_POINTER = 0;                        /* RAM can still have it from the last start */
     clocks_on(0x30, 0x800);
     for (uint32_t block = FIRST, note[2]; block < END; block++) {
         if (!flash_note(c, block * FLASH_PAGES, note) || (note[1] & 0xff) != 0xff) continue;

@@ -173,8 +173,6 @@ static void card_watch(struct ui *u)
     if (u->views.view >= KZ_PHOTO && u->views.view <= KZ_DETAIL) ui_live(u);
 }
 
-// With every turn of the main loop. The shutter button comes first wherever the camera is: when
-// nothing covers the live picture any more, still_step sees that it is held.
 // What About says: what this build may do, how far the start came (7 is all the way) and its ms, crashes, and why the last
 // photo and the lens failed. See docs/first-start.md.
 static void cold_reports(struct kz_views *v)
@@ -188,6 +186,8 @@ static void cold_reports(struct kz_views *v)
     v->report[5] = (uint16_t)TRACE(28);
 }
 
+// With every turn of the main loop. The shutter button comes first wherever the camera is: when
+// nothing covers the live picture any more, still_step sees that it is held.
 static void cold_step(struct ui *u)
 {
     if (u->shutter) {
@@ -200,6 +200,7 @@ static void cold_step(struct ui *u)
         barrier();
     }
     if (u->views.view == KZ_SETUP) cold_reports(&u->views);
+    if (shutter.motor != MOTOR_OFF) shutter_step(u->clock, tick(u->clock));       /* from the start. Those of photos are over */
     card_watch(u);
     power_watch(u);
     if (TRACE(31) >> 16 == 7) lamp(false, store_waits());       /* or it still says where the start ended */

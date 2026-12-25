@@ -69,6 +69,8 @@ static void card_reset(struct clock *c)
     SD(8) = 0;
     SD(12) = 0x0cdb0000;                                    // CMD12
     while (!(SD(0x30) & 0xffff8001) && tick(c) - start < 20) {}
+    // The card can be busy with what it has got so far, and the host says at its end that this was a transfer.
+    while (SD(0x24) & 2 && tick(c) - start < 1000) {}
     SD(0x30) = 0xffffffff;
 }
 
@@ -93,6 +95,9 @@ static bool card_once(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
     enum { DONE = 2, STEP = 8, FAILED = 0xffff8000 };
     if (KZ_MAY < MAY_STORE && write && count) return false;
     uint16_t clock = SD16(0x2c);
+#ifdef KZ_XE2_COLD
+    SD(0x30) = SD(0x30);                    /* late news of something that failed. Nobody else uses the host */
+#endif
     if ((SD(0x24) & 3) || SD(0x30) || (clock & 3) != 3) return false;
     if (!(clock & 4)) SD16(0x2c) = clock | 4;
     uint32_t addr = SD(0), block = SD(4), arg = SD(8), enable = SD(0x34), irq = SD(0x38), status = 0;

@@ -5,6 +5,7 @@ firmware inputs. Only the emulated board is accessed.
 """
 import asyncio
 from datetime import datetime
+import fcntl
 import json
 from io import BytesIO
 import math
@@ -965,9 +966,10 @@ def electronic():
 class Cold(Camera):
     """Kaizen alone, from the boot ROM on: the start block that is in the camera's flash since stage 1 finds it
     on the card. Fuji's software never runs."""
-    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=(), program=None, broken=()):
+    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=(), program=None, broken=(), contacts=()):
         """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each. `program` is another
-        build than the usual one. `broken` blocks of the flash hold nothing, which the virtual camera's own controls must not see."""
+        build than the usual one. `broken` blocks of the flash hold nothing, which the virtual camera's own controls must not see.
+        `contacts` are (port, pin, level) from the start on."""
         def insert(board):
             card = CardFiles.for_board(board)
             if previous:
@@ -996,6 +998,8 @@ class Cold(Camera):
         if broken:
             self.b.native.nand_retain("nand", self.b.native.nand_medium("nand").with_inputs(
                 [(at * 0x20000, bytes(0x20000)) for at in broken], []))
+        for port, pin, level in contacts:
+            self.pin(pin, level, port)
         self.media = CardFiles.for_board(self.b)
         self.advance(3000, lambda: self.field("phase") == 2)
         self.started = self.b.virtual_ticks / 12000
@@ -2104,13 +2108,55 @@ def cold_crash():
     camera.advance(20000, lambda: camera.word(TRACE + 80) == 1)
     camera.advance(200)
     camera.jpeg(1)
+    before = camera.media.medium().revision                 # the last one comes while a photo is on its way to the card
+    stills.taken()
+    while camera.media.medium().revision == before:
+        camera.b.run(20000)
     camera.crash()
     try:
         camera.advance(5000)
     except Exception:
         pass
     assert camera.b.failure and str(camera.b.failure["message"]).startswith("supply off:"), camera.b.failure
-    print("PASS  The camera survives three crashes and switches itself off after the fourth")
+    check_card(camera.media.medium(), lost=None)
+
+    # In the middle of a photo. The motor and the magnets go off, live view comes back, and so does the shutter.
+    PORTS = 0xfff89000
+    for after in (.01, .02, .03, 5, 20, 40, 65, 100, 150):       # it starts, closes, is open, exposes, and goes back from 77 ms on
+        camera = Cold()
+        camera.speed("30")
+        stills = Stills(camera)
+        camera.pin(2, 0)
+        camera.advance(100)
+        watch(camera.b, (PORTS + 0x40, PORTS + 0x44), (PORTS + 0xc0, PORTS + 0xc4), (PORTS + 0x1c0, PORTS + 0x1c4))
+        camera.pin(3, 0)
+        pressed = camera.b.virtual_ticks
+        while camera.b.virtual_ticks - pressed < after * 12000:
+            camera.b.run(100)
+        camera.crash()
+        after = (camera.b.virtual_ticks - pressed) / 12000
+        camera.advance(60)
+        camera.pin(3, 1)
+        camera.pin(2, 1)
+        camera.advance(1000)
+        high = {}
+        for _, address, value in written(camera.b):
+            high.update({(address - PORTS >> 6, pin): value >> pin & 1 for pin in range(16) if value >> 16 + pin & 1})
+        on = [pin for pin in ((1, 1), (1, 2), (3, 7), (7, 0), (7, 1), (7, 5)) if high.get(pin)]
+        failed, luma = camera.word(TRACE + 84), camera.field("luma")
+        print(f"Crash {after:.2f} ms after the button: failure {failed}, live picture {luma}", flush=True)
+        assert not on and failed in ((0, 7) if after < 1.1 else (7,) if after < 77 else (0,)) and camera.field("phase") == 2 and camera.live_frames(200) > 3 and abs(luma - LUMA) < 8, on
+        camera.b.write_memory(TRACE + 84, bytes(4))
+        camera.advance(5000, lambda: "DSCF0001.JPG" in camera.names() or failed)
+        camera.advance(300)
+        before = len(camera.names())
+        stills.taken()
+        camera.advance(8000, lambda: len(camera.names()) > before)
+        camera.advance(300)
+        light = ImageStat.Stat(camera.jpeg(1 if failed else 2).convert("L")).mean[0]
+        assert len(camera.names()) == before + 1 and camera.field("crashes") == 1 and abs(light - 115) < 12, (camera.names(), light)
+        assert power_off(camera) < 2
+    print("PASS  The camera survives three crashes, one during a photo too, and switches itself off after the fourth")
 
 
 def cold_balance():
@@ -2452,8 +2498,12 @@ def cold_finder():
     camera.pin(5, 1)
     camera.advance(600)
     near(shown(camera, "stays"), live, 1)
+    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+    native.transaction_watch_begin([(0xfff6e000, 0xfff6e400)], 1000)
     seconds = power_off(camera)
     print(f"Off after {seconds:.2f} s", flush=True)
+    # What sends the picture to the LCD has no clock now. On a camera, to touch it could stop the processor.
+    assert not json.loads(native.transaction_watch_end())["transactions"]
     check_card(camera.media.medium())
     again = Cold(camera)
     eye(again, True)
@@ -2724,6 +2774,41 @@ def cold_focus(other=None):
     stills.saved(1)
     lens.check()
     print("PASS  Autofocus on the middle of the picture, following, by hand, and a photo in any case")
+
+
+def cold_retry():
+    """Transfers that fail in the middle. Three in a row cost nothing. After four the photo is lost, and the camera says so,
+    but the next one is fine, and so is Review."""
+    camera = Cold()
+    stills = Stills(camera)
+
+    def fails(direction, times):
+        camera.b.native.card_data_fault(camera.media.name, json.dumps(
+            dict(direction=direction, sector=None, after_sectors=5, occurrences=times)))
+
+    stills.take(1, ("JPG",))
+    fails("write", 3)
+    stills.take(2, ("JPG",))
+    camera.jpeg(2)
+    assert not camera.noticed()
+    fails("write", 4)
+    stills.taken()
+    camera.advance(20000, lambda: camera.word(TRACE + 84))
+    camera.advance(300)
+    assert camera.word(TRACE + 84) == 5 and camera.noticed()
+    camera.b.write_memory(TRACE + 84, bytes(4))
+    camera.b.native.card_clear_data_faults(camera.media.name)
+    before = len(camera.names())
+    stills.taken()
+    camera.advance(20000, lambda: len(camera.names()) > before)
+    camera.advance(300)
+    assert len(camera.names()) == before + 1
+    fails("read", 3)
+    camera.key(890, 6)
+    camera.screen(1, "cold-retry", 3)
+    check_card(camera.media.medium(), lost=None)
+    assert not camera.field("crashes")
+    print("PASS  Transfers that fail are tried again, and a photo that is lost takes nothing with it")
 
 
 def cold_exfat():
@@ -3012,6 +3097,18 @@ def cold_broken():
         print(f"Without the {name}: off after {seconds:.1f} s, lamp green {not level & 4}, orange {not level & 1}", flush=True)
         assert (not level & 4, not level & 1) == lamp and seconds < 2
         assert camera.names() in (["FM_EXR2.BIN"], ["FM_EXR2.BIN", "KAIZEN.SET"]), camera.names()
+    # The battery has gone during an exposure, so the shutter is closed: neither open nor held. The motor has to open it, with
+    # the same steps as after a photo. The virtual shutter always starts open, and complains when the motor goes on from there.
+    PORTS, boards = 0xfff89000, []
+    try:
+        Cold(contacts=((0, 6, 0), (0, 9, 0)), watched=[(PORTS + 0x40, PORTS + 0x44), (PORTS + 0xc0, PORTS + 0xc4)],
+             flash=lambda board: (boards.append(board), ([], []))[1])
+        raise AssertionError("The shutter stays closed")
+    except Exception as error:
+        assert "driven past" in str(error), error
+    seen = [((address - PORTS >> 6, pin), value >> pin & 1) for _, address, value in written(boards[0])
+            for pin in range(16) if value >> 16 + pin & 1 and (address - PORTS >> 6, pin) in ((1, 1), (1, 2), (3, 4), (3, 5), (3, 7))]
+    assert seen[-7:] == [((3, 4), 0), ((3, 5), 1), ((3, 7), 1), ((3, 4), 1), ((3, 5), 1), ((1, 1), 1), ((1, 2), 0)], seen
     print("PASS  A start that fails stops in order, says where, and can be switched off")
 
 
@@ -3371,7 +3468,11 @@ def by_mac(medium, files):
         try:
             subprocess.run(["diskutil", "mount", "nobrowse", "-mountPoint", place, part], capture_output=True, check=True)
             for name, data in files.items():
-                (place / name).write_bytes(data)
+                with (place / name).open("wb") as file:
+                    file.write(data)
+                    file.flush()
+                    fcntl.fcntl(file, fcntl.F_FULLFSYNC)    # or what macOS has not written yet is lost
+            subprocess.run(["diskutil", "unmount", place], capture_output=True, check=True)
         finally:
             subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True, check=True)
         after = CardMedium.blank(json.dumps(dict(sectors=medium.sectors, max_dirty_sectors=1 << 21)))
@@ -3413,7 +3514,7 @@ def on_mac(medium):
 
 
 def check_card(medium, lost=0):
-    """The file system as macOS sees it, with so many clusters that belong to no file. The image has holes, so it takes little room."""
+    """The file system as macOS sees it, with so many clusters that belong to no file, or any number. The image has holes, so it takes little room."""
     sectors = medium.sparse_sectors()
     start, length = struct.unpack_from("<2I", sectors[0], 454)
     with TemporaryDirectory() as directory:
@@ -3429,7 +3530,8 @@ def check_card(medium, lost=0):
     wrong = [line for line in check.stdout.splitlines() if not re.match(
         r"\*\* |Warning: (Found (orphan cluster|\d+ orphaned)|Free space in FSInfo|\d+ files)|Fix\?|: no", line) and line.strip()]
     print(f"Card: {check.stdout.strip().splitlines()[-1].removeprefix('Warning: ')}", flush=True)
-    assert not wrong and [int(n) for n in found] == [lost] * bool(lost) and (lost or not check.returncode), check.stdout + check.stderr
+    assert not wrong and (lost is None or [int(n) for n in found] == [lost] * bool(lost) and (lost or not check.returncode)), (
+        check.stdout + check.stderr)
 
 
 def burst(high):
@@ -3726,6 +3828,8 @@ if __name__ == "__main__":
             cold_focus()
         elif mode in ("cold-focus-zoom", "cold-focus-steps"):
             cold_focus("xf18-55" if mode == "cold-focus-zoom" else "xf27")
+        elif mode == "cold-retry":
+            cold_retry()
         elif mode == "cold-exfat":
             cold_exfat()
         elif mode == "cold-prepare":

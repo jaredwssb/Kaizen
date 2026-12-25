@@ -38,6 +38,27 @@ static void shutter_move(bool open, uint32_t ms)
     shutter.since = ms;
 }
 
+// Both curtains go, whoever held them.
+static void shutter_release(void)
+{
+    if (KZ_MAY < MAY_SHUTTER) return;
+    for (unsigned pin = 0; pin < 2; pin++) {
+        PIN_SET(7, pin, 0);
+        PIN_USE(7, pin, PIN_PLAIN);
+    }
+}
+
+// Nothing of it may stay on, whatever was going on.
+static void shutter_rest(void)
+{
+    if (KZ_MAY < MAY_SHUTTER) return;
+    motor_set(false, false);
+    PIN_SET(3, 7, 0);
+    shutter_release();
+    PIN_SET(7, 5, 0);
+    shutter.motor = MOTOR_OFF;
+}
+
 // The motor's steps. The place where it has to stop is watched without a pause.
 static void shutter_step(struct clock *c, uint32_t ms)
 {

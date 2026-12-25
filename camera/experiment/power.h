@@ -114,6 +114,19 @@ static void power_pins(const uint8_t (*pins)[2], unsigned count, bool plain)
     for (unsigned i = 0; i < count; i++) PIN_SET(pins[i][0], pins[i][1], 0);
 }
 
+// Nothing is driven any more. Then the supply goes.
+static void power_drop(void)
+{
+    for (uint32_t port = 0xfff89000; port < 0xfff89400; port += 0x40) {
+        static const uint8_t registers[] = { 0xc, 0x10, 8, 4, 0 };
+        REG(port + 0x18) = 0;
+        for (unsigned i = 0; i < sizeof registers; i++) REG(port + registers[i]) = 0xffff0000;
+    }
+    POWER_HOLD &= ~1u;
+    barrier();
+    for (;;) {}
+}
+
 // Nothing is waiting any more. Comes back only if the switch does while the dust goes. Without the
 // switch, the dust stays.
 static void power_off(struct ui *u, struct exposure *e)
@@ -124,6 +137,8 @@ static void power_off(struct ui *u, struct exposure *e)
     const uint8_t *factory = factory_data();
     LCD_LIGHT(0);
     BACKLIGHT = 0;
+    shutter_rest();
+    card_take(c);                               /* core 1 ends what it is writing, and starts nothing new */
     finder_dark(u);
     for (uint32_t began = tick(c); !exposure_settled(e, tick(c)) && tick(c) - began < 20 + FRAME_MS;) {}
     bool live = still_may(u, e) && still_pause(), switched = !SWITCH_IS_ON;
@@ -139,6 +154,7 @@ static void power_off(struct ui *u, struct exposure *e)
         BACKLIGHT = backlight(u);
         u->redraw = true;
         still.on = tick(c);
+        card_give();
         return;
     }
     still_quiet();
@@ -150,7 +166,8 @@ static void power_off(struct ui *u, struct exposure *e)
     serial_send(c, &shoe, (const uint16_t[]){ 1, 2 }, 2);
     PIN_DRIVE(11, 2, 0);
     uint32_t asleep = tick(c);
-    if (finder_off(c)) asleep -= LCD_CALM_MS;   /* the LCD is off already */
+    bool finder = finder_off(c);
+    if (finder) asleep -= LCD_CALM_MS;          /* the LCD is off already, and so is its clock */
     else {
         serial_send(c, &panel, &(uint16_t){ (uint16_t)(1 << 8 | (factory ? factory[LCD_SLEEPS] : 0x10)) }, 1);
         asleep = tick(c);
@@ -167,10 +184,12 @@ static void power_off(struct ui *u, struct exposure *e)
     while (tick(c) - asleep <= LCD_CALM_MS) {}
     PIN_SET(12, 2, 0);
     power_wait(c, 2);
-    LCD(0) &= ~1u;
-    LCD(0x84) &= ~7u;
-    LCD(0) = 0x10000;
-    LCD(0) = 0;
+    if (!finder) {
+        LCD(0) &= ~1u;
+        LCD(0x84) &= ~7u;
+        LCD(0) = 0x10000;
+        LCD(0) = 0;
+    }
     serial_write(c, &light, 1, 0);
     power_wait(c, 1);
     serial_write(c, &light, 0, 0);
@@ -178,12 +197,5 @@ static void power_off(struct ui *u, struct exposure *e)
     REG(0xfff86004) = 0;
     power_note(c);
     serial_write(c, &controller, 0x60, 0xf0);
-    for (uint32_t port = 0xfff89000; port < 0xfff89400; port += 0x40) {     /* nothing is driven any more */
-        static const uint8_t registers[] = { 0xc, 0x10, 8, 4, 0 };
-        REG(port + 0x18) = 0;
-        for (unsigned i = 0; i < sizeof registers; i++) REG(port + registers[i]) = 0xffff0000;
-    }
-    POWER_HOLD &= ~1u;
-    barrier();
-    for (;;) {}
+    power_drop();
 }
