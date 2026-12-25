@@ -1,9 +1,10 @@
 #ifndef KZ_WRITE_H
 #define KZ_WRITE_H
 #include "card.h"
+#include "settings.h"
 
 // New photos on a FAT32 card, next to those of Fuji's cameras: DCIM/100_FUJI/DSCF0001.JPG.
-// It only ever adds. A file's data goes first, then its place in both copies of the FAT, and its
+// It only ever adds, but for Kaizen's own settings. A file's data goes first, then its place in both copies of the FAT, and its
 // name last, so whatever stops it in between, no photo is damaged and no broken one appears.
 enum { KZ_RUNS = 1100 /* pieces of a file. A DNG has at most 1047 clusters of 32 KB */,
        KZ_WINDOW = 32 /* sectors of the FAT or a folder at once */ };
@@ -30,4 +31,8 @@ struct kz_writer {
 enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *number);
 // Adds DSCF and this number with an extension such as "JPG". The rest of the data's last sector is written too.
 enum kz_written kz_write_file(struct kz_writer *w, uint32_t number, const char *extension, const uint8_t *data, uint32_t bytes);
+// Settings in KAIZEN.SET in the card's root. The file stays in its place, so a change writes one sector of it and
+// nothing else. False if there are none to read, and then `s` stays as it is.
+bool kz_recall(struct kz_writer *w, struct kz_settings *s);
+enum kz_written kz_keep(struct kz_writer *w, const struct kz_settings *s);
 #endif

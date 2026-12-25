@@ -135,6 +135,67 @@ static void start(uint32_t last)
     allowed = ~0ul;
 }
 
+static struct kz_settings wish(unsigned i)
+{
+    return (struct kz_settings){ { (uint8_t)(i % 7), (uint8_t)(i / 7 % 7), (uint8_t)(i % 3) }, { (uint8_t)((i + 1) % 3), (int8_t)(i % 5) - 2 } };
+}
+
+// What Kaizen remembers, next to photos. Returns how many cards were pulled out.
+static unsigned settings(void)
+{
+    static uint8_t before[SPC * 512], photo[512 * 9];
+    struct kz_settings s = wish(4), seen;
+    uint32_t n;
+    unsigned cut = 0;
+    format(false, 65000);
+    start(0);
+    assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1 }, { 2, 2 } }) && !writes);
+    for (unsigned i = 0; i < 300; i++) {
+        s = wish(i);
+        writes = 0;
+        assert(kz_keep(&w, &s) == KZ_WRITTEN && (!i || writes == 1));
+        assert(kz_recall(&w, &seen) && kz_same_settings(&s, &seen));
+        if (i == 5) assert(kz_write_begin(&w, &n) == KZ_WRITTEN && kz_write_file(&w, n, "JPG", photo, sizeof photo) == KZ_WRITTEN);
+    }
+    assert(!check() && files == 2 && !strcmp(names[0], "KAIZEN  SET") && sizes[0] == 1024);
+    // A damaged record: the one before it. A choice from a later Kaizen: what was there.
+    uint8_t *newest = cluster(firsts[0]) + 300 % 2 * 512;
+    newest[14] ^= 1;
+    s = wish(298);
+    assert(kz_recall(&w, &seen) && kz_same_settings(&s, &seen));
+    s = wish(1);
+    s.choice[KZ_LOOK] = 200;
+    assert(kz_keep(&w, &s) == KZ_WRITTEN);
+    seen = wish(2);
+    assert(kz_recall(&w, &seen) && seen.choice[KZ_LOOK] == 2 && seen.setup.files == 2 && seen.choice[KZ_ISO] == s.choice[KZ_ISO]);
+    memset(cluster(firsts[0]), 0xff, 1024);
+    assert(!kz_recall(&w, &seen) && kz_keep(&w, &s) == KZ_WRITTEN && kz_recall(&w, &seen));
+
+    // Pulled out while it makes the file, or while it changes it: what was there, or what is new.
+    for (unsigned made = 0; made < 2; made++) {
+        bool done = false;
+        for (unsigned most = 0; !done; most++, cut += !done) {
+            struct kz_settings old = wish(30), new = wish(41);
+            format(true, 65000);
+            start(0);
+            if (made) assert(kz_keep(&w, &old) == KZ_WRITTEN);
+            memcpy(before, cluster(3), sizeof before);
+            writes = 0;
+            allowed = most;
+            done = kz_keep(&w, &new) == KZ_WRITTEN;
+            assert(check() <= 1 && files == (made || done) && !memcmp(before, cluster(3), sizeof before));
+            seen = old;
+            assert(kz_recall(&w, &seen) == (made || done) && kz_same_settings(&seen, done ? &new : &old));
+        }
+    }
+    // No room for the file.
+    format(true, 0xffffffff);
+    for (uint32_t c = 6; c < CLUSTERS + 2; c++) link_both(c, 0x0fffffff);
+    start(0);
+    assert(kz_keep(&w, &s) == KZ_CARD_FULL && !writes);
+    return cut;
+}
+
 int test_write(void)
 {
     enum { BYTES = 300000 };
@@ -220,6 +281,7 @@ int test_write(void)
         assert(files == (done ? 2 : 1) && holds(0, data) && (!done || holds(1, data + 512)) && loose <= BYTES / SPC / 512 + 1);
         cut += !done;
     }
+    cut += settings();
     // A FAT that leads nowhere is not followed.
     format(true, 0xffffffff);
     link_both(3, 3);
@@ -227,6 +289,6 @@ int test_write(void)
     start(0);
     assert(kz_write_begin(&w, &n) == KZ_CARD_LOST && !writes);
     free(card);
-    printf("PASS  Card writer: folders, numbers, pieces, a full card, and %u cards pulled out while writing (host)\n", cut);
+    printf("PASS  Card writer: folders, numbers, pieces, settings, a full card, and %u cards pulled out while writing (host)\n", cut);
     return 0;
 }

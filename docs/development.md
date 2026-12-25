@@ -257,12 +257,9 @@ uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.
   abandons playback if pressed. Decoding is synchronous in this isolated
   guest. A resident camera integration will need scheduling, a real SD
   interface and coordination with Fuji's filesystem.
-- Two simulated nonvolatile words keep file type and brightness across
-  fresh CPU instances within a run. On OK, the guest updates the older
-  slot and checks readback. BACK and shutter leave storage untouched.
-  Tests exercise rejected writes, damaged records and generation rollover.
-  These choices do not change Fuji capture or the physical screen. There is
-  no physical flash access or persistence between test processes.
+- Setup shows the kept file type and brightness, and BACK and shutter undo a
+  trial. The guest itself stores nothing. How Kaizen remembers its settings is
+  under [The settings file](#the-settings-file).
 
 ## Full X-E2 session
 
@@ -274,16 +271,15 @@ or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
-`native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
+`settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card`, `still-locked` and `still-failure`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
 resident into emulated RAM. It drives button contacts, the rear dial and ADC
-samples. MENU/OK confirms a file type through Fuji's UI task. Kaizen waits
-for Fuji to settle before returning to Shoot. Applying this at shutter time
-could leave the recorder one shot behind. BACK discards the trial.
+samples. MENU/OK keeps a file type. When Fuji takes the photo, Kaizen hands it over
+together with ISO at the next half-press and waits until the recorder has it. BACK discards the trial.
 
 Fuji saves to its virtual 8 GiB SDHC card. While Fuji is paused, Kaizen
 [reads sectors](../camera/experiment/playback.h) by DMA, temporarily enabling
@@ -325,19 +321,43 @@ the standalone JPEG preferred. The runner compares the panel against Pillow
 and saves frames under `build/kaizen/session/`. The sequence test interrupts
 playback to shoot again, changes file type twice and checks a mixed grid.
 
-The brightness test selects all five Kaizen levels through Setup and checks
-the X-E2 setting after each return. In the emulator, Fuji option 52 accepts
-keys 0 to 10 and stores them in the low nibble at `0xcb6906`. Kaizen uses
-keys 3 to 7 around the default of 5. Values beyond that range display at
-the nearest endpoint and stay untouched when changing file type alone.
-This checks firmware state. Physical panel luminance remains unverified.
+The brightness test turns the dial through all five levels in Setup and checks the LCD's light
+at each, then that BACK and the shutter bring the old one back. The light is a pulse width at
+`0xfff86008`. The factory data has a value for each of Fuji's eleven levels, from
+`0xe22` on, and four times that value goes into the register. A lower one is brighter: 804, 740, 640, 492
+and 380 for -2 to +2 in the reference data. Kaizen uses the five in the middle. It writes them itself,
+so the light changes while the dial turns. Before, Kaizen only stored Fuji's
+option 52 (keys 0 to 10, low nibble at `0xcb6906`), which does not change the light until the
+next start. How bright the panel really gets remains unverified.
 
 The restart test confirms RAW and LCD +2 together, then lets Fuji take a
-photo. Fn2 exits Kaizen before the checked stock power-off sequence runs.
+photo. Fn2 exits Kaizen, which hands both to Fuji, before the checked stock power-off sequence runs.
 Only the emulated NAND and SD media carry over to a fresh board. The runner
 checks both settings before loading Kaizen again. It compares the retained
 RAF byte for byte, reviews it and requests a second exposure. No CPU or
 RAM checkpoint is involved.
+
+### The settings file
+
+Look, ISO, timer, files and brightness are in [`KAIZEN.SET`](../camera/media/settings.h) in the
+card's root, so the emulator build needs neither Fuji nor the camera's internal flash for them.
+The file has two records of one sector each, written in turn, with a count and a checksum. The newest
+whole record counts. If the power goes while one is written, the other one still has the choices from before.
+The first change makes the file; after that a change writes one sector and leaves the
+file system alone.
+
+Core 1 looks for the file when Kaizen starts, and writes it when a choice is kept, before
+waiting photos. Without a file, Kaizen starts with Fuji's values. A choice that a later
+Kaizen has and this one does not is left out. With a locked or full card, the choices last until the camera is off.
+
+The host test makes 300 changes, damages records, fills the card and pulls it at every sector of a
+first and a later change. The old or the new settings were always there, and never a mix of the two. The
+`settings` test changes all five in the X-E2 emulator, switches the camera off right after a photo
+and starts a new board with other values in Fuji's memory. The next photo then has the ISO,
+timer and files from the card.
+
+Limits: another card has its own settings. A computer that formats the card removes them. The
+camera build does not have this yet, since it writes nothing to the card.
 
 ### Dynamic range and Auto ISO of a look
 
@@ -480,8 +500,8 @@ Sensor cold start and physical timing remain open.
 Run `make session-run SESSION_MODES="still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off still-card still-locked still-failure"`.
 In these tests Kaizen takes the photo itself, at 4992 × 3300 samples, and makes
 its own full-size JPEG. The [capture code](../camera/experiment/still.h) is only in
-the emulator build and only acts when the test sets trace word 19: 2 for the mechanical
-shutter, 1 for the electronic one. Otherwise Fuji takes every photo.
+the emulator build, and there it is the standard. A test can set trace word 19 to 1 for the electronic
+shutter or to 2 to have Fuji take the photos, which is what the camera build does. The tests of Fuji's own photos do that.
 
 1. Kaizen stops live view and switches the sensor to its full mode with Fuji's own
    table and command order. The [mechanical shutter](#the-mechanical-shutter) then
@@ -508,8 +528,8 @@ shutter, 1 for the electronic one. Otherwise Fuji takes every photo.
 
 "Saving" stays above the shooting line until everything is on the card. Review
 shows waiting stills from RAM and the others from the card, which it shares with core 1
-in pieces of 1 MB. When Fuji is needed for something else, such as a setting,
-the work stops and goes on afterwards; a file that was half written starts again.
+in pieces of 1 MB. When Fuji gets the camera, for a photo of its own or after Fn2,
+the work stops first and goes on afterwards; a file that was half written starts again.
 After Fn2 and the power switch, Kaizen finishes everything first.
 
 The [card writer](../camera/media/write.c) knows FAT32. It takes the highest number in

@@ -1,11 +1,9 @@
-// Additional fictional devices for the card experiment. The sector port
-// accepts reads only. Preference slots are independent of the card.
+// An additional fictional device for the card experiment: a sector port that
+// accepts reads only. Setup lasts until the next start.
 #include "media/jpeg.h"
-#include "media/preferences.h"
 
 static struct kz_card card;
 static struct kz_decoder decoder;
-static struct kz_store prefs;
 static bool interrupted, mount_error, grid_valid;
 static unsigned grid_index;
 
@@ -22,31 +20,13 @@ static bool read_sector(void *device, uint32_t lba, uint8_t *dst)
     return board->success;
 }
 
-static void restore(void)
-{
-    for (unsigned i = 0; i < 2; i++) prefs.slot[i] = board->preferences[i];
-    kz_restore(&prefs, &views.kept);
-    views.trial = views.kept;
-}
-
 static void navigate(enum kz_control key)
 {
     interrupted = false;
     if (views.view != KZ_GRID) grid_valid = false;
     if (key == KZ_PLAY && views.view == KZ_LIVE && menu.mode == KZ_SHOOTING)
         mount_error = !kz_scan(&card, read_sector, NULL, board->capacity);
-    struct kz_preferences before = views.kept;
     if (!kz_navigate(&views, &menu, key, card.count)) kz_menu_press(&menu, key);
-    if (!kz_same_preferences(before, views.kept)) {
-        unsigned i = kz_save(&prefs, views.kept);
-        board->preferences[i] = prefs.slot[i];
-        if (board->preferences[i] != prefs.slot[i]) {
-            views.kept = before;
-            restore();
-            views.view = KZ_SETUP;
-            views.error = KZ_SAVE_FAILED;
-        }
-    }
 }
 
 static bool prepare_screen(uint32_t *screen)

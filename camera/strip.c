@@ -284,7 +284,7 @@ bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out)
             text(b, 696 - width(values[i]), y, values[i], changed ? orange : ink);
             if (i == v->line) box(b, 24, y + 10, width(names[i]), 4, 0xffffffffu);
         }
-        text(b, 24, 456, v->error == KZ_SAVE_FAILED ? "Could not save" : "Emulator", gray);
+        text(b, 24, 456, "Emulator", gray);
     } else if (v->view == KZ_INFO) {
         text(b, 24, 50, "About", white);
         text(b, 24, 208, "Kaizen", white);

@@ -1,0 +1,47 @@
+#include "settings.h"
+
+enum { NAME = 8, COUNT = NAME, CHOICES = COUNT + 4, SUM = KZ_RECORD - 4 };
+static const char record_name[] = "KAIZEN 1";
+
+static uint32_t record_get(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void record_put(uint8_t *p, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> 8 * i);
+}
+static uint32_t record_sum(const uint8_t *record)
+{
+    uint32_t v = 0x811c9dc5u;
+    for (unsigned i = 0; i < SUM; i++) v = (v ^ record[i]) * 0x01000193u;
+    return v;
+}
+
+static uint32_t record_whole(const uint8_t *record)
+{
+    for (unsigned i = 0; i < NAME; i++)
+        if (record[i] != (uint8_t)record_name[i]) return 0;
+    return record_get(record + SUM) == record_sum(record) ? record_get(record + COUNT) : 0;
+}
+
+uint32_t kz_settings_read(const uint8_t *records, struct kz_settings *s)
+{
+    uint32_t a = record_whole(records), b = record_whole(records + KZ_RECORD);
+    if (!a && !b) return 0;
+    const uint8_t *from = records + (b > a ? KZ_RECORD : 0) + CHOICES;
+    for (unsigned i = 0; i < KZ_ROWS; i++, from++)
+        if (*from < kz_row_count(i)) s->choice[i] = *from;
+    if (from[0] <= 2) s->setup.files = from[0];
+    if (from[1] <= 4) s->setup.brightness = (int8_t)(from[1] - 2);
+    return b > a ? b : a;
+}
+
+void kz_settings_write(uint8_t *record, const struct kz_settings *s, uint32_t count)
+{
+    for (unsigned i = 0; i < KZ_RECORD; i++) record[i] = 0;
+    for (unsigned i = 0; i < NAME; i++) record[i] = (uint8_t)record_name[i];
+    record_put(record + COUNT, count);
+    uint8_t *to = record + CHOICES;
+    for (unsigned i = 0; i < KZ_ROWS; i++) *to++ = s->choice[i];
+    *to++ = s->setup.files;
+    *to = (uint8_t)(s->setup.brightness + 2);
+    record_put(record + SUM, record_sum(record));
+}

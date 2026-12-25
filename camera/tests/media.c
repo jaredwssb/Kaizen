@@ -1,5 +1,4 @@
 #include "media/card.h"
-#include "media/preferences.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -93,22 +92,6 @@ static void loading(void)
 
 int test_media(void)
 {
-    struct kz_store store = {{0, 0}};
-    struct kz_preferences restored = {0}, before = {0};
-    assert(!kz_restore(&store, &restored));
-    for (int i = 0; i < 520; i++) {
-        struct kz_preferences p = {i % 3, i % 5 - 2};
-        unsigned slot = kz_save(&store, p);
-        assert(kz_restore(&store, &restored));
-        assert(kz_same_preferences(restored, p));
-        if (i) {
-            struct kz_store broken = store;
-            broken.slot[slot] ^= 0x8000u;
-            assert(kz_restore(&broken, &restored));
-            assert(kz_same_preferences(restored, before));
-        }
-        before = p;
-    }
     boot[12] = 2;
     boot[13] = boot[14] = boot[16] = 1;
     boot[510] = 0x55;
@@ -159,6 +142,6 @@ int test_media(void)
     calls = 0;
     assert(!kz_scan(&c, sector, NULL, SECTORS) && !c.count && calls <= 8193);
     loading();
-    puts("PASS  Fragmented FAT32, malformed chains and preference rollover (host)");
+    puts("PASS  Fragmented FAT32 and malformed chains (host)");
     return 0;
 }

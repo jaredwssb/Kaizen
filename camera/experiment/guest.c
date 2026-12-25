@@ -4,7 +4,7 @@
 // Fictional peripherals provided by run.py. No physical X-E2 register writes.
 struct devices {
     uint32_t ticks, input, present, count, prepare, show;
-    uint32_t capacity, destination, sector, success, shutter, preferences[2];
+    uint32_t capacity, destination, sector, success, shutter;
 };
 static volatile struct devices *const board = (volatile struct devices *)0x30000000;
 static volatile uint32_t period = 2; // Exercise the initialized data copy.
@@ -54,9 +54,6 @@ void run(void)
         __builtin_trap();
 
     prepare(&thumbs);
-#ifdef KZ_CARD_BOARD
-    restore();
-#endif
     uint32_t last = board->ticks;
     for (;;) {
         uint32_t now = board->ticks;

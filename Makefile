@@ -8,7 +8,7 @@ SOURCES := camera/xe2/input.c camera/menu.c camera/strip.c camera/views.c
 TESTS := camera/tests/main.c camera/tests/input.c camera/tests/menu.c camera/tests/strip.c camera/tests/views.c camera/tests/media.c camera/tests/dng.c camera/tests/photo.c camera/tests/meter.c camera/tests/write.c camera/tests/repair.c camera/tests/shutter.c
 HEADER := $(OUT)/xe2_keys.generated.h
 COMMON := -std=c11 -Wall -Wextra -Werror -pedantic -Icamera -I$(OUT)
-HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS) $(patsubst %,camera/media/%.c,card write preferences dng baseline jpeg encode photo))
+HOST_OBJECTS := $(patsubst camera/%.c,$(OUT)/host/%.o,$(SOURCES) $(TESTS) $(patsubst %,camera/media/%.c,card write settings dng baseline jpeg encode photo))
 ARM_OBJECTS := $(patsubst camera/%.c,$(OUT)/arm/%.o,$(SOURCES))
 
 .PHONY: check test arm arm-run demo verify-firmware clean help
@@ -111,7 +111,7 @@ help:
 review-run: $(OUT)/arm/kaizen.elf
 	$(UV) run --no-project camera/experiment/review.py $<
 
-MEDIA := media/card media/preferences media/dng media/jpeg media/baseline
+MEDIA := media/card media/dng media/jpeg media/baseline
 MEDIA_OBJECTS := $(addprefix $(OUT)/arm/,$(addsuffix .o,$(MEDIA))) $(OUT)/arm/experiment/card_guest.o
 $(OUT)/arm/experiment/card_guest.o: camera/experiment/guest.c Makefile $(HEADER)
 	@mkdir -p $(@D)
@@ -129,7 +129,7 @@ card-run: $(OUT)/arm/card.elf
 # Full 4.11 rehearsal requires the separate local reference checkout and its inputs.
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
-SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers native-burst electronic burst-low burst-high \
+SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness settings restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers native-burst electronic burst-low burst-high \
 	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off still-card still-failure still-locked
 .PHONY: session-run session-build
 session-build:

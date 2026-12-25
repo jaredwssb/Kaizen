@@ -16,7 +16,7 @@ static struct {
     uint32_t home, core;                                /* which core it was given on, and taken on */
     uint32_t count, setting[8], code[8];
     uint32_t task;
-    bool light;                                         /* the recorder has to hear of something for the exposure */
+    bool light;                                         /* the recorder has to hear of something for the photo */
 } fuji;
 #define FUJI_MODE REG(0xcd46dc)                         /* 3: shooting. Read as this task does, cached */
 #define FUJI_RECORD_MODE REG(0xcbf104)
@@ -152,10 +152,7 @@ static void fuji_leave(const struct ui *u)
     }
     /* Fuji remembers this one, and uses less of it with an ISO that is too low, as ui_stops does. */
     if (fuji_range != look->stops + 1u) fuji_want(FUJI_SET_RANGE, look->stops + 1u);
-    fuji.light = fuji.count;
-    if (timer != u->timer && timer < KZ_TIMER_COUNT) fuji_want(FUJI_SET_TIMER, timers[timer]);
 #ifdef KZ_XE2_EMULATOR
-    if (u->views.kept.brightness != u->brightness) fuji_want(FUJI_SET_LCD, 5u + (uint32_t)u->views.kept.brightness);
     if (u->views.kept.files != u->files) {
         // UI_SETP_QUALITY takes a menu key directly. Preserve the JPEG quality.
         static uint32_t normal;
@@ -164,6 +161,11 @@ static void fuji_leave(const struct ui *u)
         fuji_want(FUJI_SET_QUALITY, u->views.kept.files == 1 ? 4 : (u->views.kept.files == 2 ? 2 : 0) + normal);
     }
 #endif
+    fuji.light = fuji.count;
+#ifdef KZ_XE2_EMULATOR
+    if (u->views.kept.brightness != u->brightness) fuji_want(FUJI_SET_LCD, 5u + (uint32_t)u->views.kept.brightness);
+#endif
+    if (timer != u->timer && timer < KZ_TIMER_COUNT) fuji_want(FUJI_SET_TIMER, timers[timer]);
     bool wanted = fuji.count;
 #ifdef KZ_XE2_EMULATOR
     wanted |= STORE->changed;
@@ -204,7 +206,7 @@ static void fuji_wait(void)
 #ifdef KZ_XE2_EMULATOR
 /* Fuji's recorder ignores a new ISO that comes during a half-press, and nobody tells it again. So
  * the shutter button's two interrupts wait until the ISO is there, 15 to 80 ms in the emulator, and
- * with it the dynamic range and all of Auto. A press stays latched meanwhile. Only the emulator's
+ * with it the dynamic range, all of Auto and the kind of file. A press stays latched meanwhile. Only the emulator's
  * interrupt controller has been tried.
  * They also wait until Fuji knows what Kaizen has written to the card. */
 #define SHUTTER_LINES (1u << 10 | 1u << 11)
@@ -221,8 +223,8 @@ enum { FUJI_ON_A = 35, FUJI_OFF_A = 36 };               /* the mode, with a lens
 
 static bool fuji_told(void)
 {
-    enum { ISO = 0x88, RANGE = 0x90, SLOWEST = 0xb4, LEAST = 0x678 };
-    return RECORDER(ISO) == SETTINGS(ISO) && RECORDER(RANGE) == SETTINGS(RANGE) && RECORDER_ISO == SETTINGS(ISO) &&
+    enum { FINE = 0x60, FILES = 0x6c, ISO = 0x88, RANGE = 0x90, SLOWEST = 0xb4, LEAST = 0x678 };
+    return RECORDER(FINE) == SETTINGS(FINE) && RECORDER(FILES) == SETTINGS(FILES) && RECORDER(ISO) == SETTINGS(ISO) && RECORDER(RANGE) == SETTINGS(RANGE) && RECORDER_ISO == SETTINGS(ISO) &&
            RECORDER(SLOWEST) == SETTINGS(SLOWEST) && RECORDER(LEAST) == SETTINGS(LEAST) && RECORDER_RANGE == SETTINGS(RANGE);
 }
 

@@ -16,7 +16,7 @@ static inline bool kz_same_preferences(struct kz_preferences a, struct kz_prefer
 }
 struct kz_views {
     enum kz_view view;
-    enum { KZ_NO_ERROR, KZ_CARD_FAILED, KZ_PHOTO_FAILED, KZ_SAVE_FAILED } error;
+    enum { KZ_NO_ERROR, KZ_CARD_FAILED, KZ_PHOTO_FAILED } error;
     uint16_t index, count; // Newest first. Stable for one Review session.
     uint8_t line; // Of Setup, enum kz_setup.
     struct kz_preferences kept, trial;

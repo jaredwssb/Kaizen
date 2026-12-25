@@ -17,8 +17,8 @@ enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
 #define PICTURE_RUNS 0x10001
 #define STILL_LAST (*(volatile uint16_t *)((shot_raw(still.slot) + KZ_DNG_BYTES - 2) | 0x40000000u))
 
-// TRACE 19 lets the shutter button take these stills: 1 with the electronic shutter, 2 with the
-// mechanical one. 20 counts the files on
+// TRACE 19 is for comparisons: with 1 the shutter button takes these stills with the electronic
+// shutter, with 2 it goes to Fuji, as in the build for the camera. 20 counts the files on
 // the card, 21 has the last failure and 22 the time in ms until live view.
 
 // What live view has and the still changes, then what consumes its frames.
@@ -343,9 +343,9 @@ static enum still_failure still_begin(struct ui *u, struct exposure *e)
     still.pictures = 0;
     for (unsigned i = 0; i < 2; i++) still.pictures |= (uint32_t)(PICTURE(i) == PICTURE_RUNS) << i;
     if (!still.pictures || !still_exposure(u, e)) return STILL_UNKNOWN;
-    uint32_t factory = REG(0xbfd92c) & ~PAST_CACHE(0);      // Fuji's pointer to its calibration data
-    if (still.mechanical && (factory - 0x1800000 >= 0x1800000 || !SHUTTER_IS_OPEN || !SHUTTER_IS_HELD ||
-                             !shutter_plan((const uint8_t *)PAST_CACHE(factory), still.time, &still.curtains))) return STILL_UNKNOWN;
+    const uint8_t *factory = factory_data();
+    if (still.mechanical && (!factory || !SHUTTER_IS_OPEN || !SHUTTER_IS_HELD ||
+                             !shutter_plan(factory, still.time, &still.curtains))) return STILL_UNKNOWN;
     for (unsigned i = 0; i < INPUTS; i++) still.input[i] = INPUT(still_input[i]);
     for (unsigned i = 0; i < READERS; i++) still.reader[i] = REG(still_readers[i]);
     // A frame of another size must not reach what makes the live picture.
@@ -491,8 +491,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
     }
     if (still.state == STILL_READY) {
         if (!(buttons & 8)) still.held = false;
-        if (!TRACE(19) || u->views.view != KZ_LIVE || u->menu.mode != KZ_SHOOTING || u->opening ||
-            (TRACE(19) < 2 && (u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T)) || !(buttons & 12))
+        if (TRACE(19) == 2 || u->views.view != KZ_LIVE || u->menu.mode != KZ_SHOOTING || u->opening || !(buttons & 12))
             return false;
         still.ours = true;
         still.up = ms;
@@ -514,7 +513,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         }
         if (ms - still.pressed < delays[u->menu.committed[KZ_TIMER]] || !exposure_settled(e, ms)) return true;
         // Without its shutter, the camera can still take the photos that do not need it.
-        still.mechanical = TRACE(19) == 2 && (!shutter.broken || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T);
+        still.mechanical = (!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T;
         TRACE(21) = failed = still_begin(u, e);
         if (failed == STILL_BUSY || failed == STILL_UNKNOWN) {
             still.state = STILL_READY;      /* nothing has changed yet */

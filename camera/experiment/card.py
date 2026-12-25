@@ -22,7 +22,7 @@ BYTES = 720 * 480 * 4
 
 
 class Board:
-    def __init__(self, elf, card, slots):
+    def __init__(self, elf, card):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_R5F)
         self.pc = load(self.cpu, elf)
@@ -30,9 +30,8 @@ class Board:
         self.cpu.mmio_map(DEVICES, 4096, self.read, None, self.write, None)
         self.card = card
         self.capacity = card.seek(0, 2) // 512
-        self.slots = slots
-        self.reads = self.tick = self.writes = 0
-        self.cancel = self.fail = self.reject = None
+        self.reads = self.tick = 0
+        self.cancel = self.fail = None
 
     def read(self, cpu, offset, size, user):
         assert size == 4
@@ -51,8 +50,6 @@ class Board:
             return int(self.ok)
         if offset == 40:
             return int(self.reads == self.cancel)
-        if offset in (44, 48):
-            return self.slots[(offset - 44) // 4]
         raise ValueError(f"Unexpected port read {offset}")
 
     def write(self, cpu, offset, size, value, user):
@@ -68,10 +65,6 @@ class Board:
             self.ok = len(data) == 512 and self.reads != self.fail
             if self.ok:
                 cpu.mem_write(self.dst, data)
-        elif offset in (44, 48):
-            self.writes += 1
-            if not self.reject:
-                self.slots[(offset - 44) // 4] = value
         elif offset in (8, 20):
             if offset == 8:
                 assert RAM <= value <= END - FRAME
@@ -110,7 +103,7 @@ def compare(frame, source, detail=False):
 
 def capture(elf, image, jpeg):
     with image.open("rb") as card:
-        board = Board(elf, card, [0, 0])
+        board = Board(elf, card)
         for key, name in [(11, "photo"), (1, "detail")]:
             frame = board.press(key)
             frame.save(elf.with_name("card-" + name + ".png"))
@@ -125,37 +118,20 @@ def capture(elf, image, jpeg):
         print(f"PASS  ARM capture card, {board.reads} sector reads")
 
 
-def preferences(elf, card):
-    slots = [0, 0]
-    board = Board(elf, card, slots)
+def setup(elf, card):
+    board = Board(elf, card)
     initial = board.press(1).tobytes()
     board.press(44)
     board.press(3)
     board.press(43)
-    assert board.press(1) is None and board.writes == 1
-    board = Board(elf, card, slots)
+    assert board.press(1) is None
     saved = board.press(1).tobytes()
     assert saved != initial
-    board.press(44)
-    assert board.press(9) is None and board.writes == 0
-    assert board.press(1).tobytes() == saved
-    board.press(44)
-    assert board.press(7) is None and board.writes == 0
-    board.press(1)
-    board.press(44)
-    board.reject = True
-    assert board.press(1) is not None
-    board = Board(elf, card, slots)
-    assert board.press(1).tobytes() == saved
-    board.press(44)
-    assert board.press(1) is None
-    board = Board(elf, card, slots)
-    assert board.press(1).tobytes() != saved
-    slots[0] ^= 1
-    assert Board(elf, card, slots).press(1).tobytes() == saved
-    slots[1] ^= 1
-    assert Board(elf, card, slots).press(1).tobytes() == initial
-    print("PASS  Setup restart, cancel, shutter, rejected write and damaged records")
+    for leave in 9, 7:
+        board.press(44)
+        assert board.press(leave) is None
+        assert board.press(1).tobytes() == saved
+    print("PASS  Setup kept, canceled and left by the shutter")
 
 
 def tagged(jpeg, broken):
@@ -194,7 +170,7 @@ def thumbnail_test(elf, card, tool, source):
         tagged_file.write_bytes(tagged(source, broken))
         tool("mcopy", "-o", str(tagged_file), "::DCIM/101_FUJI/DSCF0013.JPG")
         with card.open("rb") as medium:
-            board = Board(elf, medium, [0, 0])
+            board = Board(elf, medium)
             board.press(11)
             before = board.reads
             grid = board.press(9)
@@ -214,8 +190,8 @@ def fixture(elf, directory):
     tool("mformat", "-C", "-T", "131072", "-F", "::")
     tool("mmd", "::DCIM", "::DCIM/100_FUJI", "::DCIM/101_FUJI")
     with path.open("rb") as card:
-        preferences(elf, card)
-        empty = Board(elf, card, [0, 0]).press(11)
+        setup(elf, card)
+        empty = Board(elf, card).press(11)
         assert empty.getpixel((0, 0)) == (0, 0, 0, 255)
     album = ROOT / "apps/web/public/features/playback/img"
     files = []
@@ -236,7 +212,7 @@ def fixture(elf, directory):
     tool("mcopy", str(files[0]), "::DCIM/101_FUJI/DSCF9999.TXT")
     tool("mcopy", str(files[0]), "::DSCF9999.JPG")
     with path.open("rb") as card:
-        board = Board(elf, card, [0, 0])
+        board = Board(elf, card)
         compare(board.press(11), files[-1])
         grid = board.press(9)
         grid.save(elf.with_name("card-fixture.png"))
@@ -278,7 +254,7 @@ def fixture(elf, directory):
         raf.write_bytes(header + preview)
         tool("mcopy", "-o", str(raf), "::DCIM/101_FUJI/")
         with path.open("rb") as card:
-            result = Board(elf, card, [0, 0]).press(11)
+            result = Board(elf, card).press(11)
             if length == len(preview):
                 compare(result, files[0])
             else:

@@ -17,7 +17,7 @@ The guest requests a simulated 14-bit X-Trans frame, demosaics it and applies th
 
 The [card experiment](docs/development.md#arm-card-experiment) runs Review
 on a sector image of a virtual SD card. Kaizen decodes JPEGs and embedded RAF previews
-on ARM. It can also restore Setup choices after a simulated CPU restart.
+on ARM.
 
 The [X-E2 session](docs/development.md#full-x-e2-session) runs Kaizen alongside
 emulated 4.11 firmware. Choose JPEG, RAW or both, let Fuji take a photo, then

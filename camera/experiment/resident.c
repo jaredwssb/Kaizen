@@ -3,6 +3,7 @@
 #include "../usb-dev/kaizen.c"
 #include "../views.c"
 #include "../media/card.c"
+#include "../media/settings.c"
 #include "../media/write.c"
 #include "../media/dng.c"
 #include "../media/jpeg.c"

@@ -8,7 +8,7 @@
 enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
        KZ_PRESS = 0x4b5a0100 };      /* + enum kz_control: as if by hand */
 enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED, KZ_AWAY /* until the photo is taken */ };
-enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER, KZ_SETUP_CHANGED };
+enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER };
 
 /* At a fixed place, uncached: the host reads it in every phase, through Fuji or Kaizen. */
 struct kz_state {
@@ -261,10 +261,7 @@ __attribute__((used)) void kz_loop(void)
                 why = KZ_SHUTTER;
                 since_ms = tick(&now);
             }
-            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness)) {
-                why = KZ_SETUP_CHANGED;
-                since_ms = ms;
-            }
+            settings_follow(&ui);
 #endif
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
@@ -287,7 +284,7 @@ __attribute__((used)) void kz_loop(void)
             STATE->unrestored = ui_stop(&ui);
 #ifdef KZ_XE2_EMULATOR
         // No photo is left behind. Before one by Fuji they can wait in RAM.
-        bool unfinished = why != KZ_SHUTTER && why != KZ_SETUP_CHANGED && shot_count() && waited < 60000;
+        bool unfinished = why != KZ_SHUTTER && store_waits() && waited < 60000;
 #endif
         STATE->reason = event == LINK_LOST ? KZ_UNPLUGGED :
                         why && !unfinished && !ui.panel && (link_idle(&usb) || waited >= 3500) ? why :
@@ -388,7 +385,14 @@ static bool session(bool again)
     STATE->phase = KZ_RUNNING;
     STATE->returns += again;
     ui.panel = 0;
+#ifdef KZ_XE2_EMULATOR
+    settings_recall(STATE->per_ms);
+    if (STORE->recalled == RECALL_DONE) kept_look = STORE->settings.choice[KZ_LOOK];
+#endif
     STATE->ui = ui_start(&ui, &now, kept_look);
+#ifdef KZ_XE2_EMULATOR
+    if (STATE->ui) settings_use(&ui);
+#endif
     exposure_start(&exposure);
     STATE->trouble = exposure.trouble;
     kz_on_own_stack();
@@ -412,9 +416,7 @@ static bool session(bool again)
 #ifdef KZ_XE2_EMULATOR
         fuji_hold_shutter(&ui);
 #endif
-        // The shutter can arrive while Fuji publishes a fresh preview or
-        // applies Setup. Keep the same photo look for that entire interval.
-        if (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED))
+        if (STATE->stay && STATE->reason == KZ_SHUTTER)
             photo_begin(kept_look);
     }
 #ifdef KZ_XE2_EMULATOR
@@ -444,8 +446,7 @@ static void kz_task(void)
     fuji_delay(10);                         /* and has its answer */
     if (!session(false))
         fuji_task_end(KZ_REFUSED);
-    while (STATE->stay && (STATE->reason == KZ_SHUTTER || STATE->reason == KZ_SETUP_CHANGED) &&
-           !STATE->crashes && !second_outstanding()) {
+    while (STATE->stay && STATE->reason == KZ_SHUTTER && !STATE->crashes && !second_outstanding()) {
         STATE->phase = KZ_AWAY;
         if (!fuji_wait_quiet())
             break;

@@ -325,3 +325,56 @@ enum kz_written kz_write_file(struct kz_writer *w, uint32_t n, const char *exten
     store_le(entry + 28, 4, bytes);
     return enter(w, &to, entry);
 }
+
+static const char settings_name[] = "KAIZEN  SET";
+static void see_settings(const uint8_t *entry, uint32_t *found)
+{
+    if (same(entry, settings_name, 11) && !(entry[11] & DIRECTORY) && get(entry + 28, 4) == KZ_RECORDS * KZ_RECORD) *found = first_of(entry);
+}
+// Their sector, 0 if there is no such file, and where in the root its name can go.
+static enum kz_written find_settings(struct kz_writer *w, struct walk *to, uint32_t *sector)
+{
+    uint32_t cluster = 0;
+    *sector = 0;
+    forget(w);
+    if (!kz_mount(&w->volume, one_sector, w, w->sectors, w->block) || w->volume.per_cluster < KZ_RECORDS ||
+        !walk(w, w->volume.root, to, see_settings, &cluster) || (cluster && !usable(w, cluster))) return KZ_CARD_LOST;
+    if (cluster) *sector = sector_of(w, cluster);
+    return KZ_WRITTEN;
+}
+
+bool kz_recall(struct kz_writer *w, struct kz_settings *s)
+{
+    struct walk to;
+    uint32_t sector;
+    if (find_settings(w, &to, &sector) || !sector) return false;
+    const uint8_t *records = look(w, sector, sector + KZ_RECORDS);
+    return records && sector + KZ_RECORDS <= w->window + w->filled && kz_settings_read(records, s);
+}
+
+enum kz_written kz_keep(struct kz_writer *w, const struct kz_settings *s)
+{
+    struct walk to;
+    uint8_t entry[ENTRY];
+    uint32_t sector, cluster;
+    enum kz_written result = find_settings(w, &to, &sector);
+    if (result) return result;
+    if (sector) {
+        struct kz_settings before;
+        forget(w);
+        uint8_t *records = look(w, sector, sector + KZ_RECORDS);
+        if (!records) return KZ_CARD_LOST;
+        uint32_t count = kz_settings_read(records, &before) + 1;
+        kz_settings_write(records + count % KZ_RECORDS * KZ_RECORD, s, count);
+        changed(w, sector + count % KZ_RECORDS);
+        return flush(w) ? KZ_WRITTEN : KZ_CARD_LOST;
+    }
+    if ((result = new_cluster(w, &cluster))) return result;
+    kz_settings_write(w->block, s, 1);
+    if (!w->write(w->device, sector_of(w, cluster) + 1, 1, w->block) || !take_room(w, 1)) return KZ_CARD_LOST;
+    entry_name(entry, settings_name);
+    entry[11] = ARCHIVE;
+    stamp(w, entry, cluster);
+    store_le(entry + 28, 4, KZ_RECORDS * KZ_RECORD);
+    return enter(w, &to, entry);
+}

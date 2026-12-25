@@ -12,6 +12,7 @@
 enum { VOLUME_TROUBLE = 0x16bd8 /* bits: 0x10 is a locked card, 8 a full one */, VOLUME_LAST = 0x16c56,
        STORE_CHUNK = 2048 /* sectors at once. Review waits for one at most */ };
 
+enum { RECALL_NOT_YET, RECALL_NOTHING, RECALL_DONE };
 // Both cores use this past their caches.
 static struct store {
     uint32_t wanted, used;          // the card: by core 0, by core 1
@@ -20,6 +21,9 @@ static struct store {
     uint32_t changed;               // since Fuji last looked
     uint32_t notice;                // enum kz_notice, for core 0
     uint8_t date[6];                // when Kaizen's clock was 0
+    uint32_t asked, answered;       // to keep the settings, by core 0 and by core 1
+    uint32_t recalled;              // RECALL_NOT_YET until core 1 has looked for them
+    struct kz_settings settings;    // to keep, or as they were on the card
 } __attribute__((aligned(32))) store_memory;
 #define STORE ((volatile struct store *)((uint32_t)&store_memory | 0x40000000u))
 static struct kz_writer writer;     // core 1's
@@ -148,6 +152,45 @@ static bool store_run(struct clock *c, uint32_t sector, uint32_t count, uint32_t
 static bool store_read(void *c, uint32_t sector, uint32_t count, uint8_t *to) { return store_run(c, sector, count, (uint32_t)to, false); }
 static bool store_write(void *c, uint32_t sector, uint32_t count, const uint8_t *from) { return store_run(c, sector, count, (uint32_t)from, true); }
 
+static void store_open(struct clock *c, volatile const uint8_t *date)
+{
+    writer.read = store_read;
+    writer.write = store_write;
+    writer.device = c;
+    writer.sectors = STORE->sectors;
+    writer.last = STORE->last;
+    for (unsigned i = 0; i < 6; i++) writer.date[i] = date[i];
+}
+
+// The settings go on the card when they change. If they cannot, they last until the camera is off.
+static bool store_settings(void)
+{
+    uint32_t asked = STORE->asked;
+    struct kz_settings s = STORE->settings;
+    struct clock c = start_clock(SHOTS->per_ms);
+    if (asked == STORE->answered || STORE->leave) return false;
+    STORE->storing = 1;
+    store_open(&c, STORE->date);
+    if (!STORE->locked) kz_keep(&writer, &s);
+    STORE->storing = 0;
+    STORE->answered = asked;
+    barrier();
+    return true;
+}
+
+// On core 1, before anything else.
+static void store_recall(void)
+{
+    struct kz_settings s = STORE->settings;
+    struct clock c = start_clock(SHOTS->per_ms);
+    develop_flush();
+    store_open(&c, STORE->date);
+    bool found = kz_recall(&writer, &s);
+    if (found) STORE->settings = s;
+    STORE->recalled = found ? RECALL_DONE : RECALL_NOTHING;
+    develop_flush();
+}
+
 // The oldest still that is developed. False if there is none, or if it has to wait.
 static bool store_next(void)
 {
@@ -158,12 +201,7 @@ static bool store_next(void)
     struct clock c = start_clock(SHOTS->per_ms);
     char date[19];
     STORE->storing = 1;
-    writer.read = store_read;
-    writer.write = store_write;
-    writer.device = &c;
-    writer.sectors = STORE->sectors;
-    writer.last = STORE->last;
-    for (unsigned i = 0; i < 6; i++) writer.date[i] = s->date[i];
+    store_open(&c, s->date);
     kz_date_text(date, writer.date);
     kz_dng_date((uint8_t *)PAST_CACHE(raw), date);
     if (files != 1) {
@@ -202,20 +240,71 @@ static bool store_next(void)
 static void develop_work(void)
 {
     develop_flush();
-    while (!SHOTS->stop && (develop_next() || store_next())) {}
+    while (!SHOTS->stop && (develop_next() || store_settings() || store_next())) {}
     develop_flush();
 }
 
 static bool develop_busy(void) { return SECOND->work != 0; }
+static bool store_waits(void) { return shot_count() || STORE->asked != STORE->answered; }
 
-static void develop_service(uint32_t per_ms)
+static void develop_begin(uint32_t per_ms, void (*work)(void))
 {
-    if (develop_busy() || !shot_count()) return;
     SHOTS->stop = STORE->leave = 0;
     SHOTS->per_ms = per_ms;
     SECOND->stack = (uint32_t)(developer.stack + sizeof developer.stack / 4);
     barrier();
-    SECOND->work = (uint32_t)develop_work;
+    SECOND->work = (uint32_t)work;
+    barrier();
+}
+
+static void develop_service(uint32_t per_ms)
+{
+    if (!develop_busy() && store_waits()) develop_begin(per_ms, develop_work);
+}
+
+// With both cores Kaizen's, once: what it remembers from last time.
+static void settings_recall(uint32_t per_ms)
+{
+    struct clock c = start_clock(per_ms);
+    if (STORE->recalled != RECALL_NOT_YET || develop_busy()) return;
+    develop_begin(per_ms, store_recall);
+    while (develop_busy() && tick(&c) < 3000) {}
+}
+
+static struct kz_settings settings_now(const struct ui *u)
+{
+    struct kz_settings s = { .setup = u->views.kept };
+    for (unsigned i = 0; i < KZ_ROWS; i++) s.choice[i] = u->menu.committed[i];
+    return s;
+}
+
+// At the start. Without a file they are Fuji's, and the first change makes one.
+static void settings_use(struct ui *u)
+{
+    if (STORE->recalled == RECALL_DONE) {
+        struct kz_settings s = STORE->settings;
+        for (unsigned i = 0; i < KZ_ROWS; i++) u->menu.committed[i] = u->menu.selected[i] = s.choice[i];
+        u->views.kept = u->views.trial = s.setup;
+    }
+    STORE->settings = settings_now(u);
+    STORE->recalled = RECALL_DONE;
+}
+
+// The factory has a value for each of Fuji's eleven levels. Kaizen has the five in the middle.
+#define BACKLIGHT REG(0xfff86008)
+static void settings_follow(const struct ui *u)
+{
+    const uint8_t *factory = factory_data();
+    if (factory) {
+        static uint32_t shown;              /* the register is only for writing */
+        uint32_t light = factory[0xe22 + 5 + u->views.trial.brightness] * 4u;
+        if (shown != light) BACKLIGHT = shown = light;
+    }
+    struct kz_settings now = settings_now(u), before = STORE->settings;
+    if (kz_same_settings(&now, &before) || STORE->asked != STORE->answered) return;
+    STORE->settings = now;
+    barrier();
+    STORE->asked++;
     barrier();
 }
 

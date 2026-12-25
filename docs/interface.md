@@ -83,9 +83,9 @@ Timeless and functional, without belonging to a period or style.
 | Focus, battery and photos left | not known to Kaizen yet, so not shown |
 | DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
-| Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, works behind a test switch in the emulator with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
+| Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, is the standard in the emulator, with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
 | Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs, embedded RAF previews and Kaizen's DNGs from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
-| Setup | ARM experiment and browser. In the X-E2 emulator, confirming file type changes what Fuji saves, and screen brightness updates Fuji’s LCD setting. The separate card experiment restores both across simulated restarts. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
+| Setup | ARM experiment and browser. In the X-E2 emulator the file type counts for the next photo and the LCD's light follows the dial. Both are kept in a small file on the card, with look, ISO and timer. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
 | Companion app | not started |
 
 ## Taking photos
@@ -119,6 +119,6 @@ ones of Fuji's Auto ISO that was used last, and over Fuji's dynamic range.
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
-3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
+3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. Look, ISO, timer, files and brightness are kept on the card and survive the power switch, without Fuji. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame and stores it as JPEG, DNG or both. Kaizen drives the mechanical shutter itself. At T one press opens it and the next one closes it, and the seconds so far stand in the place of the speed. Live view is back 0.14 s after a short exposure and the next photo can follow at once. Fuji's image hardware makes the JPEG, and Kaizen itself puts it on the card, 0.8 s after the press. "Saving" stands above the settings until everything is on the card. In its place an orange line says when a photo was not taken or not saved, until the next press. Next: on the camera.

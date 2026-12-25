@@ -80,15 +80,22 @@ static void develop_flush(void)
     __asm__ volatile("dsb" ::: "memory");
 }
 
+// What the factory measured in this camera. Fuji's software has it in RAM.
+static const uint8_t *factory_data(void)
+{
+    uint32_t at = REG(0xbfd92c) & ~PAST_CACHE(0);
+    return at & 3 || at - 0x1800000 >= 0x1800000 ? NULL : (const uint8_t *)PAST_CACHE(at);
+}
+
 static bool develop_may(bool failed) { return !failed && TRACE(24) != 1 && !processor_taken(); }
 
 // Before anything is made of a still, in place.
 static void develop_repair(uint32_t raw, const struct kz_dng *photo)
 {
     struct repair plan[REPAIR_LISTS];
-    uint32_t factory = REG(0xbfd92c) & ~PAST_CACHE(0);  // Fuji's pointer to its calibration data
-    if (factory & 3 || factory - 0x1800000 >= 0x1800000) return;
-    unsigned n = repair_plan((const uint8_t *)PAST_CACHE(factory), photo, processor_step(photo->iso), plan);
+    const uint8_t *factory = factory_data();
+    if (!factory) return;
+    unsigned n = repair_plan(factory, photo, processor_step(photo->iso), plan);
     for (unsigned i = 0; i < n; i++) {
         if (develop_may(developer.unrepaired)) {
             if (processor_repair(raw + KZ_DNG_RAW, plan + i, SHOTS->per_ms)) continue;
