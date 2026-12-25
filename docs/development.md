@@ -272,7 +272,7 @@ or removable media are involved. To run just the repeated capture test, use
 `both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
-`still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
+`still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
 `still-card`, `still-locked` and `still-failure`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
@@ -358,6 +358,35 @@ timer and files from the card.
 
 Limits: another card has its own settings. A computer that formats the card removes them. The
 camera build does not have this yet, since it writes nothing to the card.
+
+### Switching off
+
+In the emulator Kaizen [switches the camera off](../camera/experiment/power.h) itself. Photos that are waiting are
+stored first, and a running self-timer stops. Then come the steps of Fuji's software, in its order and with its waits:
+
+1. The screen goes dark, 50 ms after the switch.
+2. Ultrasound shakes the dust off the sensor for 1 s. The line clock of the sensor's receiver makes it: it goes
+   from 900 clocks a line to 528, twice, one step every 50 lines. The factory data has these numbers.
+   If the switch goes back on meanwhile, live view returns within 60 ms and nothing else has happened.
+3. The card finishes what it is doing, and the viewfinder and the LCD go to sleep.
+4. The sensor's supplies and clocks go, then those of the LCD, 90 ms after it was sent to sleep.
+5. The power controller gets a note for Fuji's next start, that this one ended properly, and the command to switch
+   off. No pin is driven any more, and the last write lets go of the supply.
+
+The `off` test records what Fuji's software does after the switch, and then Kaizen. From the viewfinder on, both send the same words
+to the same devices. The 745 steps of the ultrasound and the last 97 writes are the same too. Kaizen takes
+1.17 s and Fuji 1.45 s. The test also turns the switch back on after 0.4 s and takes a photo, and afterwards Fuji starts normally from the
+same card and flash.
+
+Limits:
+
+- Fuji also saves its own settings and counters to internal flash when it switches off. Kaizen never writes there, so the
+  shutter count and what was changed in Fuji's menus since the last start are lost.
+- The tests have no lens. Fuji may have more to do with one, such as parking the focus or opening the aperture.
+- The emulator checks the words and pins but has no panel, sensor or dust. Whether the waits are long enough shows only on the
+  camera. A wrong order of supplies could damage parts, so this code is not in the camera build.
+- On the real camera RAM has survived the power switch. The emulated supply goes for good.
+- Kaizen does not switch off by itself after some minutes, as Fuji's software can.
 
 ### Dynamic range and Auto ISO of a look
 
@@ -497,7 +526,7 @@ Sensor cold start and physical timing remain open.
 
 ### Kaizen full-frame stills
 
-Run `make session-run SESSION_MODES="still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off still-card still-locked still-failure"`.
+Run `make session-run SESSION_MODES="still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off off still-card still-locked still-failure"`.
 In these tests Kaizen takes the photo itself, at 4992 × 3300 samples, and makes
 its own full-size JPEG. The [capture code](../camera/experiment/still.h) is only in
 the emulator build, and there it is the standard. A test can set trace word 19 to 1 for the electronic
@@ -530,7 +559,7 @@ shutter or to 2 to have Fuji take the photos, which is what the camera build doe
 shows waiting stills from RAM and the others from the card, which it shares with core 1
 in pieces of 1 MB. When Fuji gets the camera, for a photo of its own or after Fn2,
 the work stops first and goes on afterwards; a file that was half written starts again.
-After Fn2 and the power switch, Kaizen finishes everything first.
+After Fn2 and the power switch, Kaizen finishes everything first. It [switches the camera off](#switching-off) itself.
 
 The [card writer](../camera/media/write.c) knows FAT32. It takes the highest number in
 the highest numbered folder, or Fuji's last one if that is higher, and goes on from there. After 9999,
@@ -613,7 +642,7 @@ Results of the reference run:
 | Fuji's own playback of Kaizen's JPEG | opens with date, number, shutter speed and ISO; mean error 1.8 |
 | Four JPEGs in a row | taken within 1.3 s, all stored after 2.3 s; a fifth press meanwhile says "Photo not taken" |
 | Two waiting JPEGs after Fn2, without the hardware | stored after 14 s; until then Kaizen stays |
-| Power switch | off after 1.5 s, 1.8 s with two JPEG and DNG pairs waiting, 2.2 s with the shutter open for Time; everything stored |
+| Power switch | off after 1.2 s, 1.4 s with two JPEG and DNG pairs waiting, 1.9 s with the shutter open for Time; everything stored. It stops the self-timer |
 | File too long for the encoder | made again with coarser steps, or without the hardware if none fits |
 | Self-timer of 2 s | live view after 2142 ms; BACK cancels |
 | Press while a still is stored | the next still, with the next number |

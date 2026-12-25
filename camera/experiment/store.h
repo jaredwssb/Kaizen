@@ -86,7 +86,7 @@ static bool card_ready(struct clock *c)
 }
 
 // As Fuji's own driver does it: DMA that stops at every 4 KB until its address is written again.
-// `u` reads the dial meanwhile, if there is one.
+// `u` reads the dial meanwhile, if there is one. Writing nothing waits until the card is done.
 static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t count, uint32_t ram, bool write)
 {
     enum { DONE = 2, STEP = 8, FAILED = 0xffff8000 };
@@ -96,7 +96,8 @@ static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
     uint32_t addr = SD(0), block = SD(4), arg = SD(8), enable = SD(0x34), irq = SD(0x38), status = 0;
     SD(0x38) = 0;
     SD(0x34) = 0x01ff000b;
-    if (!write || card_ready(c)) {
+    if (!count) status = card_ready(c) ? DONE : 0;
+    else if (!write || card_ready(c)) {
         SD(0) = ram | PAST_CACHE(0);
         SD(4) = count << 16 | 0x200;
         SD(8) = lba;
@@ -292,14 +293,17 @@ static void settings_use(struct ui *u)
 
 // The factory has a value for each of Fuji's eleven levels. Kaizen has the five in the middle.
 #define BACKLIGHT REG(0xfff86008)
-static void settings_follow(const struct ui *u)
+static uint32_t backlight(const struct ui *u)
 {
     const uint8_t *factory = factory_data();
-    if (factory) {
-        static uint32_t shown;              /* the register is only for writing */
-        uint32_t light = factory[0xe22 + 5 + u->views.trial.brightness] * 4u;
-        if (shown != light) BACKLIGHT = shown = light;
-    }
+    return factory ? factory[0xe22 + 5 + u->views.trial.brightness] * 4u : 0;
+}
+
+static void settings_follow(const struct ui *u)
+{
+    static uint32_t shown;                  /* the register is only for writing */
+    uint32_t light = backlight(u);
+    if (light && shown != light) BACKLIGHT = shown = light;
     struct kz_settings now = settings_now(u), before = STORE->settings;
     if (kz_same_settings(&now, &before) || STORE->asked != STORE->answered) return;
     STORE->settings = now;

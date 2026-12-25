@@ -193,6 +193,7 @@ static void ui_draw(struct ui *u);
 #include "../experiment/playback.h"
 #include "../experiment/raw.h"
 #include "../experiment/still.h"
+#include "../experiment/power.h"
 #endif
 
 static void ui_control(struct ui *u, enum kz_control control)

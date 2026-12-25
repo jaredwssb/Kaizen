@@ -86,6 +86,7 @@ Timeless and functional, without belonging to a period or style.
 | Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, is the standard in the emulator, with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
 | Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs, embedded RAF previews and Kaizen's DNGs from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
 | Setup | ARM experiment and browser. In the X-E2 emulator the file type counts for the next photo and the LCD's light follows the dial. Both are kept in a small file on the card, with look, ISO and timer. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
+| Power switch | emulator only: waiting photos are stored, the screen goes dark at once and the sensor is cleaned for a second. Back on in that second returns to Shoot. |
 | Companion app | not started |
 
 ## Taking photos

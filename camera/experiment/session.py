@@ -1622,10 +1622,100 @@ def power_off(camera):
     return (camera.b.virtual_ticks - start) / 12e6
 
 
+def off():
+    """Kaizen switches the camera off like Fuji does: the same words to the same devices, the same ultrasound and
+    supplies in the same order. If the switch goes back while the dust goes, live view does too."""
+    word, level = (0xfff8405c, 0xfff8401c), range(0xfff89000, 0xfff89400, 0x40)
+
+    def watched(camera):
+        native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+        native.transaction_watch_begin([(0xfff10060, 0xfff10064), (0xfff84000, 0xfff84080), (0xfff86000, 0xfff86010),
+                                        (0xfff88084, 0xfff88088), (0xfff89000, 0xfff89400)], 400000)
+        start = camera.b.virtual_ticks
+        seconds = power_off(camera)
+        seen = json.loads(native.transaction_watch_end())
+        assert not seen["omitted"]
+        return seconds, [((one["tick"] - start) / 12000, one["address"], one["value"])
+                         for one in seen["transactions"] if one["operation"] == "write"]
+
+    def actions(writes):
+        """What the devices see. The pins of a port in one moment count as one."""
+        selected, words, waves, supplies, last = {}, [], [], [], None
+        for ms, at, value in writes:
+            if at in level:
+                port, pins = (at - 0xfff89000) // 0x40, [pin for pin in range(16) if value >> 16 + pin & 1]
+                for pin in pins:
+                    if (port, pin) in ((11, 2), (11, 3), (12, 3)):
+                        selected[port, pin] = not value >> pin & 1
+                    elif len(pins) == 1 and (port, pin) in ((3, 1), (3, 3), (3, 15), (4, 0), (4, 2), (5, 1), (5, 7), (12, 2)):
+                        supplies.append((ms, (port, pin), value >> pin & 1))
+            elif at in word:
+                words.append((ms, next(device for device, on in selected.items() if on), value))
+            elif at == 0xfff10060:
+                waves.append((ms, value))
+        return words, waves, supplies, writes[-1]
+
+    alone = Camera()
+    alone.advance(500)
+    fuji_seconds, fuji = watched(alone)
+    camera = Camera()
+    camera.launch()
+    Stills(camera)
+    # Changed its mind: dark, and then live view as before.
+    before = camera.live_frames(500)
+    lit = 4 * camera.b.read_memory((camera.word(0xbfd92c) & 0x3fffffff) + 0xe27, 1)[0]
+    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+    native.transaction_watch_begin([(0xfff86008, 0xfff8600c)], 1000)
+    camera.pin(5, 0)
+    camera.advance(400)
+    camera.pin(5, 1)
+    camera.advance(300)
+    seen = [one["value"] for one in json.loads(native.transaction_watch_end())["transactions"] if one["operation"] == "write"]
+    assert seen == [0, lit], (seen, lit)
+    assert abs(camera.live_frames(500) - before) < 2 < before and not camera.field("crashes") and camera.field("phase") == 2
+    stills = Stills(camera)
+    camera.speed("125")
+    stills.take(1, ("JPG",))
+    camera.jpeg(1)
+    seconds, kaizen = watched(camera)
+    print(f"Off after {seconds:.2f} s, Fuji {fuji_seconds:.2f} s", flush=True)
+
+    (words, waves, supplies, end), (their_words, their_waves, their_supplies, their_end) = actions(kaizen), actions(fuji)
+    # Fuji first has other things to do. What counts is from its first word to the viewfinder on.
+    first = next(i for i, one in enumerate(their_words) if one[1] == (11, 2))
+    note = [one for one in words if one[1] == (12, 3) and not one[2] >> 15]
+    assert [one[2] for one in note] == [n << 8 for n in range(0x50, 0x60)]
+    ours, theirs = ([one[1:] for one in some if one not in note] for some in (words, their_words[first:]))
+    assert ours == theirs, (ours, theirs)
+    assert [value for _, value in waves] == [value for _, value in their_waves[-len(waves):]] and len(waves) == 745, len(waves)
+    pace = [(some[-1][0] - some[0][0]) / (len(some) - 1) for some in (waves[1:], their_waves[-744:])]
+    assert abs(pace[0] / pace[1] - 1) < 0.01, pace
+    # Kaizen turns the light off first. The rest goes in the same order, with waits that are no shorter.
+    dark = [one for one in supplies if one[1] == (3, 15)]
+    assert dark[0][0] < 80 and not dark[0][2], dark
+    down, their_down = ([one for one in some if not one[2] and one[1] != (3, 15)][-7:] for some in (supplies, their_supplies))
+    assert sorted(one[1] for one in down) == sorted(one[1] for one in their_down)
+    for some in (down, their_down):
+        at = {pin: ms for ms, pin, _ in some}
+        sleeps = next(ms for ms, device, value in (words if some is down else their_words[first:]) if device == (11, 3))
+        steps = [at[3, 1] - at[5, 1], at[4, 2] - at[3, 1], at[12, 2] - sleeps]
+        assert steps[0] >= 2 and steps[1] >= 24.9 and steps[2] >= 90, steps
+    assert end[1:] == their_end[1:] == (0xfff88084, 0)
+    assert [one[1:] for one in kaizen[-97:]] == [one[1:] for one in fuji[-97:]]      # nothing is driven any more
+    fresh = Camera(previous=camera)
+    fresh.launch()
+    fresh.shutter(True)                 # Fuji has started as always, and its photo gets the next number
+    fresh.jpeg(2)
+    Stills(fresh).take(3, ("JPG",))
+    check_card(fresh.media.medium())
+    print("PASS  Kaizen switches the camera off itself, like Fuji's software, and can be stopped until the dust is gone")
+
+
 def still_off():
-    """The power switch while Kaizen has the camera: with nothing to do, with two photos waiting, and with the shutter open."""
+    """The power switch while Kaizen has the camera: with nothing to do, with two photos waiting, with the shutter open,
+    and with the self-timer running, which it stops."""
     previous = None
-    for count, kind in ((0, "nothing"), (2, "two photos waiting"), (1, "the shutter open")):
+    for count, kind in ((0, "nothing"), (2, "two photos waiting"), (1, "the shutter open"), (0, "the self-timer running")):
         camera = Camera(previous=previous)
         camera.launch()
         stills = Stills(camera)
@@ -1641,9 +1731,16 @@ def still_off():
         if count == 2:
             camera.key(890, 6)
             camera.screen(1, "still-off", count=count)
+        if "timer" in kind:
+            camera.quick_menu(2)
+            camera.dial(1 - camera.field("timer"))
+            camera.key(100)
+            stills.press()
+            camera.advance(500)
         print(f"Off {power_off(camera):.1f} s after the switch with {kind}", flush=True)
         assert camera.word(TRACE + 80) == 2 * count and not camera.word(TRACE + 84) and not camera.field("crashes")
         previous = camera
+    assert "DSCF0004" not in camera.media.medium().tree()
     for number in (1, 2, 3):
         time = float(camera.jpeg(number).getexif().get_ifd(34665)[33434])
         assert len(stills.read(number)) == 34282496 and (time > 0.5) == (number == 3), time
@@ -2104,6 +2201,8 @@ if __name__ == "__main__":
             still_long()
         elif mode == "still-leave":
             still_leave()
+        elif mode == "off":
+            off()
         elif mode == "still-press":
             still_press()
         elif mode == "still-card":

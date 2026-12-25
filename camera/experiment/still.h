@@ -330,25 +330,21 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
     return true;
 }
 
-static enum still_failure still_begin(struct ui *u, struct exposure *e)
+// Only from the live view that was observed, with nothing under way.
+static bool still_may(const struct ui *u, const struct exposure *e)
 {
-    // Only from the live view that was observed, with nothing under way.
-    if (INPUT(4) || INPUT(0x378) || (INPUT(0x24) & 0x3fff) != KZ_RAW_W || !u->look.on || !e->on || e->sending)
-        return STILL_BUSY;
-    for (unsigned i = 0; i < MODE_COUNT; i++)
-        if (STILL_TABLE[2 * i] != LIVE_TABLE[2 * i]) return STILL_UNKNOWN;
-    if (STILL_TABLE[0] || STILL_TABLE[1] != STILL_MODE || LIVE_TABLE[1] != 0xec ||
-        STILL_TABLE[2 * MODE_COUNT - 2] != 0xff) return STILL_UNKNOWN;
-    // One of the two makes the live picture. Sometimes Fuji leaves the other one running too.
+    return !INPUT(4) && !INPUT(0x378) && (INPUT(0x24) & 0x3fff) == KZ_RAW_W && u->look.on && e->on && !e->sending;
+}
+
+// What live view has, for later. A frame of another size must not reach what makes its picture.
+// One of the two outputs does. Sometimes Fuji leaves the other one running too.
+static bool still_pause(void)
+{
     still.pictures = 0;
     for (unsigned i = 0; i < 2; i++) still.pictures |= (uint32_t)(PICTURE(i) == PICTURE_RUNS) << i;
-    if (!still.pictures || !still_exposure(u, e)) return STILL_UNKNOWN;
-    const uint8_t *factory = factory_data();
-    if (still.mechanical && (!factory || !SHUTTER_IS_OPEN || !SHUTTER_IS_HELD ||
-                             !shutter_plan(factory, still.time, &still.curtains))) return STILL_UNKNOWN;
+    if (!still.pictures) return false;
     for (unsigned i = 0; i < INPUTS; i++) still.input[i] = INPUT(still_input[i]);
     for (unsigned i = 0; i < READERS; i++) still.reader[i] = REG(still_readers[i]);
-    // A frame of another size must not reach what makes the live picture.
     for (unsigned i = 0; i < 2; i++) {
         if (!(still.pictures >> i & 1)) continue;
         PICTURE(i) = 0;
@@ -357,6 +353,21 @@ static enum still_failure still_begin(struct ui *u, struct exposure *e)
     REG(still_readers[0]) = still.reader[0] & 0xffff0000;
     REG(still_readers[1]) = REG(still_readers[2]) = 0;
     barrier();
+    return true;
+}
+
+static enum still_failure still_begin(struct ui *u, struct exposure *e)
+{
+    if (!still_may(u, e)) return STILL_BUSY;
+    for (unsigned i = 0; i < MODE_COUNT; i++)
+        if (STILL_TABLE[2 * i] != LIVE_TABLE[2 * i]) return STILL_UNKNOWN;
+    if (STILL_TABLE[0] || STILL_TABLE[1] != STILL_MODE || LIVE_TABLE[1] != 0xec ||
+        STILL_TABLE[2 * MODE_COUNT - 2] != 0xff) return STILL_UNKNOWN;
+    if (!still_exposure(u, e)) return STILL_UNKNOWN;
+    const uint8_t *factory = factory_data();
+    if (still.mechanical && (!factory || !SHUTTER_IS_OPEN || !SHUTTER_IS_HELD ||
+                             !shutter_plan(factory, still.time, &still.curtains))) return STILL_UNKNOWN;
+    if (!still_pause()) return STILL_UNKNOWN;
     if (still.mechanical) return still_mechanical(e, u->clock) ? STILL_FINE : STILL_COMMAND;
     uint32_t scans = 1;
     for (uint32_t n = still.lines; n >= STILL_LINES; n -= STILL_LINES) scans++;
@@ -400,17 +411,30 @@ static void still_consume(void)
     barrier();
 }
 
-// The clock for the mechanical shutter's exposure starts, and the first curtain goes.
-static void still_open(struct clock *c, uint32_t ms)
+// The light in the live picture is measured anew.
+static void exposure_again(struct exposure *e, uint32_t ms)
 {
-    uint32_t counts = c->per_ms * SHUTTER_LINES * SHUTTER_CLOCKS;
+    e->row = e->sum = 0;
+    e->next = ms + METER_EVERY;
+}
+
+// Kaizen's clock counts frames of so many of the sensor's, from the one that begins now.
+static void still_beat(struct clock *c, uint32_t pixels)
+{
+    uint32_t counts = c->per_ms * pixels;
     still.frame = divide(counts, PIXEL_KHZ);
     still.frame_rest = counts - still.frame * PIXEL_KHZ;
     still.carry = 0;
-    INPUT(0x38c) = 0x10002;
     still.next_ms = tick(c);
     still.next_part = c->part + c->per_ms / 2;      /* certainly after it has begun */
     still_next(c->per_ms);
+}
+
+// The clock for the mechanical shutter's exposure starts, and the first curtain goes.
+static void still_open(struct clock *c, uint32_t ms)
+{
+    INPUT(0x38c) = 0x10002;
+    still_beat(c, SHUTTER_LINES * SHUTTER_CLOCKS);
     still_run();
     INPUT(0x388) = 0;
     still.frames = 0;
@@ -434,11 +458,11 @@ static void still_lasted(void)
     still.photo.time[0] = eighths / 800 * SHUTTER_CLOCKS + eighths % 800 * SHUTTER_CLOCKS / 800;
 }
 
-// The emulated power switch, off when the pin is low. Kaizen first stores what is
-// waiting. Fuji sees the switch too and shuts the camera down.
+// The emulated power switch, off when the pin is low. Kaizen first stores what is waiting.
+#define SWITCH_IS_ON (PORT(0) >> 5 & 1)
 static bool still_off(uint32_t ms)
 {
-    if (PORT(0) >> 5 & 1 || ms < still.on) still.on = ms;
+    if (SWITCH_IS_ON || ms < still.on) still.on = ms;
     return ms - still.on >= 50;
 }
 
@@ -493,6 +517,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         if (!(buttons & 8)) still.held = false;
         if (TRACE(19) == 2 || u->views.view != KZ_LIVE || u->menu.mode != KZ_SHOOTING || u->opening || !(buttons & 12))
             return false;
+        if (still_off(ms)) return true;
         still.ours = true;
         still.up = ms;
         if (!(buttons & 8) || still.held) return true;
@@ -507,7 +532,8 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
     enum still_failure failed = STILL_FINE;
     switch (still.state) {
     case STILL_COUNTING:
-        if (buttons & 0x40) {               /* BACK stops the timer */
+        /* BACK stops the timer, and so does the power switch */
+        if (buttons & 0x40 || (ms - still.pressed < delays[u->menu.committed[KZ_TIMER]] && still_off(ms))) {
             still.state = STILL_READY;
             return true;
         }
@@ -597,8 +623,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         still_consume();
         u->redraw |= still.seconds;
         still.seconds = 0;
-        e->row = e->sum = 0;
-        e->next = ms + METER_EVERY;
+        exposure_again(e, ms);
         TRACE(22) = ms - still.pressed;
         if (!TRACE(21)) still_taken(u, still.pressed);
         still.state = STILL_READY;

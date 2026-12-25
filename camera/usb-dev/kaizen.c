@@ -242,10 +242,9 @@ __attribute__((used)) void kz_loop(void)
         // must not take what it saw then for a steady press of its own later.
         if (still_busy) ui.candidate = ui.held = ui_buttons() & 12;
         develop_service(STATE->per_ms);
-        if (STATE->ui && !why && !still_busy) {
-            if (still_off(tick(&now))) why = KZ_BUTTON;
-            since_ms = now.ms;
-        }
+        // No photo is left behind, unless the card takes more than a minute.
+        if (STATE->ui && !why && !still_busy && still_off(tick(&now)) && (!store_waits() || now.ms - still.on > 60000))
+            power_off(&ui, &exposure);
 #else
         const bool still_busy = false, unfinished = false;
 #endif
