@@ -28,12 +28,18 @@ struct exposure {
     const volatile uint8_t *picture;
     uint32_t rest, lines, fuji_rest, fuji_lines, luma, changes, trouble;
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
-    uint32_t row, sum, levels, next;
+    uint32_t row, levels, next;
     int thirds, off;                            /* of a stop, from the compensation dial. How far off it is */
-    const uint8_t *curve;                       /* of the picture, and its lift: see meter_film */
+    const struct look *look;                    /* of the picture, with its curve and lift: see meter_film */
+    const uint8_t *curve;
     const uint32_t *lift;
     uint16_t film[256];
+    int color[2];
+    uint32_t white[3];                          /* the picture's gains for red, green and blue */
+    uint16_t weights[3];
     struct { const uint8_t *curve; uint32_t times; int thirds; } filmed;
+    struct meter meter;
+    int aperture;                               /* stops from F1, in 1/256, where a lens tells it */
     uint32_t light;                             /* from before Fuji's last turn, or for its next one */
     uint32_t need;                              /* light for filmed.thirds, whatever the limits, or 0 */
     uint32_t least, most;                       /* light the photo can get */
@@ -42,17 +48,6 @@ struct exposure {
     uint32_t times, shown, wanted, step_at;
     bool on, sending, waiting;
 };
-
-static uint32_t divide(uint32_t a, uint32_t b)
-{
-    uint32_t q = 0;
-    for (int i = 31; i >= 0; i--)
-        if (a >> i >= b) {
-            a -= b << i;
-            q |= 1u << i;
-        }
-    return q;
-}
 
 /* Fuji's order for a list of register writes. Poll exposure_sent until it is done. */
 static void exposure_send(struct exposure *e, uint8_t (*writes)[2], uint32_t count)
@@ -252,30 +247,41 @@ static void exposure_step(struct exposure *e, uint32_t ms)
         return;
     }
     if (!e->row) {
-        if (e->times != e->filmed.times || e->thirds != e->filmed.thirds)
-            meter_film(e->film, e->curve, e->lift, e->times, e->thirds);
+        if (e->times != e->filmed.times) {
+            meter_film(e->film, e->curve, e->lift);
+            if (e->look->back[0]) look_color(e->look, e->color);
+        }
         if (e->need < 1u << 23)
             e->need = meter_times(e->need, (e->thirds - e->filmed.thirds) * METER_STOP / 3);
         e->filmed.times = e->times;
         e->filmed.thirds = e->thirds;
-        e->sum = e->levels = 0;
+        e->levels = 0;
+        if (e->look->back[0]) meter_weights(e->weights, e->white[0], e->white[1], e->white[2]);
+        else meter_weights(e->weights, METER_RED, METER_GREEN, METER_BLUE);
+        e->meter = (struct meter){ 0 };
     }
     for (unsigned x = 0; x < METER_COLUMNS; x++) {
-        uint8_t level = e->picture[LIVE_POINT(8 + x * 16, 8 + e->row * 16)];
-        e->levels += level;
-        e->sum += meter_weight(e->row, x) * e->film[level];
+        uint32_t point = *(const volatile uint32_t *)(e->picture + LIVE_POINT(METER_LEFT + x * METER_STEP, METER_TOP + e->row * METER_STEP));
+        int light[3];
+        if (e->look->back[0]) look_undo(e->look, e->color, e->film, (const uint8_t *)&point, light);
+        else light[0] = light[1] = light[2] = e->film[point & 255];
+        e->levels += point & 255;
+        meter_point(&e->meter, x * 171 >> 9, light);            /* x / 3 */
     }
+    meter_row(&e->meter, e->row, e->weights);
     if (++e->row < METER_ROWS)
         return;
     e->luma = divide(e->levels, METER_ROWS * METER_COLUMNS);
-    e->off = (int)divide(e->sum, METER_POINTS) - METER_AIM;
+    uint32_t light = exposure_light(e);
+    int range = meter_log(e->times) - meter_log(512);
+    e->off = meter_choose(&e->meter, METER_BRIGHT + e->aperture + range - meter_log(light), e->look->back[0] != 0) +
+        range - METER_AIM - e->filmed.thirds * METER_STOP / 3;
     e->row = 0;
     e->next = ms + METER_EVERY;                 /* by then the change shows in the picture */
-    uint32_t light = exposure_light(e);
     bool off = e->off < -METER_STOP / 8 || e->off > METER_STOP / 8;
     bool past = light < e->least - e->least / 32 || light > e->most + e->most / 32;
     if (off)
-        light = meter_times(light, -e->off * 5 / 4);        /* dark parts lag behind */
+        light = meter_times(light, -e->off);
     e->need = light;
     if (e->least != e->most && (off || past))
         exposure_give(e, light, ms);

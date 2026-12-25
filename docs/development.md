@@ -479,8 +479,8 @@ with transfers made to fail, three failures in a row cost no photo, at either cl
 The `cold-crash` test makes Kaizen
 crash. Live view goes on, and after the fourth crash the camera switches itself off.
 
-White balance is [Kaizen's own](../camera/experiment/cold_balance.h) here. When Fuji's software has started the camera, Kaizen still takes
-what that measured last. Kaizen undoes the look and the gains at 1350 points of the live picture and
+White balance is [Kaizen's own](../camera/usb-dev/balance.h), also next to Fuji's software, where it starts from what
+that measured last. Kaizen undoes the look and the gains at 1350 points of the live picture and
 [averages those](../camera/xe2/balance.h) whose color lies near the line on which daylight and lamps lie, 2500 to 7500 K for
 this sensor, with room for greener lamps. Without such points it keeps to the usual white. The picture changes about as fast as
 with Fuji, 1 s for nearly all of it. The photo gets the gains of the live picture. A half-press holds them, and so does a
@@ -564,7 +564,7 @@ Limits:
 Between two looks at the buttons and the picture [core 0 sleeps](../camera/experiment/cold.h) until a timer wakes it, once a ms.
 Core 1 sleeps until core 0 has work for it, with the interrupt that Fuji's software uses for the same. During a
 photo core 0 stays awake, but while the shutter is open it sleeps until 1 ms before the next frame. With T that is 19,000 instead of
-288,000 instructions per ms, and the `cold-long` test finds the same light for each second as at 1/4 s. In the emulator's live view both cores together need 5,200 instructions per ms, 400 of them for the eye sensor and the panel. They were 574,000 without
+288,000 instructions per ms, and the `cold-long` test finds the same light for each second as at 1/4 s. In the emulator's live view both cores together need 8,200 instructions per ms, 5,000 of them for the exposure and white balance and 400 for the eye sensor and the panel. They were 574,000 without
 sleep, and Fuji's software needs 121,000. A photo is 1 to 5 ms slower than before, the Q menu 2 ms, and no step
 of the dial was lost with its contacts changing every 2 ms.
 
@@ -610,16 +610,33 @@ the ISO of Fuji's photos at five shutter speeds.
 
 ### Automatic exposure
 
-Kaizen [meters](../camera/xe2/meter.h) the finished live picture nine times a second, at 30 × 45 points.
-For each level of the picture it looks up the light that makes it with the current look, dynamic range and
-compensation. That light counts in stops, and four times in the middle. So a look with more
-contrast does not change the exposure, and neither does what came before. An earlier version aimed for the
-brightness that Fuji's live picture happened to have at each takeover. That drifted by up to 0.9
-stops, and the looks added up to 0.4.
+Kaizen [meters](../camera/xe2/meter.h) the finished live picture nine times a second, at 32 × 48 points.
+For each level of the picture it looks up the light that makes it with the current look and dynamic range.
+So a look with more contrast does not change the exposure, and neither does what came before.
 
-The rule was fitted to Fuji's own choice for 32 photos in the emulator. It differs from
-Fuji by a sixth of a stop as a rule and by half a stop at worst. Evenly gray walls
-and subjects against the light come out 0.5 to 0.7 stops darker than with Fuji alone.
+The rule is the one that Fuji's software uses, read from its code and checked against what it chooses for 81 scenes in the
+emulator: the 48 playback photos, and walls, backlight, lamps, leaves and night. With the same 16 × 16 fields as input,
+Kaizen's version is within 0.07 stops for all of them.
+
+- Each field gets a tone between 0 and 255. The exposure is right when their weighted mean is 118.
+- The four fields in the middle count 20, the others less the farther away they are, down to 4. If the middle is much
+  darker or brighter than the rest, it counts up to 64 more. That is what a subject against the light needs.
+- If most fields have hardly any color and the scene little contrast, as with a white wall or snow, the tone may go up to 30 higher.
+  Many green fields with contrast lower it by up to 20.
+- In bright light the mean of the light counts for these comparisons, in dim light the mean of the stops.
+
+Two details matter as much as the rule. Fuji's fields leave out a border of about 3 % at the left and right and 4 % at the top
+and bottom. And how bright a colored field is does not depend on the white balance, so Kaizen takes its own out again. Before that, an
+orange room came out 0.3 stops too dark.
+
+An earlier version took the mean of the stops, with the middle counting four times. It gave evenly gray walls and subjects against
+the light 0.5 to 0.7 stops less than Fuji.
+
+| Kaizen's live picture against Fuji's choice for the same scene | Difference |
+| --- | --- |
+| Kaizen alone, 24 photos | 21 within 0.07 stops. 0.14 and 0.21 in two, where its white balance finds more gray than Fuji's does; the last one needs more than ISO 3200 |
+| Next to Fuji's software, the same photos | 22 within 0.09, one 0.14 |
+| Even walls at five levels, subjects darker and brighter than the rest, a bright sky | within 0.05 |
 
 Fuji needs the result too. At the half-press it locks an exposure from what it last measured, and while
 Kaizen has the camera it measures nothing. Before, a photo after a change of light by two
@@ -637,28 +654,28 @@ exposures that the old measurement meets. Three things matter there:
 
 So both kinds of photo get the light that the live picture shows, and what a look's limits
 kept from it counts as well. After a new look or a turned dial Fuji's own live picture runs for a few frames
-before the photo, and then Fuji uses its own metering.
+before the photo, and then Fuji uses its own metering, which now chooses the same.
 
 The `metering` test checks looks, compensation and the time after a photo with too much light.
-`metering-scenes` takes five of the
-playback photos as scenes, with a photo by Fuji and one by Kaizen of each: at most 0.05 stops apart. At
+`metering-scenes` takes three of the
+playback photos, a gray wall and a disc against the light as scenes, with a photo by Fuji and one by Kaizen of each: at most 0.05 stops
+apart, and what Fuji alone would choose is within 0.15. At
 five shutter speeds of the `auto-iso` and `look-range` tests, Auto ISO of the two is within a tenth: 365 and 400 at most.
 `light-changes` half-presses after twelve changes of the light, at different moments of Fuji's frame:
-at most 0.12 stops off, because Fuji gives dark scenes a little less. It also turns the speed dial between
+at most 0.13 stops off, as Kaizen leaves its live picture alone up to an eighth of a stop. It also turns the speed dial between
 A and a time before a full press. Fuji sets up its live picture again for that and lost a press that came
 meanwhile. The emulator build now holds the press back until Fuji has the new mode, about 40 ms.
 Kaizen's own files wait for that too, so the first ones after such a turn are stored up to 0.1 s later.
 All of this has run in the emulator only.
 
-To review later, with photos from the real camera:
+To look at with photos from the real camera:
 
-- Evenly gray walls and subjects against the light: 0.5 to 0.7 stops darker than with Fuji alone.
-- Right after a new look or a turned dial Fuji meters for itself, so that photo can differ
-  from the live picture by as much as the two rules do.
-- Fuji gives dark scenes a little less light than Kaizen's picture has, 0.1 stops for two stops of light.
+- What is gray depends on the white balance. Where that is wrong, a gray wall gets up to 0.6 stops less light than from Fuji.
+- A picture without color (Silver) cannot tell a white wall from anything else that is even, so there it stays a middle gray.
+- The rule needs to know how bright a scene really is, from the sensor's data and the exposure. With a lens
+  that tells its aperture that counts too. The scale comes from Fuji's software, as the emulated sensor delivers it.
 
-The values to turn are in [meter.h](../camera/xe2/meter.h): `METER_AIM` for all scenes, `meter_weight` for the middle
-against the rest, and `METER_DARK` for how much the shadows count.
+The value to turn for all scenes is `METER_AIM` in [meter.h](../camera/xe2/meter.h).
 
 ### Exposure and continuous drive
 
@@ -903,8 +920,8 @@ Limits:
   Kaizen does not put them back.
 - The camera build does not hold back the shutter button. A photo right after turning the speed dial between A
   and a time can still be lost there, and Fuji gets a new ISO too late.
-- White balance is that of the live picture. Fuji measures again for the photo,
-  so the two differ: red and blue 547 and 606 against 595 and 539 at 1/15 s.
+- White balance is that of the live picture, which Kaizen measures itself. Fuji measures again for the photo,
+  so the two differ: red and blue 558 and 580 against 595 and 539 at 1/15 s.
 - The virtual sensor has a black level of 0 and delivers frames much faster
   than a real transfer. The virtual board returns full rows in any drive mode,
   so the mode change is only checked by its match with Fuji's commands.

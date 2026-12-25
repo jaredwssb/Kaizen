@@ -26,6 +26,7 @@ struct kz_state {
     uint32_t returns, trouble;              /* times it came back; exposure_trouble() */
     uint32_t photos;                        /* that got Kaizen's look */
     uint32_t times;                         /* the light the live picture shows of the sensor's, 512 is 1 */
+    uint32_t white;                         /* its gains: red, and blue in the upper half. Green has 302 */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -193,6 +194,7 @@ static void publish(void)
     STATE->lines = exposure.lines;
     STATE->look = ui.look.on ? 1u + ui.look.shown : 0;
     STATE->times = exposure.shown;
+    STATE->white = ui.look.red | ui.look.blue << 16;
     STATE->row = ui.menu.row;
     STATE->iso = ui.menu.selected[KZ_ISO];
     STATE->iso_kept = ui.menu.committed[KZ_ISO];
@@ -287,12 +289,18 @@ __attribute__((used)) void kz_loop(void)
 #ifdef KZ_XE2_COLD
             cold_step(&ui);
 #endif
+            balance_step(&ui.look, tick(&now));
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
         }
         exposure.thirds = STATE->ui ? ui.dials.compensation : 0;
         exposure.curve = STATE->ui && ui.look.on ? LOOK_CURVES[ui.look.shown] : 0;
         exposure.lift = ui.look.lift;
+        exposure.look = &looks[ui.look.shown];
+        exposure.white[0] = ui.look.red;
+        exposure.white[1] = ui.look.green;
+        exposure.white[2] = ui.look.blue;
+        exposure.aperture = ui.dials.aperture ? 2 * (meter_log(ui.dials.aperture) - meter_log(100)) : 0;
         exposure.least = 0;
         exposure.most = LIGHT_ANY;
         exposure.wanted = 512u << (STATE->ui && ui.look.on ? ui_stops(ui.menu.selected) : 0);

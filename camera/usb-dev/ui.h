@@ -5,6 +5,7 @@
 #include "../strip.c"
 #include "../menu.c"
 #include "look.h"
+#include "balance.h"
 
 enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H, SCREEN = W * H };
 #define PORT(n) REG(0xfff89014u + (n) * 0x40u)
@@ -162,6 +163,7 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
         u->menu.committed[KZ_LOOK] = u->menu.selected[KZ_LOOK] = u->menu.applied = u->menu.target = (uint8_t)look;
         look_show(&u->look, look);
     }
+    balance_start(&u->look);
     volatile uint32_t *panel = u->panel;
     uint32_t *saved = UI_SAVED;
     for (int y = 0; y < SCREEN / W; y++, tick(c))

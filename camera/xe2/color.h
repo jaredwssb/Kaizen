@@ -1,7 +1,20 @@
 #ifndef KAIZEN_XE2_COLOR_H
 #define KAIZEN_XE2_COLOR_H
+#include <stdbool.h>
 #include <stdint.h>
 #include "looks.h"
+
+/* The camera's cores have no divider that C would use, and there is no library. */
+static inline uint32_t divide(uint32_t a, uint32_t b)
+{
+    uint32_t q = 0;
+    for (int i = 31; i >= 0; i--)
+        if (a >> i >= b) {
+            a -= b << i;
+            q |= 1u << i;
+        }
+    return q;
+}
 
 /* Bezier segments, as the hardware does them. `t` is the place in segment `s`, of 512. */
 static int look_bezier(const uint32_t *points, int s, int t)
@@ -59,5 +72,32 @@ static inline uint32_t look_pixel(const struct look *k, const uint8_t *curve, co
     int blue = (b - gray) * (int)(k->words[LOOK_WORDS - 1] & 0x1fff) >> 10;
     return 0xff000000 | look_byte(gray + blue) << 16 |
         look_byte(gray - ((521 * red + 199 * blue) >> 10)) << 8 | look_byte(gray + red);
+}
+
+/* The light, 0 to 4095, behind each level of a picture with this curve. */
+static inline void look_levels(const uint8_t *curve, uint16_t *level)
+{
+    for (int v = 0, at = 0; v < 256; v++) {
+        while (at < 1023 && curve[at] < v) at++;
+        level[v] = (uint16_t)(4 * at + 2);
+    }
+}
+
+/* What undoes a look's color, then the white-balanced light behind a point: Y Y Cb Cr. False if the
+ * curve ends there, so that it can have been more. */
+static inline void look_color(const struct look *k, int *color)
+{
+    color[0] = (int)divide(1436u << 10, k->words[LOOK_WORDS - 2] & 0x1fff);     /* 1.402 and 1.772 over the look's */
+    color[1] = (int)divide(1815u << 10, k->words[LOOK_WORDS - 1] & 0x1fff);
+}
+static inline bool look_undo(const struct look *k, const int *color, const uint16_t *level, const uint8_t *p, int *scene)
+{
+    int luma = p[0], red = (p[3] - 128) * color[0] >> 10, blue = (p[2] - 128) * color[1] >> 10;
+    int green = luma - ((521 * red + 199 * blue) >> 10), light[3];
+    light[0] = level[look_byte(luma + red)];
+    light[1] = level[look_byte(green)];
+    light[2] = level[look_byte(luma + blue)];
+    for (int i = 0; i < 3; i++) scene[i] = look_part(k->back + 3 * i, light);
+    return luma + red < 250 && green < 250 && luma + blue < 250;
 }
 #endif

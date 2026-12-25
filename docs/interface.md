@@ -85,7 +85,7 @@ Timeless and functional, without belonging to a period or style.
 | Photos left | not shown |
 | Burst | emulator only, with full-frame photos. It goes on as long as the button is down, with a live picture between two photos: 6 a second. |
 | DRIVE button, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
-| White balance | belongs to the look and is automatic; it starts from Fuji's last measurement, or from Kaizen's own where Kaizen started the camera |
+| White balance | belongs to the look and is automatic. Kaizen measures it itself in the live picture, and its own photos get the same. A half-press holds it. Seen in the emulator only. |
 | Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, is the standard in the emulator, with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
 | Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs, embedded RAF previews and Kaizen's DNGs from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
 | Setup | ARM experiment and browser. In the X-E2 emulator the file type counts for the next photo and the LCD's light follows the dial. Both are kept in a small file on the card, with look, ISO and drive. Browser choices are session-only. Only the browser simulates brightness. About opens. Connect is unavailable. |

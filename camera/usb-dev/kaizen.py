@@ -30,7 +30,7 @@ REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
 UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma off rest changes lines look '
-      'row iso iso_kept drive drive_kept speed compensation given given_away stay returns trouble photos times').split()
+      'row iso iso_kept drive drive_kept speed compensation given given_away stay returns trouble photos times white').split()
 STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
 

@@ -420,7 +420,7 @@ static void still_consume(void)
 // The light in the live picture is measured anew.
 static void exposure_again(struct exposure *e, uint32_t ms)
 {
-    e->row = e->sum = 0;
+    e->row = 0;
     e->next = ms + METER_EVERY;
 }
 

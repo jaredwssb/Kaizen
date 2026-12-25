@@ -18,7 +18,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/kaizen/session"
@@ -652,6 +652,9 @@ def taken_by_both(camera, stills, number, speed):
     return number, isos, times, [live, *light]
 
 
+LUMA, LUMA_BRIGHT = 106, 116  # the live picture of the gray scene, indoors and in daylight. Such an even gray gets more light there
+
+
 def auto_iso():
     """Kaizen's Auto is the Auto ISO that was last used in Fuji's menu, and goes as far as the look says."""
     camera = Camera()
@@ -732,16 +735,22 @@ def metering(scenes):
         return float(numpy.median(light[0] - light[1])) - moved, float(numpy.median(light[1]))
 
     if scenes:
-        # Fuji meters for itself after a turned dial, so that comes before.
+        # Fuji meters for itself after a turned dial, so that comes before. The orange room is last: next to Fuji's
+        # software the white balance stays what Fuji measured last, and no wall is gray with that of a room before.
         stills.native(False)
         camera.shutter(True)
         number = 1
         album = ROOT / "apps/web/public/features/playback/img"
-        for name in ("16", "74", "177", "dg1", "ol3"):
-            photo = Image.open(album / f"{name}.webp").convert("RGB")
-            wide = min(photo.width, photo.height * 3 // 2)
-            left, top = (photo.width - wide) // 2, (photo.height - wide * 2 // 3) // 2
-            photo = photo.crop((left, top, left + wide, top + wide * 2 // 3)).resize((720, 480))
+        for name in ("16", "74", "a gray wall", "against the light", "iv4"):
+            if name[0] == "a":
+                photo = Image.new("RGB", (720, 480), (124,) * 3 if "wall" in name else (203,) * 3)
+                if "light" in name:
+                    ImageDraw.Draw(photo).ellipse((250, 130, 470, 350), fill=(63,) * 3)
+            else:
+                photo = Image.open(album / f"{name}.webp").convert("RGB")
+                wide = min(photo.width, photo.height * 3 // 2)
+                left, top = (photo.width - wide) // 2, (photo.height - wide * 2 // 3) // 2
+                photo = photo.crop((left, top, left + wide, top + wide * 2 // 3)).resize((720, 480))
             camera.b.set_scene_rgb(720, 480, photo.tobytes(), white_luminance=24)
             live()
             shown = camera.brightness()
@@ -749,7 +758,7 @@ def metering(scenes):
             # By now Fuji's software has had the scene in its own live picture.
             alone = (camera.half(FUJI_SCENE) - shown) / 100
             print(f"Scene {name}: photos {off:+.2f} stops apart, Fuji alone would give {-alone:+.2f}", flush=True)
-            assert abs(off) < 0.1 and abs(alone) < 0.4
+            assert abs(off) < 0.1 and abs(alone) < 0.15
         print("PASS  Kaizen gives real scenes the light that Fuji does")
         return
 
@@ -815,7 +824,7 @@ def light_changes():
         camera.advance(4000, lambda: camera.field("phase") == 2 and camera.field("returns") > returned)
         camera.advance(100)
     print("Half-presses, in stops against the picture:", *(f"{x:+.2f}" for x in off), flush=True)
-    # Fuji itself gives dark scenes a little less: about 0.1 stops after a change by two.
+    # The live picture stays as it is up to an eighth of a stop.
     assert max(map(abs, off)) < 0.15 and abs(sum(off)) / len(off) < 0.05
 
     for number, (speed, half) in enumerate((("A", 200), ("125", 200), ("A", 0), ("125", 60)), 2):
@@ -1879,7 +1888,7 @@ def cold():
     # and none of that is of use: a crash if anything ran it.
     assert all(camera.word(at) == 0xffffffff for at in (0x43000, 0x93cc94))
     camera.b.write_memory(0xf6a9c0, b"\0\0\0\xef" * ((0x146d000 - 0xf6a9c0) // 4))
-    assert abs(camera.field("luma") - 100) < 5 and abs(camera.mean_y() - 105) < 15, (camera.field("luma"), camera.mean_y())
+    assert abs(camera.field("luma") - LUMA) < 5 and abs(camera.mean_y() - LUMA) < 5, (camera.field("luma"), camera.mean_y())
     assert camera.live_frames(500) > 7            # 10 after a start from Fuji's software, too
     work = camera.work()
     camera.key(890, 6)
@@ -2082,7 +2091,7 @@ def cold_balance():
                                            for i in range(24) for part in parts), white_luminance=24)
 
     def gains():
-        both = camera.word(TRACE + 104)
+        both = camera.field("white")
         return both & 0xffff, both >> 16
 
     def color():
@@ -2308,7 +2317,7 @@ def cold_finder():
 
     alone, camera = Camera(), Cold()
     camera.setup("both")
-    before = [camera.field("luma"), camera.word(TRACE + 104)]
+    before = [camera.field("luma"), camera.field("white")]
     lcd = shown(camera, "lcd", False)
     places = compare(True, watched(alone, True), watched(camera, True))
     centre = camera.b.read_memory((camera.word(0xbfd92c) & 0x3fffffff) + 0xf62, 1)[0]
@@ -2321,7 +2330,7 @@ def cold_finder():
     black(live, (0, 682, 1024, 700), (0, 700, 152, 768))
     # The exposure and the white are the same as before.
     assert abs(camera.field("luma") - before[0]) < 4 and camera.live_frames(500) > 7
-    assert all(abs((camera.word(TRACE + 104) >> shift & 0xffff) / (before[1] >> shift & 0xffff) - 1) < .02 for shift in (0, 16))
+    assert all(abs((camera.field("white") >> shift & 0xffff) / (before[1] >> shift & 0xffff) - 1) < .02 for shift in (0, 16))
     stills = Stills(camera)
     stills.take(1, ("JPG", "DNG"))
     near(shown(camera, "live-again"), live, 1)
@@ -2508,7 +2517,7 @@ def cold_lens():
         lens.ring(step, 1500)
         said = [one[2] for one in lens.new(lens.IRIS_TO)]
         assert said == ([0x7000 | code << 6] if code else []), said
-        assert abs(camera.field("luma") - 100) < 12, camera.field("luma")
+        assert abs(camera.field("luma") - LUMA_BRIGHT) < 6, camera.field("luma")
         photo(number)
         own = tags[-1]
         product = float(own[33434]) * own[34855] / f ** 2
@@ -2870,7 +2879,7 @@ def cold_flash():
 
     camera = Cold(flash=worn)
     assert bytes(camera.b.read_memory(0x2068000, size)) == record
-    assert not camera.field("trouble") and abs(camera.field("luma") - 100) < 5
+    assert not camera.field("trouble") and abs(camera.field("luma") - LUMA) < 5
     Stills(camera).take(1, ("JPG",))
     camera.jpeg(1)
     print("PASS  Kaizen finds Fuji's tables and the factory's data around bad blocks")

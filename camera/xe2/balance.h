@@ -6,11 +6,11 @@
 // than BALANCE_RED and BALANCE_BLUE for red and blue.
 #include "meter.h"
 
-enum { BALANCE_RED = 560, BALANCE_BLUE = 559, BALANCE_GREEN = 302,      // Fuji's for its first picture
+enum { BALANCE_RED = METER_RED, BALANCE_BLUE = METER_BLUE, BALANCE_GREEN = METER_GREEN,         // Fuji's for its first picture
        BALANCE_COOL_RED = 100, BALANCE_COOL_BLUE = -156,        // the line starts at 7500 K. It ends at 2500 K
        BALANCE_ALONG_RED = -165, BALANCE_ALONG_BLUE = 196,      // its direction, 256 long
        BALANCE_LENGTH = 452, BALANCE_ENDS = 38, BALANCE_GREENER = 141, BALANCE_PINKER = 102,
-       BALANCE_USUAL = 4096 };                                  // the usual light counts like so many bright points of 256
+       BALANCE_USUAL = 4660 };                                  // the usual light counts like so many bright points of 256
 
 struct balance {
     int32_t red, blue;
