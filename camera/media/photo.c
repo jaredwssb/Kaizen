@@ -4,11 +4,11 @@
 enum { EXIF_TIFF = 12,          // after both markers, the length and "Exif"
        // From here on counted from there.
        EXIF_IFD0 = 8, EXIF_IFD0_TAGS = 10, EXIF_MORE = EXIF_IFD0 + 6 + 12 * EXIF_IFD0_TAGS, EXIF_MORE_TAGS = 11,
-       EXIF_RULES = EXIF_MORE + 6 + 12 * EXIF_MORE_TAGS, EXIF_RULES_TAGS = 2,
+       EXIF_RULES = EXIF_MORE + 6 + 12 * (EXIF_MORE_TAGS + KZ_GLASS_TAGS), EXIF_RULES_TAGS = 2,
        EXIF_IFD1 = EXIF_RULES + 6 + 12 * EXIF_RULES_TAGS, EXIF_IFD1_TAGS = 6,
        EXIF_MAKE = EXIF_IFD1 + 6 + 12 * EXIF_IFD1_TAGS, EXIF_MODEL = EXIF_MAKE + 10, EXIF_SOFTWARE = EXIF_MODEL + 6,
        EXIF_DATE = EXIF_SOFTWARE + 8, EXIF_DENSITY = EXIF_DATE + 20, EXIF_TIME = EXIF_DENSITY + 8,
-       EXIF_THUMB = EXIF_TIME + 8,
+       EXIF_GLASS = EXIF_TIME + 8, EXIF_THUMB = EXIF_GLASS + KZ_GLASS_BYTES + 1,
        THUMB_W = 160, THUMB_H = 120, THUMB_TOP = 7, THUMB_LINES = 106,      // black above and below, as Fuji's
        EXIF_LEAST = 4096 };     // Review reads this much of the tags at once
 
@@ -58,7 +58,7 @@ uint8_t *kz_photo_exif(uint8_t *file, uint8_t *end, const struct kz_dng *photo, 
         {282, TAG_RATIONAL, 1, EXIF_DENSITY}, {283, TAG_RATIONAL, 1, EXIF_DENSITY}, {296, TAG_SHORT, 1, 2},
         {305, TAG_ASCII, 7, EXIF_SOFTWARE}, {306, TAG_ASCII, 20, EXIF_DATE}, {531, TAG_SHORT, 1, 1},
         {34665, TAG_LONG, 1, EXIF_MORE} };
-    const struct tag more[EXIF_MORE_TAGS] = {
+    struct tag more[EXIF_MORE_TAGS + KZ_GLASS_TAGS] = {
         {33434, TAG_RATIONAL, 1, EXIF_TIME}, {34855, TAG_SHORT, 1, photo->iso}, {36864, TAG_BYTES, 4, 0x30333230 /* 0230 */},
         {36867, TAG_ASCII, 20, EXIF_DATE}, {36868, TAG_ASCII, 20, EXIF_DATE}, {37121, TAG_BYTES, 4, 0x00030201},
         {40960, TAG_BYTES, 4, 0x30303130 /* 0100 */}, {40961, TAG_SHORT, 1, 1 /* sRGB */},
@@ -80,7 +80,8 @@ uint8_t *kz_photo_exif(uint8_t *file, uint8_t *end, const struct kz_dng *photo, 
     tag_long(tiff + 4, EXIF_IFD0);
     tag_list(tiff + EXIF_IFD0, first, EXIF_IFD0_TAGS);
     tag_long(tiff + EXIF_IFD0 + 2 + 12 * EXIF_IFD0_TAGS, EXIF_IFD1);
-    tag_list(tiff + EXIF_MORE, more, EXIF_MORE_TAGS);
+    tag_list(tiff + EXIF_MORE, more, kz_glass_tags(more, EXIF_MORE_TAGS, &photo->lens, EXIF_GLASS, EXIF_MAKE));
+    kz_glass_values(tiff + EXIF_GLASS, &photo->lens);
     tag_list(tiff + EXIF_RULES, rules, EXIF_RULES_TAGS);
     tag_list(tiff + EXIF_IFD1, second, EXIF_IFD1_TAGS);
     tag_text(tiff + EXIF_MAKE, "FUJIFILM");

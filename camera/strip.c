@@ -2,7 +2,7 @@
 #include "type/type.h"
 
 // One typeface at one size, on one set of columns. Black, white and gray, and
-// orange only for what is on trial and not kept yet.
+// orange only for what is on trial and not kept yet, or has gone wrong. Green says that the picture is in focus.
 enum { FIRST_LINE = 43, MIDDLE_LINE = 90, LAST_LINE = KZ_STRIP_H - KZ_MARGIN }; // Baselines.
 enum { BAR_Y = 118, BAR_H = 4 };
 enum { FADE_Y = 64, FADE_H = 48, SHADE = 144 }; // Behind the shooting line, for bright pictures.
@@ -15,6 +15,7 @@ _Static_assert(KZ_CELL_X + (KZ_RECIPE_COUNT - 1) * KZ_CELL_STEP + KZ_CELL_W == K
 #define WHITE 0xff, 0xff, 0xff
 #define GRAY 0x8e, 0x8e, 0x8e
 #define ORANGE 0xff, 0x6a, 0x13
+#define GREEN 0x4c, 0xd9, 0x64
 // The color of ink that covers k fifteenths of a pixel, over black with opacity a.
 #define OPACITY(a, k) ((a) + (255 - (a)) * (k) / 15)
 #define PART(v, a, k) ((uint32_t)((v) * (k) * 17 / (OPACITY(a, k) ? OPACITY(a, k) : 1)))
@@ -24,7 +25,8 @@ _Static_assert(KZ_CELL_X + (KZ_RECIPE_COUNT - 1) * KZ_CELL_STEP + KZ_CELL_W == K
     MIX(r,g,b,a,5), MIX(r,g,b,a,6), MIX(r,g,b,a,7), MIX(r,g,b,a,8), MIX(r,g,b,a,9), MIX(r,g,b,a,10), \
     MIX(r,g,b,a,11), MIX(r,g,b,a,12), MIX(r,g,b,a,13), MIX(r,g,b,a,14), MIX(r,g,b,a,15) }
 static const uint32_t white[16] = INK(WHITE, 255), gray[16] = INK(GRAY, 255), orange[16] = INK(ORANGE, 255);
-static const uint32_t white_on_picture[16] = INK(WHITE, SHADE), orange_on_picture[16] = INK(ORANGE, SHADE);
+static const uint32_t white_on_picture[16] = INK(WHITE, SHADE), orange_on_picture[16] = INK(ORANGE, SHADE),
+                      green_on_picture[16] = INK(GREEN, SHADE);
 
 // Kaizen's own looks, never firmware setting numbers. The X-E2's are in xe2/looks.py.
 static const char *const choices[KZ_ROWS][KZ_RECIPE_COUNT] = {
@@ -37,7 +39,8 @@ static const char *const speeds[KZ_SPEED_COUNT] = {
     "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
     "1/1000", "1/2000", "1/4000", "A"
 };
-static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved", "RAW not saved", "Battery low", "Card not erased"};
+static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved", "RAW not saved", "Battery low", "Card not erased",
+                                                   "Not in focus", "In focus"};
 static const char *const stops[10] = {"", "0.3", "0.7", "1", "1.3", "1.7", "2", "2.3", "2.7", "3"};
 
 const char *kz_choice_name(unsigned row, unsigned choice)
@@ -126,7 +129,7 @@ static struct kz_rect speed(struct brush b, const struct kz_dials *dials)
 }
 
 // Only what is set, at the bottom of the picture: nothing for a compensation of
-// zero or a timer that is off.
+// zero or a timer that is off. The aperture takes a column if the lens tells it.
 static void shooting(struct brush b, const struct kz_menu *m, const struct kz_dials *dials, int status)
 {
     const char *look = choices[KZ_LOOK][m->committed[KZ_LOOK]];
@@ -136,17 +139,27 @@ static void shooting(struct brush b, const struct kz_menu *m, const struct kz_di
         box(b, 0, FADE_Y + i, KZ_STRIP_W, 1, (uint32_t)(SHADE / FADE_H * i) << 24);
     box(b, 0, FADE_Y + FADE_H, KZ_STRIP_W, KZ_STRIP_H - FADE_Y - FADE_H, (uint32_t)SHADE << 24);
     if (b.strip->notice)
-        text(b, KZ_MARGIN, MIDDLE_LINE, notices[b.strip->notice], orange_on_picture);
+        text(b, KZ_MARGIN, MIDDLE_LINE, notices[b.strip->notice],
+             b.strip->notice == KZ_IN_FOCUS ? green_on_picture : orange_on_picture);
     else if (b.strip->saving)
         text(b, KZ_MARGIN, MIDDLE_LINE, b.strip->saving == KZ_ERASING ? "Erasing card" : "Saving", white_on_picture);
     speed(b, dials);
+    if (dials->aperture) {
+        unsigned tenths = (dials->aperture + 5) / 10;
+        char digits[6];
+        int end = text(b, text(b, x, LAST_LINE, "F", white_on_picture), LAST_LINE, decimal(digits, tenths / 10), white_on_picture);
+        if (tenths % 10 && tenths < 100)
+            text(b, text(b, end, LAST_LINE, ".", white_on_picture), LAST_LINE, decimal(digits, tenths % 10), white_on_picture);
+        x += KZ_CELL_STEP;
+    }
+    const int iso = x + KZ_CELL_STEP;
     if (thirds)
         x = text(b, x, LAST_LINE, thirds < 0 ? "-" : "+", white_on_picture);
     text(b, x, LAST_LINE, stops[thirds < 0 ? -thirds : thirds], white_on_picture);
-    x = text(b, KZ_CELL_X + KZ_CELL_STEP, LAST_LINE, row_names[KZ_ISO], white_on_picture);
+    x = text(b, iso, LAST_LINE, row_names[KZ_ISO], white_on_picture);
     text(b, x + glyph(' ')->advance, LAST_LINE, choices[KZ_ISO][m->committed[KZ_ISO]], white_on_picture);
     if (m->committed[KZ_TIMER])
-        text(b, KZ_CELL_X + 3 * KZ_CELL_STEP, LAST_LINE, choices[KZ_TIMER][m->committed[KZ_TIMER]],
+        text(b, iso + 2 * KZ_CELL_STEP, LAST_LINE, choices[KZ_TIMER][m->committed[KZ_TIMER]],
              white_on_picture);
     text(b, KZ_STRIP_W - KZ_MARGIN - width(look), LAST_LINE, look,
          status == FAILED ? orange_on_picture : white_on_picture);
@@ -215,7 +228,8 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
     s->writes = 0;
     if (!open) {
         full = full || differ(s->committed, m->committed) || s->status != status ||
-               s->noticed != s->notice || !s->waited != !s->saving || s->dials.compensation != dials->compensation;
+               s->noticed != s->notice || !s->waited != !s->saving || s->dials.compensation != dials->compensation ||
+               s->dials.aperture != dials->aperture;
         if (full)
             shooting(b, m, dials, status);
         else if (s->dials.speed != dials->speed || s->counted != s->seconds)

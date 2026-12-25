@@ -91,8 +91,7 @@ static unsigned ui_stops(const uint8_t choice[KZ_ROWS])
 }
 
 /* What the photo can get with these dials and this ISO: one amount of light when neither is
- * automatic. Auto goes as far as the look says. The lens has no contacts, so its aperture is in
- * the live picture already. */
+ * automatic. Auto goes as far as the look says. The aperture is in the live picture already. */
 static void ui_light(const struct ui *u, uint32_t *least, uint32_t *most)
 {
     static const uint8_t halves[KZ_SPEED_COUNT] = {     /* the time is 2 ^ -(halves / 2) s; 0: not known */
@@ -191,8 +190,13 @@ static void ui_draw(struct ui *u);
 #ifdef KZ_XE2_COLD      /* ../experiment/finder.h */
 static bool finder_on(void), finder_moves(void), finder_photo(const struct ui *u, bool detail), finder_off(struct clock *c), finder_shows(void);
 static void finder_place(const struct ui *u), finder_waits(void), finder_forgets(void), finder_dark(struct ui *u);
+static bool lens_busy(void);        /* ../experiment/lens.h */
+static void lens_leaves(struct ui *u);
+struct kz_glass;
+static void lens_tells(struct kz_glass *to);
 #else                   /* Fuji's software looks after the viewfinder, and Kaizen has the LCD */
 static bool finder_on(void) { return false; }
+static bool lens_busy(void) { return false; }
 static bool finder_moves(void) { return false; }
 static bool finder_shows(void) { return true; }
 static bool finder_photo(const struct ui *u, bool detail) { return !u && detail; }

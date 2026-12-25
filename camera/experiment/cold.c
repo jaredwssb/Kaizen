@@ -7,6 +7,7 @@
 #include "cold_balance.h"
 #include "cold.h"
 #include "finder.h"
+#include "lens.h"
 #include "cold_power.h"
 #include "cold_card.h"
 
@@ -50,6 +51,7 @@ __attribute__((used)) void cold_main(void)
     STATE->phase = KZ_WAITING;
     cold_pins();
     now = cold_clock();
+    lens_early();
     cold_second();
     const uint8_t *factory = cold_factory(&now) ? factory_data() : NULL;
     if (factory) cold_screen(&now, factory);
@@ -60,7 +62,7 @@ __attribute__((used)) void cold_main(void)
     card_start(&now);
     settings_recall(PER_MS);
     if (cold_tables(&now) && cold_sensor(&now)) cold_live();
-    while (tick(&now) - woke < 123) {}
+    while (tick(&now) - woke < 123) lens_step(&ui, &exposure, tick(&now));
     // Where the modules look for what Fuji's software leaves them.
     FRAME_POINTER = OVERLAY;
     *(volatile uint8_t *)0x40cb6906u = 5;       /* brightness in the middle */

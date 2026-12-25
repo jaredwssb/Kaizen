@@ -40,6 +40,9 @@ FID = "xe2-411"
 TRACE = 0x395400
 # TRACE 19: who takes the photos. Fuji does it in the build for the camera, and here until a test says otherwise.
 MECHANICAL, ELECTRONIC, FUJI = 0, 1, 2
+# The live picture is whole 14 ms after the middle of its exposure. The emulator takes each at one moment, and without this it
+# is slower than the sensor and leaves two of three out.
+PICTURE_TICKS = 14 * 12000
 FUJI_SCENE = 0x15D6130  # How bright the scene was when Fuji last measured it
 SETTINGS = 0xcb6788  # Fuji's stored ones, by the offsets of settings.generated.json.
 FORMATS = ("jpeg", "raw", "both")
@@ -47,7 +50,7 @@ SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), r
 
 
 class Camera:
-    def __init__(self, previous=None, *, continuous=False, free_clusters=None, locked=False, files=None):
+    def __init__(self, previous=None, *, continuous=False, free_clusters=None, locked=False, files=None, lens=None):
         doc = firmware_document(registry.load(FID))
         recipe = emulator_target.RECIPES[FID]
         def restore(board):
@@ -68,7 +71,7 @@ class Camera:
             option_overlay_id=recipe.still_option_overlay_id, instruction_limit=1_200_000_000, card_files=files,
             # Continuous drive waits for a face result on every frame. A single
             # electronic shot stalls if the virtual detector gives one early.
-            stock_face_results=continuous))
+            stock_face_results=continuous, stock_lens=lens))
         self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
         connect_controls(self.b)
@@ -1006,7 +1009,7 @@ def electronic():
 class Cold(Camera):
     """Kaizen alone, from the boot ROM on: the start block that is in the camera's flash since stage 1 finds it
     on the card. Fuji's software never runs."""
-    def __init__(self, previous=None, *, flash=None, locked=False):
+    def __init__(self, previous=None, *, flash=None, locked=False, lens=None):
         """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each."""
         def insert(board):
             card = CardFiles.for_board(board)
@@ -1025,7 +1028,8 @@ class Cold(Camera):
         self.b = strict_rec.construct(
             firmware_document(registry.load(FID)), prepare(FID), {}, stock_card=True, card_present=True, cold_observer=insert,
             option_overlay_id=emulator_target.RECIPES[FID].still_option_overlay_id, instruction_limit=1_200_000_000,
-            card_files=None if previous else {"FM_EXR2.BIN": (OUT / "FM_EXR2.BIN").read_bytes()})
+            card_files=None if previous else {"FM_EXR2.BIN": (OUT / "FM_EXR2.BIN").read_bytes()}, stock_lens=lens,
+            picture_ticks=PICTURE_TICKS)
         self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
         connect_controls(self.b)
@@ -2273,6 +2277,264 @@ def cold_finder():
     print("PASS  The viewfinder comes with an eye and goes with it, whatever the camera shows or does")
 
 
+class Mounted:
+    """The lens on the camera: what both say to each other, its aperture ring, focus ring and the place of its focus."""
+    MOTOR, IRIS_TO, FOCUS_TO, PLACE, LEAVES = 0xa0, 0x62, 0x56, 0x21, 0x40
+
+    def __init__(self, camera):
+        self.camera, self.said = camera, []
+        self.native = camera.b.native if hasattr(camera.b.native, "take_lens_exchanges") else camera.b._native
+
+    def new(self, *about):
+        """(ms, about, asked, answered) since the last time."""
+        seen = [(tick / 12000, *rest) for tick, *rest in self.native.take_lens_exchanges("x_mount_lens")]
+        self.said += seen
+        return [one for one in seen if one[1] in about]
+
+    def place(self):
+        self.new()
+        value = next(one[3] for one in reversed(self.said) if one[1] == self.PLACE)
+        return value - (value >> 15 << 16)
+
+    def ring(self, step, wait_ms=700):
+        self.native.set_lens_aperture_ring("x_mount_lens", step)
+        self.camera.advance(wait_ms)
+
+    def scene(self, place, wait_ms=100):
+        """The scene is sharp with the focus there."""
+        self.native.set_scene_focus(str(place))
+        self.camera.advance(wait_ms)
+
+    def noticed(self, name=None):
+        """The word above the shooting line: "in focus" is green, "not in focus" is orange."""
+        camera = self.camera
+        panel = bytes(camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4))
+        screen = Image.frombytes("RGBA", (720, 480), panel, "raw", "ABGR")
+        if name:
+            screen.save(OUT / (name + ".png"))
+        colors = {color for _, color in screen.crop((24, 380, 400, 420)).getcolors(1 << 16)}
+        return "in focus" if (76, 217, 100, 255) in colors else "not in focus" if (255, 106, 19, 255) in colors else None
+
+    def press(self, name=None, timeout_ms=3000):
+        """The first step of the shutter button. How long until the camera says something about the focus."""
+        start = self.camera.b.virtual_ticks
+        self.camera.pin(2, 0)
+        self.camera.advance(timeout_ms, self.noticed)
+        return self.noticed(name), (self.camera.b.virtual_ticks - start) / 12000
+
+    def release(self):
+        self.camera.pin(2, 1)
+        self.camera.advance(200)
+        assert self.noticed() is None
+
+    def check(self):
+        assert not self.camera.word(TRACE + 112) and not self.camera.field("crashes"), hex(self.camera.word(TRACE + 112))
+
+
+def cold_lens():
+    """An XF lens without Fuji's software: who it is, its aperture ring, an automatic aperture, what the photos say
+    about it, another start, and the camera without it."""
+    camera = Cold(lens="prime")
+    # The virtual mechanical shutter stays open 0.4 ms too long, which is much of a short time.
+    lens, stills = Mounted(camera), Stills(camera, ELECTRONIC)
+    camera.advance(400)
+    iris = lens.new(lens.IRIS_TO)
+    assert [one[2] for one in iris] == [0x7000], iris           # open
+    print(f"The lens is ready {iris[0][0] - camera.started:.0f} ms after live view", flush=True)
+    assert iris[0][0] - camera.started < 700
+    camera.setup("both")
+    tags, mean = [], []
+
+    def photo(number):
+        jpg, dng = stills.take(number, ("JPG", "DNG"))
+        both = [Image.open(BytesIO(data)).getexif().get_ifd(34665) for data in (jpg, dng)]
+        for tag in (33434, 33437, 34855, 37386, 41989, 42034, 42035, 42036):
+            assert both[0].get(tag) == both[1].get(tag), (tag, both)
+        tags.append(both[0])
+        mean.append(ImageStat.Stat(camera.jpeg(number).convert("L")).mean[0])
+
+    def light(luminance, wait_ms=0):
+        camera.b.set_scene_rgb(6, 4, bytes(v for i in range(24) for v in [60 + 5 * i] * 3), white_luminance=luminance)
+        camera.advance(wait_ms)
+
+    # F2, F4 and F16 of the ring give the live picture and the photo the same light.
+    lens.ring(1)
+    light(1600, 1000)
+    for number, (step, f, code) in enumerate(((1, 2, 0), (7, 4, 6), (19, 16, 18)), 1):
+        lens.ring(step, 1500)
+        said = [one[2] for one in lens.new(lens.IRIS_TO)]
+        assert said == ([0x7000 | code << 6] if code else []), said
+        assert abs(camera.field("luma") - 100) < 12, camera.field("luma")
+        photo(number)
+        own = tags[-1]
+        product = float(own[33434]) * own[34855] / f ** 2
+        print(f"F{float(own[33437])}: 1/{1 / float(own[33434]):.0f} s, ISO {own[34855]}, light {product:.3f}, mean {mean[-1]:.0f}", flush=True)
+        assert float(own[33437]) == f and float(own[37386]) == 35 and own[41989] == 53
+        assert tuple(map(float, own[42034])) == (35, 35, 2, 2) and own[42035] == "FUJIFILM" and own[42036] == "XF35mmF2 R WR"
+    assert max(mean) - min(mean) < 8, mean
+    # At A the camera decides. It closes the iris before the shortest time is too long, and opens it again.
+    lens.ring(0)
+    for luminance, least, most in ((24, 2, 2.9), (12800, 5, 16), (24, 2, 2.9)):
+        light(luminance, 2500)
+        lens.new()
+        camera.advance(1000)
+        assert not lens.new(lens.IRIS_TO)                       # it rests
+        photo(len(tags) + 1)
+        f = float(tags[-1][33437])
+        print(f"A with light {luminance}: F{f}, 1/{1 / float(tags[-1][33434]):.0f} s, ISO {tags[-1][34855]}, mean {mean[-1]:.0f}", flush=True)
+        assert least <= f <= most
+    assert max(mean[3:]) - min(mean[3:]) < 12, mean
+    lens.check()
+
+    # Taken off and put on again. Without a lens there is no aperture, neither on the screen nor in a photo.
+    before = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+    camera.pin(4, 1)
+    camera.advance(400)
+    assert bytes(before) != bytes(camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4))
+    photo(7)
+    assert not {33437, 37386, 41989, 42034, 42035, 42036} & set(tags[-1]), tags[-1]
+    camera.pin(4, 0)
+    camera.advance(1500)
+    photo(8)
+    assert tags[-1][42036] == "XF35mmF2 R WR"
+    lens.check()
+
+    # The lens hears that the camera switches off, in Fuji's words, once the dust is gone.
+    lens.new()
+    switch(camera.b, json.loads(Path(registry.ROOT / emulator_target.RECIPES[FID].persistence_template).read_text())["off_inputs"])
+    said = []
+    while not camera.b.failure:
+        try:
+            said += lens.new(lens.MOTOR, lens.LEAVES)
+            camera.b.run(20000)
+        except Exception:
+            break
+    assert str(camera.b.failure["message"]).startswith("supply off:"), camera.b.failure
+    assert [one[1:3] for one in said][-2:] == [(lens.MOTOR, 0x8001), (lens.LEAVES, 1)], said
+    check_card(camera.media.medium())
+    print("PASS  An XF lens works without Fuji's software: aperture by its ring or the light, and it is in the photos' tags")
+
+
+def cold_focus(other=None):
+    """Autofocus on the middle of the live picture with the shutter button, following at C, and the ring at M."""
+    camera = Cold(lens=other or "prime")
+    lens, stills = Mounted(camera), Stills(camera)
+    zoom = other == "xf18-55"           # its focus starts at 200, and it is less exact at its short end
+    camera.advance(900)
+    near = 40 if zoom else 20
+    camera.b.session.set_position("focus_mode_selector", "S")
+    for place in (600, 1500, 1800, 300) if other else (600, 150, 1500, 100, 1800, 1010):
+        lens.scene(place)
+        said, ms = lens.press()
+        print(f"Scene at {place}: {lens.place()} after {ms:.0f} ms", flush=True)
+        assert said == "in focus" and abs(lens.place() - place) <= near and ms < 1200
+        lens.release()
+    lens.check()
+
+    # The ring moves the focus at M only. The lens tells it in steps, or how fast it turns.
+    before = lens.place()
+    lens.native.turn_lens_focus_ring("x_mount_lens", 30)
+    camera.advance(400)
+    assert lens.place() == before
+    camera.b.session.set_position("focus_mode_selector", "M")
+    camera.advance(100)
+    places = []
+    for steps in (30, 30, -30):
+        lens.native.turn_lens_focus_ring("x_mount_lens", steps)
+        camera.advance(500)
+        places.append(lens.place())
+    print(f"By hand from {before}: {places}", flush=True)
+    way = [b - a for a, b in zip([before] + places, places)]
+    assert way[0] * way[1] > 0 > way[1] * way[2], way
+    camera.pin(2, 0)                    # the shutter button does not
+    camera.advance(500)
+    assert lens.place() == places[-1] and lens.noticed() is None
+    camera.pin(2, 1)
+    camera.b.session.set_position("focus_mode_selector", "S")
+    camera.advance(200)
+    lens.check()
+    if other:
+        print(f"PASS  {other} focuses by the picture and by hand")
+        return
+
+    # A photo waits for the focus, also if the button goes down at once.
+    def sharp(number):
+        import numpy
+        middle = numpy.asarray(camera.jpeg(number).convert("L").crop((1948, 1232, 2948, 2032)), float)
+        return float(numpy.abs(numpy.diff(middle)).mean())
+
+    camera.b.session.set_position("focus_mode_selector", "M")
+    lens.scene(1500)
+    stills.taken()
+    stills.saved(1)
+    camera.b.session.set_position("focus_mode_selector", "S")
+    camera.advance(100)
+    camera.b.write_memory(TRACE + 88, bytes(4))
+    start = camera.b.virtual_ticks
+    stills.press(20)
+    camera.advance(3500, lambda: camera.word(TRACE + 88) > 0)
+    print(f"Pressed at once: live view after {(camera.b.virtual_ticks - start) / 12000:.0f} ms, focus {lens.place()}", flush=True)
+    stills.saved(1)
+    found = [sharp(n) for n in (1, 2)]
+    print(f"Contrast of the photos: {found[0]:.2f} beside the focus, {found[1]:.2f} in focus", flush=True)
+    assert abs(lens.place() - 1500) <= near and found[1] > found[0] * 1.3
+
+    # At C the lens follows while the button is down.
+    camera.b.session.set_position("focus_mode_selector", "C")
+    lens.scene(600)
+    assert lens.press()[0] == "in focus"
+    for place in (900, 300, 1700):
+        lens.scene(place, 0)
+        start = camera.b.virtual_ticks
+        camera.advance(3000, lambda: lens.noticed() is None)
+        camera.advance(3000, lambda: lens.noticed() == "in focus")
+        print(f"Followed to {place}: {lens.place()} after {(camera.b.virtual_ticks - start) / 12000:.0f} ms", flush=True)
+        assert abs(lens.place() - place) <= near
+    lens.release()
+    # The button goes up at any moment, or the lens comes off. The next search is as good.
+    camera.b.session.set_position("focus_mode_selector", "S")
+    lens.scene(1500)
+    for ms in (30, 80, 150, 250, 350, 450, 600):
+        camera.pin(2, 0)
+        camera.advance(ms)
+        lens.release()
+    camera.pin(2, 0)
+    camera.advance(200)
+    camera.pin(4, 1)
+    camera.advance(100)
+    assert lens.noticed() is None
+    camera.pin(2, 1)
+    camera.pin(4, 0)
+    camera.advance(1500)
+    lens.scene(700)
+    assert lens.press("cold-focus")[0] == "in focus" and abs(lens.place() - 700) <= near
+    lens.release()
+    # An eye comes or goes meanwhile. The picture has another size then.
+    for near_by, place in ((1, 1500), (0, 300)):
+        lens.scene(place)
+        camera.pin(2, 0)
+        camera.advance(150)
+        lens.native.set_proximity("control_bus0", 0x44, near_by)
+        camera.advance(2500)
+        print(f"Viewfinder {'on' if near_by else 'off'} during the search for {place}: {lens.place()}", flush=True)
+        assert abs(lens.place() - place) <= near
+        camera.pin(2, 1)
+        camera.advance(300)
+    # Nothing to see: the lens goes back, and the photo is taken all the same.
+    camera.b.set_scene_rgb(6, 4, bytes([128]) * 72)
+    camera.advance(600)
+    before = lens.place()
+    said, ms = lens.press("cold-focus-not")
+    assert said == "not in focus" and lens.place() == before, (said, lens.place(), before)
+    camera.pin(3, 0)
+    camera.advance(60)
+    camera.pin(3, 1)
+    camera.pin(2, 1)
+    stills.saved(1)
+    lens.check()
+    print("PASS  Autofocus on the middle of the picture, following, by hand, and a photo in any case")
+
+
 def cold_exfat():
     """An SDXC card's file system. Kaizen stores and shows photos on it, and Fuji's software goes on with the same card."""
     camera = Cold()
@@ -3013,6 +3275,12 @@ if __name__ == "__main__":
             cold_power()
         elif mode == "cold-finder":
             cold_finder()
+        elif mode == "cold-lens":
+            cold_lens()
+        elif mode == "cold-focus":
+            cold_focus()
+        elif mode in ("cold-focus-zoom", "cold-focus-steps"):
+            cold_focus("xf18-55" if mode == "cold-focus-zoom" else "xf27")
         elif mode == "cold-exfat":
             cold_exfat()
         elif mode == "cold-erase":

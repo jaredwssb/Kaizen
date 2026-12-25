@@ -203,7 +203,7 @@ int test_photo(void)
     }
 
     // The tags, with a thumbnail that is a JPEG of its own.
-    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2, 0};
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2, 0, {.aperture = 0}};
     for (unsigned i = 0; i < sizeof preview; i++) preview[i] = (uint8_t)(i % 3 == 0 ? 200 : i % 3 == 1 ? 120 : 40);
     uint8_t *start = kz_photo_exif(file, file + sizeof file, &photo, preview, &encoder, luma[0]);
     assert(start && at(file, 4) == 0xe1ffd8ff && !memcmp(file + 6, "Exif\0\0II*", 10));
@@ -227,11 +227,24 @@ int test_photo(void)
     }
     assert(exif && thumb && tiff + thumb + thumb_bytes <= start);
     assert(at(tiff + exif + 2, 2) == 33434 && at(tiff + at(tiff + exif + 10, 4), 4) == 2744);
-    assert(at(tiff + exif + 14, 2) == 34855 && at(tiff + exif + 22, 2) == 800);
+    assert(at(tiff + exif, 2) == 11 && at(tiff + exif + 14, 2) == 34855 && at(tiff + exif + 22, 2) == 800);
     assert(opened(tiff + thumb, thumb_bytes) && jpeg.width == 160 && jpeg.height == 120);
     memset(shown, 0, sizeof shown);
     assert(kz_jpeg_draw(&jpeg, 0, 0, 0, 160, H, draw, NULL));
     assert(shown[2][80][0] < 8 && abs(shown[60][80][0] - 200) < 4 && abs(shown[60][80][1] - 120) < 4 && abs(shown[60][80][2] - 40) < 4);
+    // And with the lens in them, nothing else moves.
+    struct kz_dng with = photo;
+    with.lens = (struct kz_glass){560, 350, 350, 350, {200, 200}, "XF35mmF2 R WR"};
+    assert(kz_photo_exif(file, file + sizeof file, &with, preview, &encoder, luma[0]) == start);
+    unsigned found = 0;
+    for (unsigned i = 0, last = 0; i < 17; i++) {
+        const uint8_t *tag = tiff + exif + 2 + 12 * i, *value = tiff + at(tag + 8, 4);
+        assert(at(tag, 2) > last);
+        last = at(tag, 2);
+        found += (last == 33437 && at(value, 4) == 560) + (last == 37386 && at(value, 4) == 350) + (last == 41989 && at(tag + 8, 2) == 53) +
+                 (last == 42034 && at(value + 24, 4) == 200) + (last == 42036 && !strcmp((const char *)value, "XF35mmF2 R WR"));
+    }
+    assert(at(tiff + exif, 2) == 17 && found == 5 && opened(tiff + thumb, thumb_bytes));
     assert(!kz_photo_exif(file, file + 1000, &photo, preview, &encoder, luma[0]));
     puts("PASS  Own JPEG: seven looks, noise, too little room, tags, thumbnail and other shapes (host)");
     return 0;

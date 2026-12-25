@@ -1,6 +1,6 @@
 // X-E2 4.11 emulator only. One full sensor readout, taken by Kaizen while both
 // of Fuji's cores are parked, with the electronic or the mechanical shutter. The order of
-// register writes and the exposure steps are Fuji's for each. The lens stays as it is.
+// register writes and the exposure steps are Fuji's for each.
 #include "shutter.h"
 
 enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
@@ -319,7 +319,10 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
     still.time = eighths[speed] ? eighths[speed] : divide(lines * 8 * STILL_CLOCKS, SHUTTER_CLOCKS);
     still.rest = divide((REST_200 * 200 << stops) + iso / 2, iso);
     still.photo = (struct kz_dng){ { lines * STILL_CLOCKS / 100, PIXEL_KHZ * 10 }, (uint16_t)iso, 0,
-                                   { 0, KZ_GREEN, 0 }, u->menu.committed[KZ_LOOK], (uint8_t)stops };
+                                   { 0, KZ_GREEN, 0 }, u->menu.committed[KZ_LOOK], (uint8_t)stops, { .aperture = 0 } };
+#ifdef KZ_XE2_COLD
+    lens_tells(&still.photo.lens);
+#endif
     // What the sensor cannot amplify, the RAW converter has to. A hundredth of a stop is 1 / 144.
     if (still.rest < REST_STILL) {
         for (uint32_t rest = still.rest << 8; rest < REST_STILL << 8; rest += rest / 144) still.photo.boost++;
@@ -537,7 +540,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
             still.state = STILL_READY;
             return true;
         }
-        if (ms - still.pressed < delays[u->menu.committed[KZ_TIMER]] || finder_moves() || !exposure_settled(e, ms)) return true;
+        if (ms - still.pressed < delays[u->menu.committed[KZ_TIMER]] || finder_moves() || lens_busy() || !exposure_settled(e, ms)) return true;
         // Without its shutter, the camera can still take the photos that do not need it.
         still.mechanical = (!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T;
         TRACE(21) = failed = still_begin(u, e);

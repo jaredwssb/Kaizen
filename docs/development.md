@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase` and `cold-finder`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom` and `cold-focus-steps`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -427,7 +427,7 @@ Limits:
 
 - Fuji also saves its own settings and counters to internal flash when it switches off. Kaizen never writes there, so the
   shutter count and what was changed in Fuji's menus since the last start are lost.
-- The tests have no lens. Fuji may have more to do with one, such as parking the focus or opening the aperture.
+- An XF lens is only told that the camera switches off by [Kaizen alone](#an-xf-lens). The resident leaves it as it is.
 - The emulator checks the words and pins but has no panel, sensor or dust. Whether the waits are long enough shows only on the
   camera. A wrong order of supplies could damage parts, so this code is not in the camera build.
 - On the real camera RAM has survived the power switch. The emulated supply goes for good.
@@ -504,6 +504,48 @@ and 0.38 s with Fuji. The LCD's light is back after 0.26 and 0.37 s. The test al
 lets the eye come and go during Q, Setup, Review, the self-timer, a photo, twelve times in a row, after a crash and before the power switch.
 It needs the emulator from the submodule in `mod-source`, which has the eye sensor's input and the viewfinder's panel.
 
+### An XF lens
+
+[`lens.h`](../camera/experiment/lens.h) gives a lens with contacts its supplies, asks it what it is and drives its iris and
+focus, with the pins, words and waits of Fuji's software. What both say to each other and the lens's own data are in
+[`xe2/lens.h`](../camera/xe2/lens.h), and the search for the focus is in [`focus.h`](../camera/focus.h). Both have host tests. A lens without
+contacts, or none, changes nothing.
+
+- **Start.** The lens sends 86 KB about itself, which takes half a second. It is ready 0.55 s after live view. A photo waits for it.
+- **Aperture.** The live picture always has the aperture of the photo. The lens's ring says which. At A Kaizen chooses: with a
+  speed on the dial, the aperture follows the light before the ISO does. If the time is automatic too, what is more than
+  1/60 s needs is shared between both, down to F11 or as far as the shortest time demands. B and T get F8. Small changes of the
+  light do not move it.
+- **Autofocus** is on the middle 240 × 160 points of the live picture, with the first step of the shutter button. The lens moves
+  while every picture is measured, until they get worse again. Then it goes past the best place slowly and
+  settles between the best three. Green says "In focus", orange "Not in focus". The photo is taken in either case, and a press all the way
+  down waits for the search. With the switch at C the search starts again when three pictures in a row are less sharp.
+- **By hand**, with the switch at M, the lens's focus ring moves the motor. Older lenses say how fast it turns, newer ones count steps.
+- **Tags.** JPEG and DNG have aperture, focal length, its equivalent for 35 mm film, the range of both and the lens's name.
+- **Off.** Once the dust is gone the lens hears that the camera switches off, as from Fuji's software, and loses its supplies.
+
+The `cold-lens` test sets F2, F4 and F16 with the ring and compares the light of the photos, lets the light choose, reads the tags, takes the lens off and
+puts it on again, and compares the last words before the camera is off with Fuji's. `cold-focus` places the scene at six distances and
+follows it at C. It also presses all the way at once, lets the button go at seven moments of a search, takes the lens off during one, switches between LCD and viewfinder
+during two, and looks at an even gray. `cold-focus-zoom` and `cold-focus-steps` do the first part with an XF18-55 and with an XF27, whose ring
+counts steps. In the emulator a search takes 0.5 to 0.9 s and ends within 20 units of 1700, most often within 5. Fuji's own autofocus does not
+finish in the emulator, so there is no comparison of the times. The host test searches 16,000 times with noise, soft
+and hard scenes, and slow and fast motors.
+
+These sessions let the image outputs finish a picture 14 ms after its frame starts. The emulator's own value for this camera is 33 ms, longer than a
+frame, and gave only one picture of three.
+
+Limits:
+
+- No lens has been driven by Kaizen but the emulator's. Its speeds, waits, the size of a ring's step and the ring's direction are
+  declared there, not measured. A wrong order of supplies could damage a lens, so this code is not in the camera build.
+- The focus is always in the middle, and there is no magnified picture for focusing by hand.
+- In the dark the iris stays where the photo needs it, so the search has less light than it could.
+- The time does not follow the focal length, and optical stabilization is left to the lens. Its distortion is not corrected.
+- The emulator has no zoom ring, so a change of the zoom has only been checked in the host test of the lens's data.
+
+### Rest between pictures
+
 Between two looks at the buttons and the picture [core 0 sleeps](../camera/experiment/cold.h) until a timer wakes it, once a ms.
 Core 1 sleeps until core 0 has work for it, with the interrupt that Fuji's software uses for the same. During a
 photo core 0 stays awake. In the emulator's live view both cores together need 5,200 instructions per ms, 400 of them for the eye sensor and the panel. They were 574,000 without
@@ -513,7 +555,7 @@ of the dial was lost with its contacts changing every 2 ms.
 Limits:
 
 - The boot ROM only reads FAT, so a card that starts Kaizen has to have FAT32. [exFAT cards](#exfat) work once Kaizen runs.
-- No autofocus or USB. The battery's level is not shown until it is low.
+- No USB. The battery's level is not shown until it is low.
 - The viewfinder's brightness is fixed at the middle of Fuji's eleven steps. The emulator has no panel to look at, only
   its words. Three things to check on the camera: the clock of the wires to the eye sensor, that their state is 0 until
   a byte is over, and the register that says where Kaizen's layer lies.
@@ -821,7 +863,7 @@ Limits:
   for the camera does not look at it and stays on until Kaizen is left.
 - Without the hardware, the JPEG has no noise reduction or sharpening. Neither way corrects the lens.
 - A still that cannot be stored is lost. Kaizen says so on screen until the next press.
-- Aperture and focus stay as live view has them. Kaizen does not drive the lens.
+- Aperture and focus stay as live view has them. Only [Kaizen alone](#an-xf-lens) drives the lens.
 - The mechanical shutter has only run in the emulator. A wrong order could damage a real
   one, so its code is not in the camera build, and a first run on the camera needs its own plan.
 - The receiver tells when a frame begins only with an interrupt, and those are off. Kaizen counts the

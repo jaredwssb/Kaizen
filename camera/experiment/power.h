@@ -142,6 +142,9 @@ static void power_off(struct ui *u, struct exposure *e)
         return;
     }
     still_quiet();
+#ifdef KZ_XE2_COLD
+    lens_leaves(u);
+#endif
     if (STORE->sectors) card_move(c, 0, 0, 0, 0, true);     /* the card may still be busy inside */
     PIN_DRIVE(11, 2, 1);
     serial_send(c, &shoe, (const uint16_t[]){ 1, 2 }, 2);

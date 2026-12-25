@@ -31,7 +31,7 @@ static const uint8_t *tag(const uint8_t *file, unsigned directory, unsigned id)
 int test_dng(void)
 {
     static uint8_t file[KZ_DNG_HEADER], copy[KZ_DNG_HEADER];
-    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 4, 2};
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 4, 2, {.aperture = 0}};
     struct kz_dng read;
     kz_dng_header(file, &photo);
     assert(kz_dng_read(file, &read) && !memcmp(&read, &photo, sizeof read));
@@ -63,6 +63,28 @@ int test_dng(void)
         memcpy(copy, file, sizeof copy);
         copy[places[i]] ^= 0x40;
         assert(!kz_dng_read(copy, &read));
+    }
+    // A lens that says what it is, also with the longest and the shortest name.
+    static const char *names[] = {"XF18-55mmF2.8-4 R LM OIS", "A lens with a name of 32 letters", "X", ""};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        struct kz_dng with = photo;
+        with.lens = (struct kz_glass){560, 350, 180, 550, {280, 400}, ""};
+        strncpy(with.lens.name, names[i], sizeof with.lens.name - 1);
+        kz_dng_header(file, &with);
+        kz_dng_date(file, "2026:12:24 10:30:00");
+        assert(kz_dng_read(file, &read) && !memcmp(&read, &with, sizeof read));
+        const uint8_t *f = file + at(tag(file, exif, 33437), 4), *focal = file + at(tag(file, exif, 37386), 4),
+                      *range = file + at(tag(file, exif, 42034), 4);
+        assert(at(f, 4) == 560 && at(f + 4, 4) == 100 && at(focal, 4) == 350 && at(focal + 4, 4) == 10);
+        assert(at(tag(file, exif, 41989), 2) == 53 && at(range + 8, 4) == 550 && at(range + 28, 4) == 100);
+        assert(!strcmp((char *)file + at(tag(file, exif, 42035), 4), "FUJIFILM"));
+        assert(!strcmp((char *)file + at(tag(file, exif, 42036), 4), names[i]));
+        assert(at(tag(file, exif, 34855), 2) == 800 && at(tag(file, exif, 65000), 2) == 0x204);
+        for (unsigned k = 0; k < sizeof places / sizeof *places; k++) {
+            memcpy(copy, file, sizeof copy);
+            copy[places[k]] ^= 0x40;
+            assert(!kz_dng_read(copy, &read));
+        }
     }
     puts("PASS  DNG directories, crop and round trip (host)");
     return 0;

@@ -79,9 +79,10 @@ Timeless and functional, without belonging to a period or style.
 | Look in the photo | emulator only; its color in the JPEG, its dynamic range and Auto ISO in RAW files too |
 | Live exposure preview | Emulator pixels follow the speed dial and an ISO choice at once. Physical behavior remains unverified. |
 | ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings. Auto takes its lowest and highest ISO from the look. |
-| Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
+| Aperture | Kaizen alone in the emulator: from an XF lens's ring, or chosen by Kaizen at A, and shown after the speed. The live picture always has it. Lenses without contacts: seen in the picture, never as a number. |
 | Battery | emulator only, where Kaizen started the camera: "Battery low" in orange once a minute, and off before it is empty. Its level is never shown. |
-| Focus and photos left | not known to Kaizen yet, so not shown |
+| Focus | Kaizen alone in the emulator, with the camera's S, C and M switch and no setting: a half-press focuses on the middle. "In focus" in green or "Not in focus" in orange stands above the settings until the button is up. The photo is taken in either case. |
+| Photos left | not shown |
 | DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look and is automatic; it starts from Fuji's last measurement, or from Kaizen's own where Kaizen started the camera |
 | Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, is the standard in the emulator, with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
@@ -128,4 +129,4 @@ ones of Fuji's Auto ISO that was used last, and over Fuji's dynamic range.
 3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. Look, ISO, timer, files and brightness are kept on the card and survive the power switch, without Fuji. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame and stores it as JPEG, DNG or both. Kaizen drives the mechanical shutter itself. At T one press opens it and the next one closes it, and the seconds so far stand in the place of the speed. Live view is back 0.14 s after a short exposure and the next photo can follow at once. Fuji's image hardware makes the JPEG, and Kaizen itself puts it on the card, 0.8 s after the press. "Saving" stands above the settings until everything is on the card. In its place an orange line says when a photo was not taken or not saved, until the next press. Next: on the camera.
-6. **Kaizen alone.** In the emulator Kaizen starts the camera itself and none of Fuji's software runs. It stores photos on SDXC cards too, but only starts from a card with FAT32, because the boot ROM reads nothing else. Its cores sleep while nothing happens, and Setup can erase the card. An eye at the viewfinder switches it on and the LCD off, without a setting. Next: lenses with autofocus.
+6. **Kaizen alone.** In the emulator Kaizen starts the camera itself and none of Fuji's software runs. It stores photos on SDXC cards too, but only starts from a card with FAT32, because the boot ROM reads nothing else. Its cores sleep while nothing happens, and Setup can erase the card. An eye at the viewfinder switches it on and the LCD off, without a setting. XF lenses have aperture and autofocus. Next: on the camera.

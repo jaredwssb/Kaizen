@@ -93,7 +93,7 @@ static void shooting_line(void)
     for (int speed = 1; speed < KZ_SPEED_COUNT; speed++)
         for (int thirds = -9; thirds <= 9; thirds++) {
             memcpy(before, reference, sizeof before);
-            dials = (struct kz_dials){(uint8_t)speed, (int8_t)thirds};
+            dials = (struct kz_dials){.speed = (uint8_t)speed, .compensation = (int8_t)thirds};
             check_frame(&m);
             assert(strip.count == 1 && memcmp(before, reference, sizeof before));
         }
@@ -139,6 +139,22 @@ static void shooting_line(void)
                 assert((x >= KZ_MARGIN && x < KZ_CELL_X && y >= 112) || at(x, y) == before[y * KZ_STRIP_W + x]);
     }
     strip.seconds = 0;
+    check_frame(&m);
+    assert(strip.count == 1 && !memcmp(before, reference, sizeof before));
+    // An aperture takes the next column. The speed and the look stay where they are, and the timer never reaches the look.
+    static const uint16_t apertures[] = {95, 120, 140, 560, 640, 710, 1000, 2200};
+    static uint32_t last[KZ_STRIP_W * KZ_STRIP_H];
+    memcpy(last, before, sizeof last);
+    for (int i = 0; i < 8; i++) {
+        dials.aperture = apertures[i];
+        check_frame(&m);
+        assert(strip.count == 1 && memcmp(last, reference, sizeof last));
+        memcpy(last, reference, sizeof last);
+        for (int y = 0; y < KZ_STRIP_H; y++)
+            for (int x = 0; x < KZ_STRIP_W; x++)
+                assert((x >= KZ_CELL_X && x < KZ_CELL_X + 5 * KZ_CELL_STEP && y >= 112) || at(x, y) == before[y * KZ_STRIP_W + x]);
+    }
+    dials.aperture = 0;
     check_frame(&m);
     assert(strip.count == 1 && !memcmp(before, reference, sizeof before));
     strip.notice = KZ_NOTICE_COUNT;

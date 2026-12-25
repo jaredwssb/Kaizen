@@ -31,6 +31,7 @@ enum { KZ_SPEED_UNKNOWN, KZ_SPEED_B, KZ_SPEED_T, KZ_SPEED_4, KZ_SPEED_8, KZ_SPEE
 struct kz_dials {
     uint8_t speed;
     int8_t compensation; // Thirds of a stop, -9 to 9.
+    uint16_t aperture; // 100 times the F-number.
 };
 
 struct kz_rect {
@@ -40,7 +41,7 @@ struct kz_rect {
 // One zero-initialized cache per surface. Reset when replacing the pixels or
 // thumbnails. On return, dirty[0..count) covers all writes for this update.
 enum { KZ_DIRTY_MOST = 5 };
-enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_RAW_NOT_SAVED, KZ_BATTERY_LOW, KZ_NOT_ERASED, KZ_NOTICE_COUNT };
+enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_RAW_NOT_SAVED, KZ_BATTERY_LOW, KZ_NOT_ERASED, KZ_NOT_IN_FOCUS, KZ_IN_FOCUS, KZ_NOTICE_COUNT };
 enum { KZ_ERASING = 255 };
 struct kz_strip {
     uint8_t notice; // Set by the caller. Shown above the shooting line.
