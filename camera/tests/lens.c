@@ -86,7 +86,7 @@ static int search(struct focus *f, const struct bench *b, double *at, double bes
     enum { START_MS = 15 };
     double to = *at, speed = 0, was = *at;
     bool moves = false;
-    int wait = 0, ms = 0;
+    int wait = 0, ms = 0, order = 0;
     focus_begin(f, (int)*at, b->first, b->last, b->scan);
     for (; f->state != FOCUS_OVER; ms++) {
         assert(ms < 5000);
@@ -94,14 +94,18 @@ static int search(struct focus *f, const struct bench *b, double *at, double bes
             focus_picture(f, (int)was, sharpness(b, was, best));
             was = *at;
         }
-        if (f->go.now) {
+        // An order takes some time to get to the lens, which can arrive meanwhile where it was to go before.
+        if (!f->go.now) order = rand() % 9;
+        else if (!order--) {
             f->go.now = false;
             to = f->go.to;
             assert(to >= b->first && to <= b->last);
             speed = f->go.speed ? f->go.speed : b->fastest;
             moves = true;
             wait = START_MS;
-        } else if (moves && wait) wait--;
+            continue;
+        }
+        if (moves && wait) wait--;
         else if (moves) {
             double step = speed / 1000;
             if (*at < to) *at = *at + step > to ? to : *at + step;
@@ -142,7 +146,11 @@ static void searches(void)
     struct bench flat = benches[1];
     flat.flat = true;
     double at = 700;
-    assert(search(&f, &flat, &at, 0) < 2500 && !f.found && at == 700);
+    for (unsigned n = 0; n < 2000; n++) {
+        at = 100 + rand() % 1701;
+        double before = at;
+        assert(search(&f, &flat, &at, 0) < 2500 && !f.found && at == before);
+    }
     // Followed: three pictures in a row have to be worse.
     at = 700;
     search(&f, benches, &at, 900);

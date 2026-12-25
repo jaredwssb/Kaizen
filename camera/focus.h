@@ -105,6 +105,7 @@ static inline void focus_passed(struct focus *f, bool end)
         f->turned = true;
         focus_go(f, FOCUS_LOOKS, f->end == f->first ? f->last : f->first, f->scan);
         f->most = 0;
+        f->skip = 2;
     } else if (!focus_differs(f)) focus_fails(f);
     else focus_closely(f);
 }
@@ -112,7 +113,11 @@ static inline void focus_passed(struct focus *f, bool end)
 static inline void focus_picture(struct focus *f, int at, uint32_t sharp)
 {
     if (f->go.now) return;                              // the lens is still on its way to something else
-    if (f->skip && f->skip--) return;                   // taken before the lens was at rest
+    if (f->skip) {                                      // taken before the lens was at rest, or turned
+        f->skip--;
+        if (f->state == FOCUS_LOOKS && sharp < f->least) f->least = sharp;
+        return;
+    }
     if (f->state == FOCUS_CHECKS) {
         f->kept = sharp;
         f->found = sharp >= f->most / 5 * 4;
@@ -132,11 +137,15 @@ static inline void focus_picture(struct focus *f, int at, uint32_t sharp)
     else if (f->ends && !--f->ends) focus_passed(f, true);
 }
 
-// The lens is where it was to go.
+// The lens is where it was to go. If it just has not heard yet of another place, that does not count.
 static inline void focus_rests(struct focus *f)
 {
+    if (f->go.now) return;
     switch (f->state) {
-    case FOCUS_LOOKS: focus_passed(f, true); break;
+    case FOCUS_LOOKS:
+        if (f->count > 1) focus_passed(f, true);
+        else f->ends = 2;                               // it was near the end already
+        break;
     case FOCUS_CLOSELY: f->ends = 2; break;
     case FOCUS_NEARS:
         focus_go(f, FOCUS_CLOSELY, f->past, f->scan / 4);
