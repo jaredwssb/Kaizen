@@ -102,6 +102,7 @@ help:
 	@echo "make capture-run      Develop seven TIFFs on ARM without Fuji firmware"
 	@echo "make review-run       Verify Review and Setup on the emulated ARM CPU"
 	@echo "make card-run         ARM FAT32, JPEG and preference checks with mtools"
+	@echo "make first-start      Build the careful versions for the first starts on a camera"
 	@echo "make verify-firmware  Check FIRMWARE=path against the catalog, read only"
 	@echo "make clean            Remove only build/kaizen"
 
@@ -130,7 +131,8 @@ card-run: $(OUT)/arm/card.elf
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
 SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness settings restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers electronic burst-low burst-high \
-	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-burst still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-long cold-burst cold-fast cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-prepare cold-finder cold-lens cold-focus cold-focus-zoom cold-focus-steps
+	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-burst still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-long cold-burst cold-fast cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-prepare cold-finder cold-lens cold-focus cold-focus-zoom cold-focus-steps \
+	cold-first cold-ram cold-broken cold-retry
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)
@@ -147,7 +149,7 @@ first-start:
 	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 -DKZ_MAY=2 camera/experiment/cold.c $(FIRST)/2-photos/FM_EXR2.BIN
 	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 -DKZ_MAY=3 camera/experiment/cold.c $(FIRST)/3-shutter/FM_EXR2.BIN
 
-session-run: session-build
+session-run: session-build first-start
 	cd "$(REFERENCE_ROOT)" && .venv/bin/python -B "$(CURDIR)/camera/experiment/session.py" $(SESSION_MODES)
 
 .PHONY: capture-run
