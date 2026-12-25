@@ -137,7 +137,7 @@ static void start(uint32_t last)
 
 static struct kz_settings wish(unsigned i)
 {
-    return (struct kz_settings){ { (uint8_t)(i % 7), (uint8_t)(i / 7 % 7), (uint8_t)(i % 3) }, { (uint8_t)((i + 1) % 3), (int8_t)(i % 5) - 2 } };
+    return (struct kz_settings){ { (uint8_t)(i % 7), (uint8_t)(i / 7 % 7), (uint8_t)(i % 3) }, { (uint8_t)((i + 1) % 3), (int8_t)(i % 5) - 2 }, 0 };
 }
 
 // What Kaizen remembers, next to photos. Returns how many cards were pulled out.
@@ -149,7 +149,7 @@ static unsigned settings(void)
     unsigned cut = 0;
     format(false, 65000);
     start(0);
-    assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1 }, { 2, 2 } }) && !writes);
+    assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1 }, { 2, 2 }, 0 }) && !writes);
     for (unsigned i = 0; i < 300; i++) {
         s = wish(i);
         writes = 0;
@@ -424,6 +424,113 @@ static unsigned ex_test(const uint8_t *data, uint32_t bytes)
     return cut;
 }
 
+// Everything goes but what Kaizen starts from, its settings and the card's name. Returns how many cards were pulled out
+// meanwhile. `far` is a root of two clusters with these files in the second one, among many others and with long names.
+static bool still_there(bool ex, const uint8_t *data, uint32_t bytes)
+{
+    bool found = false;
+    for (unsigned i = 0; i < files && i < 64; i++)
+        found |= !strncmp(names[i], ex ? "FM_EXR2.BIN" : "FM_EXR2 BIN", 11) && sizes[i] == bytes && (ex ? ex_holds(i, data) : holds(i, data));
+    return found;
+}
+static unsigned erase_card(bool ex, bool far, const uint8_t *data, uint32_t bytes, unsigned long most, bool *done)
+{
+    static uint8_t name[12];
+    struct kz_settings keep = wish(12), seen = { 0 };
+    uint32_t n, second = ex ? 1400 : 60000;
+    if (ex) ex_format(true); else format(true, 65000);
+    uint8_t *root = ex ? ex_cluster(EX_ROOT) : cluster(2), *to = root + (ex ? 192 : 64);
+    if (far) {
+        for (unsigned i = 0; to < root + (ex ? EX_SIZE : SPC * 512); i++, to += ex ? 128 : 32) {
+            snprintf((char *)name, sizeof name, "OTHER%03uTXT", i);
+            if (ex) ex_set(to, "A rather long name.txt", 0x20, 1, 0, 0);
+            else {
+                memcpy(to, name, 11);
+                set(to + 26, 2, 1000 + i);
+                set(to + 28, 4, 100);
+                link_both(1000 + i, 0x0fffffff);
+            }
+            if (ex && to + 256 > root + EX_SIZE) {
+                to[128] = to[160] = 5;
+                break;
+            }
+        }
+        if (ex) ex_take(second), set(ex_link(EX_ROOT), 4, second), set(ex_link(second), 4, 0xffffffff);
+        else link_both(2, second), link_both(second, 0x0fffffff);
+        to = ex ? ex_cluster(second) : cluster(second);
+        if (!ex) {
+            memcpy(to, "Af\0m\0_\0e\0x\0\x0f\0", 13);
+            to += 32;
+        }
+    }
+    // The file that the camera starts from, in pieces.
+    uint32_t size = ex ? EX_SIZE : SPC * 512, first = 300, c = first;
+    for (uint32_t at_byte = 0; at_byte < bytes; at_byte += size) {
+        bool more = at_byte + size < bytes;
+        uint32_t next = c + (at_byte / size % 5 == 4 ? 7 : 1);
+        memcpy(ex ? ex_cluster(c) : cluster(c), data + at_byte, more ? size : bytes - at_byte);
+        if (ex) ex_take(c), set(ex_link(c), 4, more ? next : 0xffffffff);
+        else link_both(c, more ? next : 0x0fffffff);
+        c = next;
+    }
+    if (ex) ex_set(to, "FM_EXR2.BIN", 0x20, 1, first, bytes);
+    else {
+        memcpy(to, "FM_EXR2 BIN ", 12);
+        set(to + 26, 2, first);
+        set(to + 28, 4, bytes);
+    }
+    start(0);
+    keep.last = 4321;
+    assert(kz_keep(&w, &keep) == KZ_WRITTEN);
+    for (unsigned i = 0; i < 8; i++)
+        assert(kz_write_begin(&w, &n) == KZ_WRITTEN && kz_write_file(&w, n, "JPG", data + i, 20000) == KZ_WRITTEN);
+    // The check for exFAT does not know that the root can have a second cluster.
+    assert((ex ? ex_check() == far : !check()) && still_there(ex, data, bytes) && files > 9);
+    start(0);
+    allowed = most;
+    *done = kz_erase(&w) == KZ_WRITTEN;
+    unsigned long wrote = writes;
+    // In the middle there can be two entries for the same file, when it was not in the first sector. No reader minds.
+    if (!far) {
+        unsigned loose = ex ? ex_check() : check();
+        assert(still_there(ex, data, bytes) && (!*done || (!loose && files == 2)));
+    }
+    allowed = ~0ul;
+    assert(kz_erase(&w) == KZ_WRITTEN);
+    assert(!(ex ? ex_check() : check()) && files == 2 && still_there(ex, data, bytes) && w.last == 8);
+    assert(kz_recall(&w, &seen) && kz_same_settings(&seen, &keep) && seen.last == 4321);
+    if (!ex) assert(used == 1 + 1 + (bytes + size - 1) / size && at(card + (PART + 1) * 512 + 488, 4) == CLUSTERS - used &&
+                    !memcmp(cluster(2), "KAIZEN     \x08", 12) && at(link_of(0, 0), 4) == 0x0ffffff8 && at(link_of(1, 1), 4) == 0x0fffffff);
+    else assert(ex_cluster(EX_ROOT)[0] == 0x83 && ex_cluster(EX_ROOT)[32] == 0x81 && ex_cluster(EX_ROOT)[64] == 0x82);
+    // And photos again, with the numbers going on.
+    assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 9 && w.folder == 100 && kz_write_file(&w, n, "DNG", data, 50000) == KZ_WRITTEN);
+    assert(!(ex ? ex_check() : check()) && files == 3 && still_there(ex, data, bytes));
+    return (unsigned)wrote;
+}
+static unsigned erase_test(const uint8_t *data)
+{
+    unsigned cut = 0;
+    for (unsigned kind = 0; kind < 4; kind++) {
+        bool done;
+        unsigned all = erase_card(kind & 1, kind & 2, data, 125453, ~0ul, &done);
+        assert(done);
+        for (unsigned most = 0; most < all; most += most < 60 || most + 40 > all ? 1 : 29, cut++) {
+            erase_card(kind & 1, kind & 2, data, 125453, most, &done);
+            assert(!done);
+        }
+    }
+    // A start file that leads nowhere, or no file system: nothing is touched.
+    format(true, 65000);
+    memcpy(cluster(2) + 64, "FM_EXR2 BIN ", 12);
+    set(cluster(2) + 64 + 26, 2, 700);
+    set(cluster(2) + 64 + 28, 4, 9000);
+    start(0);
+    assert(kz_erase(&w) == KZ_CARD_LOST && !writes);
+    memset(card + PART * 512, 0, 512);
+    assert(kz_erase(&w) == KZ_CARD_LOST && !writes);
+    return cut;
+}
+
 int test_write(void)
 {
     enum { BYTES = 300000 };
@@ -510,7 +617,7 @@ int test_write(void)
         cut += !done;
     }
     cut += settings();
-    unsigned ex = ex_test(data, BYTES);
+    unsigned ex = ex_test(data, BYTES), erased = erase_test(data);
     // A FAT that leads nowhere is not followed.
     format(true, 0xffffffff);
     link_both(3, 3);
@@ -519,6 +626,7 @@ int test_write(void)
     assert(kz_write_begin(&w, &n) == KZ_CARD_LOST && !writes);
     free(card);
     printf("PASS  Card writer: folders, numbers, pieces, settings, a full card, and %u cards pulled out while writing (host)\n"
-           "PASS  exFAT: the same, folders that are full, Review, and %u cards pulled out (host)\n", cut, ex);
+           "PASS  exFAT: the same, folders that are full, Review, and %u cards pulled out (host)\n"
+           "PASS  Erasing a card but for what Kaizen starts from, and %u cards pulled out meanwhile (host)\n", cut, ex, erased);
     return 0;
 }

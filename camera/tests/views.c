@@ -89,6 +89,37 @@ int test_views(void)
         v.view = (enum kz_view)i;
         assert(!kz_navigate(&v, &m, KZ_SHUTTER_FULL, 0) && v.view == KZ_LIVE);
     }
+    // To erase the card takes a turn on its line and then OK. Everything else leaves it alone.
+#define TO_FORMAT() (v.view == KZ_LIVE ? (void)0 : (void)kz_navigate(&v, &m, KZ_SHUTTER_HALF, 0)); PRESS(MENU_OK); PRESS(DOWN); PRESS(DOWN)
+    TO_FORMAT();
+    PRESS(DIAL_RIGHT);
+    assert(v.line == KZ_SET_FORMAT && !v.erase);        // this Kaizen cannot
+    v.erases = true;
+    PRESS(MENU_OK);
+    assert(v.view == KZ_LIVE && !v.erase_now);
+    TO_FORMAT();
+    PRESS(DIAL_RIGHT);
+    assert(v.erase && kz_draw_view(&v, &out));
+    PRESS(DIAL_LEFT);
+    PRESS(MENU_OK);
+    assert(!v.erase_now);
+    TO_FORMAT();
+    PRESS(DIAL_RIGHT);
+    PRESS(UP);
+    PRESS(MENU_OK);
+    assert(v.view == KZ_LIVE && !v.erase && !v.erase_now);
+    TO_FORMAT();
+    PRESS(DIAL_RIGHT);
+    PRESS(DISP_BACK);
+    assert(v.view == KZ_LIVE && !v.erase && !v.erase_now);
+    TO_FORMAT();
+    PRESS(DIAL_RIGHT);
+    assert(!kz_navigate(&v, &m, KZ_SHUTTER_HALF, 0) && !v.erase && !v.erase_now);
+    TO_FORMAT();
+    PRESS(DIAL_RIGHT);
+    PRESS(DIAL_PRESS);
+    assert(v.view == KZ_LIVE && !v.erase && v.erase_now);
+    v.erase_now = false;
     assert(kz_menu_press(&m, KZ_QUICK_MENU));
     assert(!kz_navigate(&v, &m, KZ_MENU_OK, 0) && v.view == KZ_LIVE);
     v.view = KZ_GRID;

@@ -123,7 +123,7 @@ class Camera:
         self.advance(60)
 
     def names(self):
-        return re.findall(r"[\w.]+\.\w+", json.dumps(self.media.medium().tree()))
+        return list(dict.fromkeys(re.findall(r"[\w.]+\.\w+", json.dumps(self.media.medium().tree()))))
 
     def launch(self, *, electronic=False, slowest=0):
         assert self.word(0xf9ecf4) == 0xeaffff23
@@ -2086,6 +2086,73 @@ def cold_exfat():
     print("PASS  Photos and settings on an exFAT card, by Kaizen alone and next to Fuji's software")
 
 
+def cold_erase():
+    """The card is empty after two deliberate steps in Setup. It still starts Kaizen, and the numbers go on."""
+    def erase(camera, turn=1):
+        camera.key(100)
+        for key in (400, 400):
+            camera.key(key, 8)
+        camera.dial(turn)
+        camera.advance(200)
+        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR").convert("RGB").save(OUT / f"cold-erase-{turn > 0}.png")
+        camera.key(100)
+        assert not camera.word(TRACE)
+
+    camera = Cold()
+    program = camera.media.medium().read("FM_EXR2.BIN")
+    camera.setup("both")
+    stills = Stills(camera)
+    stills.take(1, ("JPG", "DNG"))
+    stills.take(2, ("JPG", "DNG"))
+    erase(camera, -1)
+    camera.advance(500)
+    assert "DSCF0002.DNG" in camera.names()
+    start = camera.b.virtual_ticks
+    erase(camera)
+    camera.advance(3000, lambda: camera.names() == ["FM_EXR2.BIN", "KAIZEN.SET"])
+    print(f"Empty {(camera.b.virtual_ticks - start) / 12000:.0f} ms after Setup was opened", flush=True)
+    camera.advance(300)
+    assert camera.media.medium().read("FM_EXR2.BIN") == program and camera.kept()[3] == 2 and not camera.noticed()
+    check_card(camera.media.medium())
+    camera.key(890, 6)
+    camera.screen(1, "cold-erase", 0)
+    camera.key(650)
+    # A photo that is not on the card yet is stored there afterwards. Without the hardware its JPEG takes seconds.
+    stills.hardware(1)
+    stills.taken()
+    erase(camera)
+    stills.saved(2)
+    stills.hardware(0)
+    assert camera.names() == ["DSCF0003.DNG", "DSCF0003.JPG", "FM_EXR2.BIN", "KAIZEN.SET"], camera.names()
+    erase(camera)
+    camera.advance(3000, lambda: len(camera.names()) == 2)
+    power_off(camera)
+    check_card(camera.media.medium())
+
+    again = Cold(camera)
+    stills = Stills(again)
+    stills.take(4, ("JPG", "DNG"))
+    check_card(again.media.medium())
+    again.card(False)
+    again.b.native.card_insert(again.media.name, exfat({"NOTES.TXT": b"Somebody's"}), False, False)
+    again.media = Exfat.for_board(again.b)
+    again.card(True)
+    stills.take(5, ("JPG", "DNG"))
+    erase(again)
+    again.advance(2000)
+    assert again.names() == ["KAIZEN.SET"], again.names()
+    stills.take(6, ("JPG", "DNG"))
+    assert again.names() == ["DSCF0006.DNG", "DSCF0006.JPG", "KAIZEN.SET"], again.names()
+
+    locked = Cold(locked=True)
+    before = locked.media.state()["revision"]
+    erase(locked)
+    locked.advance(500)
+    assert locked.noticed("cold-erase-locked") and locked.media.state()["revision"] == before
+    print("PASS  Erasing the card takes two steps, leaves what starts Kaizen, and photos still to come are safe")
+
+
 def cold_flash():
     """Flash with bad blocks, and the factory's data the way a used camera has them: in one record of 33 blocks
     that lie anywhere. The virtual camera has only its short copy."""
@@ -2715,6 +2782,8 @@ if __name__ == "__main__":
             cold_power()
         elif mode == "cold-exfat":
             cold_exfat()
+        elif mode == "cold-erase":
+            cold_erase()
         elif mode == "cold-flash":
             cold_flash()
         elif mode == "still-press":

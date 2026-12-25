@@ -22,6 +22,7 @@ static struct store {
     uint32_t notice;                // enum kz_notice, for core 0
     uint8_t date[6];                // when Kaizen's clock was 0
     uint32_t asked, answered;       // to keep the settings, by core 0 and by core 1
+    uint32_t erase, erased;         // and to erase the card
     uint32_t recalled;              // RECALL_NOT_YET until core 1 has looked for them
     struct kz_settings settings;    // to keep, or as they were on the card
 } __attribute__((aligned(32))) store_memory;
@@ -172,9 +173,27 @@ static bool store_settings(void)
     if (asked == STORE->answered || STORE->leave) return false;
     STORE->storing = 1;
     store_open(&c, STORE->date);
+    s.last = (uint16_t)writer.last;
     if (!STORE->locked) kz_keep(&writer, &s);
     STORE->storing = 0;
     STORE->answered = asked;
+    barrier();
+    return true;
+}
+
+// Photos that are still in RAM are not meant. They go on the empty card.
+static bool store_erase(void)
+{
+    uint32_t asked = STORE->erase;
+    struct clock c = start_clock(SHOTS->per_ms);
+    if (asked == STORE->erased || STORE->leave) return false;
+    STORE->storing = 1;
+    store_open(&c, STORE->date);
+    if (STORE->locked || kz_erase(&writer)) STORE->notice = KZ_NOT_ERASED;
+    else STORE->answered--;                 // the last number goes into the settings
+    STORE->last = writer.last;
+    STORE->storing = 0;
+    STORE->erased = asked;
     barrier();
     return true;
 }
@@ -188,6 +207,7 @@ static void store_recall(void)
     store_open(&c, STORE->date);
     bool found = kz_recall(&writer, &s);
     if (found) STORE->settings = s;
+    if (found && s.last > STORE->last) STORE->last = s.last;
     STORE->recalled = found ? RECALL_DONE : RECALL_NOTHING;
     develop_flush();
 }
@@ -241,12 +261,12 @@ static bool store_next(void)
 static void develop_work(void)
 {
     develop_flush();
-    while (!SHOTS->stop && (develop_next() || store_settings() || store_next())) {}
+    while (!SHOTS->stop && (develop_next() || store_erase() || store_settings() || store_next())) {}
     develop_flush();
 }
 
 static bool develop_busy(void) { return SECOND->work != 0; }
-static bool store_waits(void) { return shot_count() || STORE->asked != STORE->answered; }
+static bool store_waits(void) { return shot_count() || STORE->asked != STORE->answered || STORE->erase != STORE->erased; }
 
 static void develop_begin(uint32_t per_ms, void (*work)(void))
 {

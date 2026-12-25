@@ -126,6 +126,11 @@ static void cold_step(struct ui *u)
         u->shutter = false;
         ui_live(u);
     }
+    if (u->views.erase_now) {
+        u->views.erase_now = false;
+        STORE->erase++;
+        barrier();
+    }
     card_watch(u);
     power_watch(u);
     balance_step(&u->look, tick(u->clock));

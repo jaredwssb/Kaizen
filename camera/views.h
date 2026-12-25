@@ -20,6 +20,8 @@ struct kz_views {
     uint16_t index, count; // Newest first. Stable for one Review session.
     uint8_t line; // Of Setup, enum kz_setup.
     struct kz_preferences kept, trial;
+    bool erases;            // Set by the caller: this Kaizen can erase the card.
+    bool erase, erase_now;  // On trial in Setup, and kept. The caller takes back the second when it starts.
 };
 
 // Call before the Q menu. False passes the control through, including both shutter stages.

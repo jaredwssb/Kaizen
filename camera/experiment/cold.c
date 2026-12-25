@@ -67,6 +67,7 @@ __attribute__((used)) void cold_main(void)
     if (STORE->recalled == RECALL_DONE) kept_look = STORE->settings.choice[KZ_LOOK];
     STATE->ui = ui_start(&ui, &now, kept_look);
     if (STATE->ui) settings_use(&ui);
+    ui.views.erases = true;
     exposure_start(&exposure);
     STATE->trouble = exposure.trouble;
     BACKLIGHT = backlight(&ui);

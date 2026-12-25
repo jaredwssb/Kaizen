@@ -31,6 +31,7 @@ uint32_t kz_settings_read(const uint8_t *records, struct kz_settings *s)
         if (*from < kz_row_count(i)) s->choice[i] = *from;
     if (from[0] <= 2) s->setup.files = from[0];
     if (from[1] <= 4) s->setup.brightness = (int8_t)(from[1] - 2);
+    s->last = (uint16_t)(from[2] | from[3] << 8);
     return b > a ? b : a;
 }
 
@@ -42,6 +43,8 @@ void kz_settings_write(uint8_t *record, const struct kz_settings *s, uint32_t co
     uint8_t *to = record + CHOICES;
     for (unsigned i = 0; i < KZ_ROWS; i++) *to++ = s->choice[i];
     *to++ = s->setup.files;
-    *to = (uint8_t)(s->setup.brightness + 2);
+    *to++ = (uint8_t)(s->setup.brightness + 2);
+    *to++ = (uint8_t)s->last;
+    *to = (uint8_t)(s->last >> 8);
     record_put(record + SUM, record_sum(record));
 }

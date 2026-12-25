@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power` and `cold-exfat`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat` and `cold-erase`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -356,6 +356,8 @@ first and a later change. The old or the new settings were always there, and nev
 and starts a new board with other values in Fuji's memory. The next photo then has the ISO,
 timer and files from the card.
 
+The records also have the number of the last photo, so an empty card does not start at 1 again.
+
 Limits: another card has its own settings. A computer that formats the card removes them. The
 camera build does not have this yet, since it writes nothing to the card.
 
@@ -376,6 +378,31 @@ The host test pulls the card at 216 moments. macOS checked a virtual 64 GB card 
 `cold-exfat` test Kaizen alone gets such a card while the camera is on. Then the same card is in the camera for a start with Fuji's
 software, which reads it and goes on with the next number, and so does Kaizen next to it. macOS checks the card there too.
 Only an emulated X-E2 has done this so far.
+
+### Erasing the card
+
+"Format card" in Setup says "Keep photos". The dial changes that to "Erase all", in orange, and OK does it. Another line,
+BACK or the shutter button leaves the photos alone. Only a Kaizen that has started the camera offers this.
+
+`kz_erase` in the [card writer](../camera/media/write.c) does not make a new file system. A new one would take `FM_EXR2.BIN` with it, and the
+next start would be Fuji's. The start file, Kaizen's settings and the card's name stay in their places:
+
+1. The first sector of the root gets their entries, while the old ones after it still count.
+2. The rest of the root goes, from its end on.
+3. The clusters of everything else are free, in both copies of the FAT or in exFAT's map.
+
+Photos that are still in RAM are stored afterwards, and their numbers go on. "Erasing card" stands where "Saving" does. If the
+card is locked or cannot be read, nothing changes, and "Card not erased" says so.
+
+The host test pulls the card at 244 moments, on FAT32 and exFAT, with the start file in pieces, and in a root of two clusters with
+long names. The start file was whole each time, and a second attempt left a clean card. The `cold-erase` test does it in
+the emulator, stores a photo that was waiting, and starts the camera again from the empty card. macOS finds no errors.
+
+Limits:
+
+- A card without a file system cannot be prepared for use. That needs a computer, or Fuji's software.
+- The card is not told that its blocks are free. SD cards write faster after the command for that.
+- No real card has been erased by it. FAT32 on 32 GB needs 8 MB of writing, so it takes a second or more there.
 
 ### Switching off
 

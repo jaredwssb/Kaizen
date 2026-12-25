@@ -8,8 +8,10 @@
 struct kz_settings {
     uint8_t choice[KZ_ROWS];
     struct kz_preferences setup;
+    uint16_t last;                  // photo's number, so that an empty card does not start at 1 again
 };
 enum { KZ_RECORD = 512, KZ_RECORDS = 2 };
+// The choices only.
 static inline bool kz_same_settings(const struct kz_settings *a, const struct kz_settings *b)
 {
     for (unsigned i = 0; i < KZ_ROWS; i++)

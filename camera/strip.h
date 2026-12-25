@@ -40,10 +40,11 @@ struct kz_rect {
 // One zero-initialized cache per surface. Reset when replacing the pixels or
 // thumbnails. On return, dirty[0..count) covers all writes for this update.
 enum { KZ_DIRTY_MOST = 5 };
-enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_RAW_NOT_SAVED, KZ_BATTERY_LOW, KZ_NOTICE_COUNT };
+enum kz_notice { KZ_NO_NOTICE, KZ_NOT_TAKEN, KZ_NOT_SAVED, KZ_RAW_NOT_SAVED, KZ_BATTERY_LOW, KZ_NOT_ERASED, KZ_NOTICE_COUNT };
+enum { KZ_ERASING = 255 };
 struct kz_strip {
     uint8_t notice; // Set by the caller. Shown above the shooting line.
-    uint8_t saving; // Also set by the caller: how many photos are not on the card yet.
+    uint8_t saving; // Also set by the caller: how many photos are not on the card yet, or KZ_ERASING.
     uint16_t seconds; // And this: how long the shutter has been open. Takes the place of the speed.
     struct kz_rect dirty[KZ_DIRTY_MOST];
     uint32_t writes; // Includes overdraw.

@@ -15,6 +15,7 @@ bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control
     if (key == KZ_SHUTTER_HALF || key == KZ_SHUTTER_FULL) {
         v->view = KZ_LIVE;
         v->trial = v->kept;
+        v->erase = false;
         return false;
     }
     switch (v->view) {
@@ -33,14 +34,20 @@ bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control
     case KZ_SETUP:
         if (key == KZ_DISP_BACK) {
             v->trial = v->kept;
+            v->erase = false;
             v->view = KZ_LIVE;
         } else if (ok && v->line == KZ_SET_ABOUT) {
             v->view = KZ_INFO;
-        } else if (ok && v->line < KZ_SET_FORMAT) {
+        } else if (ok && v->line < KZ_SET_FORMAT + v->erases) {
             v->kept = v->trial;
+            v->erase_now |= v->erase;
+            v->erase = false;
             v->view = KZ_LIVE;
-        } else if (vertical) {
+        } else if (vertical) {      // away from its line, the card is safe
             v->line = (uint8_t)step(v->line, vertical, 0, KZ_SET_LINES - 1);
+            v->erase = false;
+        } else if (v->line == KZ_SET_FORMAT) {
+            if (turn) v->erase = v->erases && turn > 0;
         } else if (v->line == KZ_SET_FILES) {
             v->trial.files = (uint8_t)step(v->trial.files, turn, 0, 2);
         } else if (v->line == KZ_SET_BRIGHTNESS) {

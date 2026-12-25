@@ -4,7 +4,7 @@
 #include "settings.h"
 
 // New photos on a FAT32 or exFAT card, next to those of Fuji's cameras: DCIM/100_FUJI/DSCF0001.JPG.
-// It only ever adds, but for Kaizen's own settings. A file's data goes first, then its place in both copies of the FAT, or in
+// It only ever adds, but for Kaizen's own settings and kz_erase. A file's data goes first, then its place in both copies of the FAT, or in
 // exFAT's map of what is taken, and its name last, so whatever stops it in between, no photo is damaged and no broken one appears.
 // On exFAT a folder never grows, because that would change the entry it has itself. The next photo gets a new folder.
 enum { KZ_RUNS = 1100 /* pieces of a file. A DNG has at most 1047 clusters of 32 KB */,
@@ -38,4 +38,7 @@ enum kz_written kz_write_file(struct kz_writer *w, uint32_t number, const char *
 // nothing else. False if there are none to read, and then `s` stays as it is.
 bool kz_recall(struct kz_writer *w, struct kz_settings *s);
 enum kz_written kz_keep(struct kz_writer *w, const struct kz_settings *s);
+// Takes everything off the card but FM_EXR2.BIN, which starts Kaizen, the settings and the card's name. These
+// are there at any moment, and so is a file system. `last` is the highest number of the photos that were there, or more.
+enum kz_written kz_erase(struct kz_writer *w);
 #endif

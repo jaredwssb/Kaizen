@@ -495,3 +495,172 @@ enum kz_written kz_keep(struct kz_writer *w, const struct kz_settings *s)
     store_le(entry + 28, 4, KZ_RECORDS * KZ_RECORD);
     return enter(w, &to, entry);
 }
+
+// What stays when the card is erased: entries of the root, and the clusters of each as `runs`.
+struct stays {
+    uint8_t entries[KZ_SECTOR];
+    unsigned bytes, runs, seen /* bits: after an erase that was cut off, a file can be there twice */;
+    uint32_t clusters;
+};
+static bool stay_entry(struct stays *s, const uint8_t *entry, unsigned bytes)
+{
+    if (bytes > KZ_SECTOR - s->bytes) return false;
+    while (bytes--) s->entries[s->bytes++] = *entry++;
+    return true;
+}
+static bool stay_file(struct kz_writer *w, struct stays *s, uint32_t cluster, uint32_t bytes, bool straight)
+{
+    uint32_t one = w->volume.per_cluster * KZ_SECTOR;
+    for (;; bytes -= one) {
+        if (!bytes) return true;
+        if (!usable(w, cluster)) return false;
+        if (w->runs[s->runs - 1].first + w->runs[s->runs - 1].count == cluster) w->runs[s->runs - 1].count++;
+        else if (s->runs == KZ_RUNS - 2) return false;
+        else {
+            w->runs[s->runs].first = cluster;
+            w->runs[s->runs++].count = 1;
+        }
+        s->clusters++;
+        if (bytes <= one) return true;
+        const uint8_t *link = straight ? 0 : link_at(w, cluster);
+        if (!straight && !link) return false;
+        cluster = straight ? cluster + 1 : get(link, 4) & (w->volume.ex ? 0xffffffffu : 0x0fffffffu);
+    }
+}
+static bool stays(struct stays *s, const uint8_t *entry)
+{
+    unsigned bit = entry[11] & (DIRECTORY | LABEL) ? 0 : same(entry, "FM_EXR2 BIN", 11) ? 1 : same(entry, settings_name, 11) ? 2 : 0;
+    bool first = bit & ~s->seen;
+    s->seen |= bit;
+    return first;
+}
+static bool find_stays(struct kz_writer *w, struct stays *s)
+{
+    enum { UPPER = 0x82, NAME = 0x83, LONG = 0x0f };
+    struct kz_ex_set set;
+    uint8_t entry[ENTRY], whole[KZ_EX_SET];
+    uint32_t cluster = w->volume.root;
+    unsigned length = 0;
+    set.left = 0;
+    s->bytes = s->seen = 0;
+    s->runs = s->clusters = 1;
+    w->runs[0].first = cluster;
+    w->runs[0].count = 1;                               // the root gets as short as it can be
+    for (unsigned clusters = 0; clusters < 4096; clusters++) {
+        if (!usable(w, cluster)) return false;
+        uint32_t first = sector_of(w, cluster);
+        for (uint32_t at = 0; at < w->volume.per_cluster * KZ_SECTOR; at += ENTRY) {
+            const uint8_t *block = look(w, first + at / KZ_SECTOR, first + w->volume.per_cluster);
+            if (!block) return false;
+            for (unsigned i = 0; i < ENTRY; i++) entry[i] = block[at % KZ_SECTOR + i];
+            if (!entry[0]) return true;
+            if (!w->volume.ex) {
+                if (entry[0] == 0xe5 || (entry[11] & 0x3f) == LONG) continue;
+                bool file = stays(s, entry);
+                if (!file && !(entry[11] & LABEL)) continue;
+                if (!stay_entry(s, entry, ENTRY) ||
+                    (file && !stay_file(w, s, first_of(entry), get(entry + 28, 4), false))) return false;
+                continue;
+            }
+            if (entry[0] == KZ_EX_FILE) length = 0;
+            for (unsigned i = 0; i < ENTRY && length < KZ_EX_SET; i++) whole[length++] = entry[i];
+            if (entry[0] == KZ_EX_BITMAP || entry[0] == UPPER || entry[0] == NAME) {
+                if (!stay_entry(s, entry, ENTRY) ||
+                    (entry[0] != NAME && !stay_file(w, s, get(entry + 20, 4), get(entry + 24, 4), false))) return false;
+            }
+            if (kz_ex_take(&set, entry) && whole[1] == KZ_EX_ENTRIES - 1 && stays(s, set.entry) &&
+                (!stay_entry(s, whole, KZ_EX_SET) ||
+                 !stay_file(w, s, first_of(set.entry), get(set.entry + 28, 4), set.straight))) return false;
+        }
+        const uint8_t *link = link_at(w, cluster);
+        if (!link) return false;
+        cluster = get(link, 4) & (w->volume.ex ? 0xffffffffu : 0x0fffffffu);
+        if (ends(cluster)) return true;
+    }
+    return false;
+}
+// The root's first sector, with `rest` at the start of the entries after them.
+static bool write_stays(struct kz_writer *w, const struct stays *s, uint8_t rest)
+{
+    uint32_t sector = sector_of(w, w->volume.root);
+    uint8_t *block = look(w, sector, sector + 1);
+    if (!block) return false;
+    for (unsigned i = 0; i < KZ_SECTOR; i++) block[i] = i < s->bytes ? s->entries[i] : i % ENTRY ? 0 : rest;
+    changed(w, sector);
+    return flush(w);
+}
+// The rest of its first cluster, from the end on: nothing old may follow where the folder ends, not even for a moment.
+static bool clear_others(struct kz_writer *w)
+{
+    uint32_t first = sector_of(w, w->volume.root), size = w->volume.per_cluster;
+    for (uint32_t s = size - 1; s; s--) {
+        uint32_t start = s / KZ_WINDOW * KZ_WINDOW;
+        uint8_t *block = look(w, first + start, first + size), any = 0;
+        if (!block) return false;
+        block += (s - start) * KZ_SECTOR;
+        for (unsigned i = 0; i < KZ_SECTOR; i++) {
+            any |= block[i];
+            block[i] = 0;
+        }
+        if (any) changed(w, first + s);
+        if (!flush(w)) return false;
+    }
+    return true;
+}
+// Frees all clusters but the `count` runs, in the FAT or in exFAT's map.
+static bool free_others(struct kz_writer *w, unsigned count)
+{
+    const bool ex = w->volume.ex;
+    const uint32_t each = ex ? 8 * KZ_SECTOR : 128, begin = ex ? 2 : 0, last = w->volume.last;
+    // The first two links and what comes after the last cluster stay as well.
+    w->runs[count].first = last + 1;
+    w->runs[count++].count = each;
+    w->runs[count].first = 0;
+    w->runs[count++].count = 2;
+    for (uint32_t c = begin; c <= last; c += each) {
+        uint32_t sector = ex ? map_sector(w, c) : w->volume.fat + c / 128;
+        uint8_t left[KZ_SECTOR] = { 0 }, *block = look(w, sector, (ex ? map_sector(w, last) : w->volume.fat + last / 128) + 1);
+        if (!block) return false;
+        for (unsigned n = 0; n < count; n++) {
+            uint32_t from = w->runs[n].first, to = from + w->runs[n].count;
+            if (from < c) from = c;
+            if (to > c + each) to = c + each;
+            for (; from < to; from++) {
+                uint32_t i = from - c;
+                if (ex) left[i / 8] |= (uint8_t)(block[i / 8] & 1u << i % 8);
+                else store_le(left + 4 * i, 4, get(block + 4 * i, 4));
+            }
+        }
+        bool differs = !ex;                             // the other copy of the FAT may
+        for (unsigned i = 0; i < KZ_SECTOR; i++) {
+            differs |= block[i] != left[i];
+            block[i] = left[i];
+        }
+        if (differs) changed(w, sector);
+    }
+    return flush(w);
+}
+
+enum kz_written kz_erase(struct kz_writer *w)
+{
+    struct walk to;
+    struct stays s;
+    uint32_t photos[2] = { 0, 0 }, highest[4] = { 0, 0, 0, 0 }, last = 0;
+    if (!mount(w)) return KZ_CARD_LOST;
+    if (walk(w, (const uint32_t[2]){ w->volume.root, 0 }, &to, see_photos, photos) && photos[0] &&
+        walk(w, photos, &to, see_folder, highest) && highest[3] &&
+        walk(w, highest + 1, &to, see_photo, &last) && last > w->last) w->last = last;
+    if (!find_stays(w, &s)) return KZ_CARD_LOST;
+    // What stays moves to the front first, while the old entries still follow. Then those go, and at last their clusters.
+    if (!write_stays(w, &s, w->volume.ex ? KZ_EX_UNUSED : 0xe5) || !set_link(w, w->volume.root, END) || !flush(w) ||
+        !clear_others(w) || !write_stays(w, &s, 0) || !free_others(w, s.runs)) return KZ_CARD_LOST;
+    w->from = 0;
+    if (!w->volume.info) return KZ_WRITTEN;
+    uint8_t *info = look(w, w->volume.info, w->volume.info + 1);
+    if (!info) return KZ_CARD_LOST;
+    if (get(info, 4) != 0x41615252 || get(info + 484, 4) != 0x61417272) return KZ_WRITTEN;
+    store_le(info + 488, 4, w->volume.last - 1 - s.clusters);
+    store_le(info + 492, 4, 2);
+    changed(w, w->volume.info);
+    return flush(w) ? KZ_WRITTEN : KZ_CARD_LOST;
+}

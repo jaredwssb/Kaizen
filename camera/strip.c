@@ -37,7 +37,7 @@ static const char *const speeds[KZ_SPEED_COUNT] = {
     "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
     "1/1000", "1/2000", "1/4000", "A"
 };
-static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved", "RAW not saved", "Battery low"};
+static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved", "RAW not saved", "Battery low", "Card not erased"};
 static const char *const stops[10] = {"", "0.3", "0.7", "1", "1.3", "1.7", "2", "2.3", "2.7", "3"};
 
 const char *kz_choice_name(unsigned row, unsigned choice)
@@ -138,7 +138,7 @@ static void shooting(struct brush b, const struct kz_menu *m, const struct kz_di
     if (b.strip->notice)
         text(b, KZ_MARGIN, MIDDLE_LINE, notices[b.strip->notice], orange_on_picture);
     else if (b.strip->saving)
-        text(b, KZ_MARGIN, MIDDLE_LINE, "Saving", white_on_picture);
+        text(b, KZ_MARGIN, MIDDLE_LINE, b.strip->saving == KZ_ERASING ? "Erasing card" : "Saving", white_on_picture);
     speed(b, dials);
     if (thirds)
         x = text(b, x, LAST_LINE, thirds < 0 ? "-" : "+", white_on_picture);
@@ -273,12 +273,13 @@ bool kz_draw_view(const struct kz_views *v, const struct kz_surface *out)
         if (v->trial.files > 2 || v->trial.brightness < -2 || v->trial.brightness > 2 || v->line >= KZ_SET_LINES)
             return false;
         const char *values[KZ_SET_LINES] = {files[v->trial.files], levels[v->trial.brightness + 2],
-                                            "Unavailable", "Unavailable", "Kaizen"};
+                                            !v->erases ? "Unavailable" : v->erase ? "Erase all" : "Keep photos", "Unavailable", "Kaizen"};
         text(b, 24, 50, "Setup", white);
         for (int i = 0; i < KZ_SET_LINES; i++) {
             int y = 130 + 64 * i;
             bool changed = (i == KZ_SET_FILES && v->trial.files != v->kept.files) ||
-                           (i == KZ_SET_BRIGHTNESS && v->trial.brightness != v->kept.brightness);
+                           (i == KZ_SET_BRIGHTNESS && v->trial.brightness != v->kept.brightness) ||
+                           (i == KZ_SET_FORMAT && v->erase);
             const uint32_t *ink = i == v->line ? white : gray;
             text(b, 24, y, names[i], ink);
             text(b, 696 - width(values[i]), y, values[i], changed ? orange : ink);

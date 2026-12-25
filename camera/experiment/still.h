@@ -38,7 +38,7 @@ static struct {
     bool mechanical, dozes /* the sensor */, ends, let_go /* the button, since the shutter opened */;
     uint32_t input[INPUTS], reader[READERS], pictures /* that ran */;
     uint32_t pressed, since, frame_ms, lines, rest, on /* the switch */;
-    unsigned slot, waiting /* stills not stored yet, as shown */;
+    unsigned slot, waiting /* stills not stored yet, as shown, or KZ_ERASING */;
     uint32_t up;                            /* when the button was last down */
     struct kz_dng photo;
     bool held, ours /* this press, until it is over */;
@@ -496,7 +496,7 @@ static void still_taken(const struct ui *u, uint32_t ms)
 static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
 {
     static const uint16_t delays[KZ_TIMER_COUNT] = { 0, 2000, 10000 };
-    uint32_t buttons = ui_buttons(), waiting = shot_count();
+    uint32_t buttons = ui_buttons(), waiting = STORE->erase != STORE->erased ? KZ_ERASING : shot_count();
     if (waiting != still.waiting) {
         still.waiting = waiting;
         u->redraw = true;
