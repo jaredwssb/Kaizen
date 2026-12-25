@@ -4,13 +4,13 @@
 // The power controller counts the seconds since 2000, in the camera's local time.
 static void cold_date(struct clock *c, volatile uint8_t *date)
 {
-    enum { SECONDS = 0x41 };
+    enum { SECONDS = 0x41, TRIES = 5 };
     uint8_t d[6] = { 0, 1, 1, 0, 0, 0 };
-    uint32_t seconds, low;
+    uint32_t seconds, low, tries = 0;
     do {
         seconds = low = controller_read(c, SECONDS);
         for (unsigned i = 1; i < 4; i++) seconds |= (uint32_t)controller_read(c, SECONDS + i) << 8 * i;
-    } while (controller_read(c, SECONDS) != low);
+    } while (controller_read(c, SECONDS) != low && ++tries < TRIES);
     kz_date_add(d, seconds - c->ms / 1000);
     for (unsigned i = 0; i < 6; i++) date[i] = d[i];
 }
@@ -202,5 +202,5 @@ static void cold_step(struct ui *u)
     if (u->views.view == KZ_SETUP) cold_reports(&u->views);
     card_watch(u);
     power_watch(u);
-    lamp(false, store_waits());
+    if (TRACE(31) >> 16 == 7) lamp(false, store_waits());       /* or it still says where the start ended */
 }

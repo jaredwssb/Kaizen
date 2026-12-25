@@ -380,7 +380,8 @@ static void finder_step(struct ui *u, struct exposure *e, uint32_t ms)
 // The camera is about to be switched off, or is not after all. Dark at once, whatever was on its way.
 static void finder_dark(struct ui *u)
 {
-    while (finder.step) finder_step(u, &exposure, tick(u->clock));
+    for (uint32_t began = tick(u->clock); finder.step && tick(u->clock) - began < 500;)
+        finder_step(u, &exposure, tick(u->clock));
     if (finder.on) output_dark(0xfff6b000);
 }
 // True if it was on.

@@ -965,9 +965,9 @@ def electronic():
 class Cold(Camera):
     """Kaizen alone, from the boot ROM on: the start block that is in the camera's flash since stage 1 finds it
     on the card. Fuji's software never runs."""
-    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=(), program=None):
+    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=(), program=None, broken=()):
         """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each. `program` is another
-        build than the usual one."""
+        build than the usual one. `broken` blocks of the flash hold nothing, which the virtual camera's own controls must not see."""
         def insert(board):
             card = CardFiles.for_board(board)
             if previous:
@@ -993,6 +993,9 @@ class Cold(Camera):
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
         connect_controls(self.b)
         self.b.session.set_position("focus_mode_selector", "M")
+        if broken:
+            self.b.native.nand_retain("nand", self.b.native.nand_medium("nand").with_inputs(
+                [(at * 0x20000, bytes(0x20000)) for at in broken], []))
         self.media = CardFiles.for_board(self.b)
         self.advance(3000, lambda: self.field("phase") == 2)
         self.started = self.b.virtual_ticks / 12000
@@ -2984,6 +2987,34 @@ def cold_first(steps=(1, 2, 3)):
     print("PASS  The builds for the first starts only do what each of them may")
 
 
+def cold_broken():
+    """A start that cannot go all the way. The lamp keeps saying how far it came, and the camera can be switched off."""
+    LAMP = 0xfff893c0
+    # Without the factory's data there is no screen, and without the sensor's tables no picture.
+    for name, broken, lamp in (("factory", (7, 8, 9), (False, True)), ("tables", (0x19,), (True, True))):
+        camera = Cold(broken=broken, watched=[(LAMP, LAMP + 4)])
+        camera.advance(1500)
+        for pin in (2, 3):
+            camera.pin(pin, 0)
+            camera.advance(200)
+        for pin in (3, 2):
+            camera.pin(pin, 1)
+        camera.quick_menu(0)
+        camera.key(100)
+        camera.key(100)
+        camera.key(890, 6)
+        camera.advance(1000)
+        assert not camera.field("crashes") and camera.word(TRACE + 124) >> 16 == (6 if name == "factory" else 1), hex(camera.word(TRACE + 124))
+        seconds, level = power_off(camera), 0xffff
+        writes = [value for _, _, value in written(camera.b)]
+        for value in writes[:-1]:                   # the last lets go of all pins
+            level = level & ~(value >> 16) | value & value >> 16
+        print(f"Without the {name}: off after {seconds:.1f} s, lamp green {not level & 4}, orange {not level & 1}", flush=True)
+        assert (not level & 4, not level & 1) == lamp and seconds < 2
+        assert camera.names() in (["FM_EXR2.BIN"], ["FM_EXR2.BIN", "KAIZEN.SET"]), camera.names()
+    print("PASS  A start that fails stops in order, says where, and can be switched off")
+
+
 def cold_ram():
     """What the RAM holds before the start is anything on a camera. In the emulator it is the same byte everywhere, which
     hides a program that forgets to clear something. Here it is random, and then what the start before this one has left."""
@@ -3703,6 +3734,8 @@ if __name__ == "__main__":
             cold_erase()
         elif mode == "cold-flash":
             cold_flash()
+        elif mode == "cold-broken":
+            cold_broken()
         elif mode == "cold-ram":
             cold_ram()
         elif mode.startswith("cold-first"):

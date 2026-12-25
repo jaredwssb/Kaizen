@@ -57,7 +57,7 @@ __attribute__((used)) void cold_main(void)
     TRACE(29) = tick(&now);
     if (factory) cold_screen(&now, factory);
     uint32_t woke = TRACE(30) = tick(&now);
-    lamp(true, true);
+    if (factory) lamp(true, true);
     cold_dials();
     cold_date(&now, STORE->date);
     finder.place = STORE->date[4] + STORE->date[5];     /* somewhere else after each start */
@@ -66,7 +66,7 @@ __attribute__((used)) void cold_main(void)
     bool tables = cold_tables(&now), sensor = tables && cold_sensor(&now);
     if (sensor) cold_live();
     TRACE(31) = tick(&now) | (uint32_t)(factory != NULL) << 16 | (uint32_t)tables << 17 | (uint32_t)sensor << 18;
-    lamp(true, false);
+    if (factory && sensor) lamp(true, false);
     while (tick(&now) - woke < 123) lens_step(&ui, &exposure, tick(&now));
     // Where the modules look for what Fuji's software leaves them.
     FRAME_POINTER = OVERLAY;

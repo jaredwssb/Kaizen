@@ -34,8 +34,13 @@ screen shows a still pattern of lines. Leave no step running unattended.
 | Green | The start is over. Live view should follow within 0.2 s |
 | Off, with live view | All is well. Later, orange means that photos are on their way to the card |
 
-If it stays in one color for more than five seconds, the camera has stopped there. The most likely reason is a device
-that was read without its clock, which stops the processor for good. The way back is the one above.
+If it stays in one color for more than five seconds, the start ended there:
+
+- Orange: the factory's data was not found, so the screen stays dark.
+- Orange and green: the sensor's tables were not found, or the sensor did not start.
+
+Then the power switch should still work. If it does not, the camera hangs. The most likely reason is a device that was
+read without its clock, which stops the processor for good. The way back is the one above.
 
 ## The steps
 
@@ -79,4 +84,5 @@ tried.
 `cold-first` in the [session](../camera/experiment/session.py) runs the first three builds in the emulator with a lens
 mounted. It checks that step 1 sends the card no command that writes, that the shutter's pins stay low and its curtains
 get no start before step 3, that the lens gets no power, and that the internal flash stays the same, bit for bit.
-`cold-ram` starts Kaizen with random contents in the RAM, and with those of the start before.
+`cold-ram` starts Kaizen with random contents in the RAM, and with those of the start before. `cold-broken` starts it
+without the factory's data and without the sensor's tables.
