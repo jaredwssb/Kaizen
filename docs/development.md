@@ -572,7 +572,7 @@ Limits:
 Between two looks at the buttons and the picture [core 0 sleeps](../camera/experiment/cold.h) until a timer wakes it, once a ms.
 Core 1 sleeps until core 0 has work for it, with the interrupt that Fuji's software uses for the same. During a
 photo core 0 stays awake, but while the shutter is open it sleeps until 1 ms before the next frame. With T that is 19,000 instead of
-288,000 instructions per ms, and the `cold-long` test finds the same light for each second as at 1/4 s. In the emulator's live view both cores together need 8,200 instructions per ms, 5,000 of them for the exposure and white balance and 400 for the eye sensor and the panel. They were 574,000 without
+288,000 instructions per ms, and the `cold-long` test finds the same light for each second as at 1/4 s. In the emulator's live view both cores together need 8,600 instructions per ms, 5,000 of them for the exposure and white balance and 400 for the eye sensor and the panel. They were 574,000 without
 sleep, and Fuji's software needs 121,000. A photo is 1 to 5 ms slower than before, the Q menu 2 ms, and no step
 of the dial was lost with its contacts changing every 2 ms.
 
