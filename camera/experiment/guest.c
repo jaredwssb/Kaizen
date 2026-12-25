@@ -17,6 +17,12 @@ static uint32_t pixels[KZ_STRIP_W * KZ_STRIP_H];
 
 #ifdef KZ_CARD_BOARD
 #include "storage.h"
+// The compiler clears tables with this, and there is no C library.
+void __aeabi_memclr4(void *to, size_t n);
+void __aeabi_memclr4(void *to, size_t n)
+{
+    for (volatile uint8_t *p = to; n--;) *p++ = 0;
+}
 #else
 // A simulated decoder prepares a separate full-screen surface from a bounded
 // list. The host copies only decoded pixels. The guest draws the interface.

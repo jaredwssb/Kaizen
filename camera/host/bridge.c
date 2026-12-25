@@ -49,7 +49,7 @@ EXPORT(complete) void complete(uint32_t token, int success)
 // buffer and its geometry so the host needs no second copy of the layout.
 _Static_assert(sizeof(struct kz_rect) == 4 * sizeof(uint16_t), "Unexpected rectangle layout");
 static struct kz_strip strip;
-static const struct kz_dials dials = {KZ_SPEED_A, 0};
+static const struct kz_dials dials = {.speed = KZ_SPEED_A};
 static struct kz_thumbnails thumbs;
 static uint32_t pixels[KZ_STRIP_W * KZ_STRIP_H];
 static const uint16_t geometry[] = {
