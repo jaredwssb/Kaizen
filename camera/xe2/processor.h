@@ -7,6 +7,7 @@
 // white balance, the look and the lift for its dynamic range. Only while Fuji is stopped and has no photo of its own under way.
 // Needs REG(), barrier() and the clock of machine.h, divide() of exposure.h and the looks of color.h.
 #include "../media/dng.h"
+#include "clocks.h"
 #include "repair.h"
 
 enum { PROCESSOR_IN_W = 4944, PROCESSOR_IN_H = 3296,    // the picture and what its edges need around it
@@ -24,8 +25,6 @@ _Static_assert(KZ_CROP_X * 2 + KZ_PHOTO_W == PROCESSOR_IN_W && KZ_CROP_Y * 2 + K
 #define SCALER(at) REG(0xfff65000u + (at))
 #define ENCODER(at) REG(0xfff62000u + (at))
 #define DECODER(at) REG(0xfff63000u + (at))
-#define CLOCKS(at) REG(0xfff88000u + (at))
-#define PAST_CACHE(at) ((at) | 0x40000000u)
 // These pull lines 49 and 61, and 74, 76 and 77 of Fuji's core. Writing ones forgets that they did.
 #define PROCESSOR_WAITS REG(0xfffb30e4)
 #define ENCODER_WAITS REG(0xfffb30e8)
@@ -167,7 +166,7 @@ static bool repair_stop(uint32_t per_ms)
 // New values for the samples of one list, in the mosaic at `raw`.
 static bool processor_repair(uint32_t raw, const struct repair *r, uint32_t per_ms)
 {
-    CLOCKS(0x2c) |= 1 << 6;
+    clocks_on(0x2c, 1 << 6);
     REPAIR(0x20) = 0;
     bool done = repair_stop(per_ms);
     if (done) {
@@ -187,7 +186,7 @@ static bool processor_repair(uint32_t raw, const struct repair *r, uint32_t per_
     REPAIR(0x20) = 0;
     PROCESSOR_WAITS = 1 << 17;
     done = repair_stop(per_ms) && done;
-    CLOCKS(0x2c) &= ~(1u << 6);
+    clocks_off(0x2c, 1u << 6);
     barrier();
     return done;
 }
@@ -207,15 +206,15 @@ static bool processor_develop(uint32_t raw, const struct kz_dng *photo, uint32_t
     static const uint8_t clear[5][2] = { { 0x08, 0x10 }, { 0x18, 0x74 }, { 0x84, 0x90 }, { 0xa0, 0xa8 }, { 0xb0, 0xbc } };
     uint32_t was = CLOCKS(0x10);
     CLOCKS(0x10) = 0;
-    CLOCKS(0x2c) |= 1 << 17;
-    CLOCKS(0x2c) |= 1 << 16;
+    clocks_on(0x2c, 1 << 17);
+    clocks_on(0x2c, 1 << 16);
     REG(0xfff30000) = 0;
     REG(0xfff38000) = 0;
     for (unsigned i = 0; i < 5; i++)
         for (uint32_t at = clear[i][0]; at <= clear[i][1]; at += 4) STILLS(at) = 0;
     processor_reset();
     STILLS(0x84) = 0x703f000f;                          // nothing is waiting
-    for (unsigned i = 0; i < 5; i++) CLOCKS(0x2c) |= on[i];
+    for (unsigned i = 0; i < 5; i++) clocks_on(0x2c, on[i]);
 
     unsigned step = processor_step(photo->iso), sensor = processor_step(photo->iso >> photo->stops);
     processor_write(processor_setup, sizeof processor_setup);
@@ -274,11 +273,11 @@ static bool processor_develop(uint32_t raw, const struct kz_dng *photo, uint32_t
     processor_reset();
     REG(0xfff30000) = 0;
     REG(0xfff38000) = 0;
-    CLOCKS(0x2c) &= ~(1u << 17);
+    clocks_off(0x2c, 1u << 17);
     CLOCKS(0x10) = was;
-    CLOCKS(0x2c) &= ~(1u << 18);
-    CLOCKS(0x2c) &= ~(1u << 16);
-    for (unsigned i = 1; i < 5; i++) CLOCKS(0x2c) &= ~on[i];
+    clocks_off(0x2c, 1u << 18);
+    clocks_off(0x2c, 1u << 16);
+    for (unsigned i = 1; i < 5; i++) clocks_off(0x2c, on[i]);
     PROCESSOR_WAITS = 1 << 29;
     barrier();
     return done;
@@ -291,12 +290,12 @@ static void codec_clocks(uint32_t bit, uint32_t was[2])
     was[1] = CLOCKS(0x18);
     CLOCKS(0x14) = 0;
     CLOCKS(0x18) = 0;
-    CLOCKS(0x30) |= bit;
+    clocks_on(0x30, bit);
 }
 static void codec_clocks_back(const uint32_t was[2])
 {
-    CLOCKS(0x30) &= ~(1u << 8);
-    CLOCKS(0x30) &= ~(1u << 7);
+    clocks_off(0x30, 1u << 8);
+    clocks_off(0x30, 1u << 7);
     CLOCKS(0x14) = was[0];
     CLOCKS(0x18) = was[1];
 }
@@ -373,7 +372,7 @@ static int32_t processor_encode(uint32_t to, uint32_t room, const uint8_t quanti
     codec_clocks(1 << 8, was);
     bool fine = scaler_stop(per_ms);
     SCALER(0x144) = 0x3f;
-    CLOCKS(0x30) |= 1 << 7;
+    clocks_on(0x30, 1 << 7);
     fine = fine && encoder_reset(per_ms) &&
            scaler_setup(PROCESSOR_PICTURE, PROCESSOR_PITCH, KZ_PHOTO_W, KZ_PHOTO_H,
                         0, KZ_PHOTO_W, KZ_PHOTO_W, KZ_PHOTO_H);

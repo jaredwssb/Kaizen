@@ -1103,6 +1103,37 @@ def developed(data):
         return rows, raw.raw_pattern.tolist(), raw.camera_whitebalance, raw.rgb_xyz_matrix.tolist()
 
 
+def receiver_clocks(camera, act):
+    """The clock that what takes in the sensor's data gets with each new mode. It changes while that stands still."""
+    native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
+    native.transaction_watch_begin([(0xfff11000, 0xfff11004), (0xfff88024, 0xfff88030)], 100000)
+    result = act()
+    seen = native.transaction_watch_end()
+    seen = json.loads(seen) if isinstance(seen, (str, bytes)) else seen
+    assert not seen["omitted"]
+    steps, clocks, clock, gate = [], [], 3, True
+    for one in seen["transactions"]:
+        at, value = one["address"], one["value"]
+        if one["operation"] != "write":
+            continue
+        if at == 0xfff11000:
+            steps.append("on" if value == 2 else "off" if not value & 2 else "starts")
+            if value == 2:
+                # Fuji lets it run where another part of the software needs the clock too.
+                order = [step for step in ("off", "still", "clock", "runs", "starts", "on") if step in steps]
+                assert steps[-len(order):] == order and {"off", "on"} < set(order), steps
+                clocks.append((clock, "still" in steps))
+                steps = []
+        elif at == 0xfff88024 and value >> 28 & 7 != clock:
+            clock = value >> 28 & 7
+            steps.append("clock")
+        elif at == 0xfff8802c and bool(value & 2) != gate:
+            gate = not gate
+            steps.append("runs" if gate else "still")
+    assert gate
+    return result, clocks
+
+
 def still():
     """Compare Kaizen's own frames with Fuji's RAW of the same scene and exposure."""
     import numpy
@@ -1113,10 +1144,11 @@ def still():
     for number, speed in ((1, "125"), (3, "1000"), (5, "15")):
         stills.native(False)
         camera.speed(speed)
-        camera.shutter(True)
+        _, theirs = receiver_clocks(camera, lambda: camera.shutter(True))
         fuji = camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.RAF")
         stills.native(True)
-        data = stills.take(number + 1)
+        data, clocks = receiver_clocks(camera, lambda: stills.take(number + 1))
+        assert clocks == [(2, True), (3, True)] and [2, 3] in [[a, b] for (a, _), (b, _) in zip(theirs, theirs[1:])], (clocks, theirs)
         assert len(data) == 34282496
         (ours, pattern, white, matrix), (theirs, *same) = developed(data), developed(fuji)
         different = int((ours != theirs).sum())
@@ -1144,10 +1176,11 @@ def still_shutter(speeds):
     for number, speed in zip(range(1, 99, 2), speeds):
         stills.native(False)
         camera.speed(speed)
-        camera.shutter(True)
+        _, theirs = receiver_clocks(camera, lambda: camera.shutter(True))
         fuji = camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.RAF")
         stills.native(True)
-        data = stills.take(number + 1)
+        data, clocks = receiver_clocks(camera, lambda: stills.take(number + 1))
+        assert clocks == [(2, True), (3, True)] and [2, 3] in [[a, b] for (a, _), (b, _) in zip(theirs, theirs[1:])], (clocks, theirs)
         ours, theirs = developed(data)[0], developed(fuji)[0]
         different = int((ours != theirs).sum())
         seconds = float(Image.open(BytesIO(data)).getexif().get_ifd(34665)[33434])

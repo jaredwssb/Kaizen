@@ -92,8 +92,8 @@ static uint32_t card_opens(struct clock *c)
     STORE->sectors = STORE->address = 0;
     STORE->locked = 1;
     if (!CARD_IS_IN) return 0;
-    CLOCK(0x28) = 0x60000;
-    CLOCK(0x30) |= 0x200;
+    CLOCKS(0x28) = 0x60000;
+    clocks_on(0x30, 0x200);
     SD16(0x28) = 0;
     SD16(0x2e) = 0x100;
     for (uint32_t began = tick(c); SD16(0x2e) & 0x100 && tick(c) - began < 10;) {}

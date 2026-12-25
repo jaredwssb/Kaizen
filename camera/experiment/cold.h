@@ -1,13 +1,11 @@
 // X-E2 4.11 emulator only. Kaizen starts the camera itself, right after the boot ROM. None of Fuji's
 // software runs, so everything that it sets up is here, in its order and with its values. What
 // differs from one camera to the next comes from the factory data in the internal flash.
-#define CLOCK(o) REG(0xfff88000u + (o))
 #define PINS(o) REG(0xfff89000u + (o))
 #define TIMING(o) REG(0xfff6d000u + (o))        /* of the LCD's lines and frames */
 #define TONES(o) REG(0xfff6c000u + (o))         /* of the LCD's picture */
 #define FLASH(o) REG(0xfff52000u + (o))
 #define UNPACK(o) REG(0xfff43000u + (o))        /* undoes the packing of Fuji's software */
-#define RECEIVER(o) REG(0xfff11000u + (o))      /* takes in what the sensor sends */
 #define SIZE(o) REG(0xfff28000u + (o))          /* makes the live picture smaller */
 #define FACTORY_POINTER REG(0x40bfd92cu)
 
@@ -155,7 +153,7 @@ static bool cold_tables(struct clock *c)
 {
     enum { FIRST = 0x19, COUNT = 22, TO = 0xf6a9c0, PACKED = 0x3000000, HEADER = 20, READY = 1, FAILED = 0xf00 };
     uint32_t to = PAST_CACHE(TO), good = 0, note[2];
-    CLOCK(0x2c) |= 0x8000000;
+    clocks_on(0x2c, 0x8000000);
     UNPACK(0x8c) = 0;
     UNPACK(0) = 0;
     UNPACK(0x88) = FAILED | READY;
@@ -207,7 +205,7 @@ static bool cold_factory(struct clock *c)
            SHORT = 7, SHORT_BYTES = 0x42000, MARK = 0x202 };
     const volatile uint8_t *mark = (const volatile uint8_t *)PAST_CACHE(TO + MARK);
     uint16_t place[COUNT] = { 0 };
-    CLOCK(0x30) |= 0x800;
+    clocks_on(0x30, 0x800);
     for (uint32_t block = FIRST, note[2]; block < END; block++) {
         if (!flash_note(c, block * FLASH_PAGES, note) || (note[1] & 0xff) != 0xff) continue;
         uint32_t number = flash_number(note[0]), at = number - NUMBER;
@@ -307,24 +305,24 @@ static uint32_t lcd_wake(struct clock *c, const uint8_t *factory, unsigned step)
 // The clocks for its pixels and for the blocks, the output, and the panel. The light comes last.
 static void cold_screen(struct clock *c, const uint8_t *factory)
 {
-    CLOCK(0x40) &= ~(1u << 28);
-    CLOCK(0x24) &= ~(7u << 20);
-    CLOCK(0x40) = (CLOCK(0x40) & ~3u) | 2;
-    CLOCK(0x40) = (CLOCK(0x40) & ~0xf00u) | 0x300;
+    CLOCKS(0x40) &= ~(1u << 28);
+    clocks_off(0x24, 7u << 20);
+    CLOCKS(0x40) = (CLOCKS(0x40) & ~3u) | 2;
+    CLOCKS(0x40) = (CLOCKS(0x40) & ~0xf00u) | 0x300;
     REG(0xfffa0004) = (REG(0xfffa0004) & ~0x30001u) | 0x1000000;
-    CLOCK(0x58) = 0x9000f;
-    CLOCK(0x5c) = 0xa0031;
-    CLOCK(0x2c) |= 1u << 31;
-    CLOCK(0x40) |= 1u << 28;
-    for (uint32_t began = tick(c); !(CLOCK(0x40) & 1 << 24) && tick(c) - began < 50;) {}
+    CLOCKS(0x58) = 0x9000f;
+    CLOCKS(0x5c) = 0xa0031;
+    clocks_on(0x2c, 1u << 31);
+    CLOCKS(0x40) |= 1u << 28;
+    for (uint32_t began = tick(c); !(CLOCKS(0x40) & 1 << 24) && tick(c) - began < 50;) {}
     REG(0xfff86000) = 0x300;                    /* the light's pulses */
     REG(0xfff86004) = 1;
     BACKLIGHT = 0;
-    CLOCK(0x0c) = 3;
-    CLOCK(0x2c) |= 0x100;
-    CLOCK(0x48) = 0x10000000;
-    CLOCK(0x24) = (CLOCK(0x24) & ~0x3ff0u) | 0x3170;
-    CLOCK(0x2c) |= 0x800;
+    CLOCKS(0x0c) = 3;
+    clocks_on(0x2c, 0x100);
+    CLOCKS(0x48) = 0x10000000;
+    clocks_change(0x24, 0x3ff0u, 0x3170);
+    clocks_on(0x2c, 0x800);
     lcd_output(factory);
     LCD(0x90) = 1;
     for (uint32_t step = 0, wait; (wait = lcd_wake(c, factory, step)); step++) power_wait(c, wait);
@@ -395,16 +393,16 @@ static bool cold_sensor(struct clock *c)
     for (unsigned i = 0; i < 8; i++) has[2 * (0x32 + i) + 1] = i & 1 ? GAIN >> 8 : GAIN & 255;
     const uint32_t runs = live[1];
 
-    CLOCK(0x2c) |= 2;
+    clocks_on(0x2c, 2);
     SENSOR(0) = SENSOR(0x150) = SENSOR(0x250) = SENSOR(0x44) = 0;
     PIN_SET(15, 3, 0);
     power_wait(c, 1);
     PIN_SET(4, 2, 1);
     power_wait(c, 1);
     SET(0xfff89000, power);
-    CLOCK(0x24) = (CLOCK(0x24) & ~(7u << 28)) | 0x30000001;
-    CLOCK(8) = 2;
-    CLOCK(0x30) |= 0x8000;
+    clocks_change(0x24, 7u << 28, 3u << 28 | 1);
+    CLOCKS(8) = 2;
+    clocks_on(0x30, 0x8000);
     power_wait(c, 5);
     SET(0xfff89000, reset);
     power_wait(c, 2);
@@ -469,13 +467,13 @@ static void cold_live(void)
         { 0x818, 0x966432 }, { 0x81c, 0x4040404 }, { 0x820, 0x7d2d }, { 0x824, 0x800080 }, { 0x828, 0x7d00 }, { 0x82c, 0x1a },
         { 0x830, 0x404051f }, { 0x834, 0x203 }, { 0x838, 0x20001c },
     };
-    CLOCK(0x2c) |= 4;
+    clocks_on(0x2c, 4);
     SIZE(0) = 0;
-    CLOCK(0x2c) |= 8;
+    clocks_on(0x2c, 8);
     SET(0xfff10000, input);
     SET(0xfff19000, color);
     SET(0xfff28000, size);
-    CLOCK(0x2c) |= 0x4000;
+    clocks_on(0x2c, 0x4000);
     for (uint32_t at = LIVE_PICTURE; at < LIVE_PICTURE + SCREEN * 2; at += 4) REG(PAST_CACHE(at)) = 0x80800000;
     live_output(false);
     LCD(0) |= 1;

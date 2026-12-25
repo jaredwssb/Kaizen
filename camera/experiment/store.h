@@ -293,7 +293,7 @@ static void develop_begin(uint32_t per_ms, void (*work)(void))
 {
     SHOTS->stop = STORE->leave = 0;
     SHOTS->per_ms = per_ms;
-    SECOND->stack = (uint32_t)(developer.stack + sizeof developer.stack / 4);
+    SECOND->stack = (uint32_t)second_stack + sizeof second_stack;
     barrier();
     SECOND->work = (uint32_t)work;
     barrier();

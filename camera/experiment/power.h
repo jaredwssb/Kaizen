@@ -25,8 +25,8 @@ static uint32_t serial_send(struct clock *c, const struct serial *s, const uint1
 {
     enum { ON = 0x80, BUSY = 1, SENT = 0x200, EMPTY = 1 << 28 };
     uint32_t answer = 0, began = tick(c);
-    REG(0xfff88010) = 0;                        /* its clocks, which Fuji stops in between */
-    REG(0xfff88030) |= 4;
+    CLOCKS(0x10) = 0;                           /* its clocks, which Fuji stops in between */
+    clocks_on(0x30, 4);
     SERIAL(s->port, 0) = s->mode;
     SERIAL(s->port, 4) = s->speed;
     SERIAL(s->port, 8) = EMPTY;
@@ -158,8 +158,8 @@ static void power_off(struct ui *u, struct exposure *e)
     PIN_SET(5, 1, 0);
     power_wait(c, 1);
     power_pins(signals, sizeof signals / 2, true);
-    REG(0xfff88024) |= 7u << 28;                /* the sensor's clocks */
-    REG(0xfff88030) &= ~0x8000u;
+    clocks_on(0x24, 7u << 28);                  /* the sensor's clocks */
+    clocks_off(0x30, 0x8000u);
     power_wait(c, 1);
     power_pins(supplies, sizeof supplies / 2, false);
     power_wait(c, 25);

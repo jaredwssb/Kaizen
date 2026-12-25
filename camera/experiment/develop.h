@@ -48,7 +48,6 @@ static struct developer {
     uint32_t order;             // of the still that `light` and `gains` are for
     uint32_t picture;           // and of the one that PROCESSOR_PICTURE is of, or 0
     bool unrepaired, failed;    // has it ever left us without a repair, or without a picture
-    uint32_t stack[2048] __attribute__((aligned(8)));      // the compiler counts on it
 } __attribute__((aligned(32))) developer;
 
 static uint32_t shot_raw(unsigned slot) { return SHOT_AT + slot * SHOT_STEP; }

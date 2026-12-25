@@ -817,6 +817,11 @@ photo are then the same as Fuji's and in the same order, at ISO 200 and 3200, an
 hardware, core 1 gives each listed sample the middle value of up to eight samples of its
 color around it.
 
+With each new mode of the sensor, what takes in its data (`0xfff11000`) stops, gets another clock and starts again: rate 2 in
+`0xfff88024` for full frames, 3 for live view, in Fuji's order. The `still` and `still-shutter` tests compare that. Some
+[clock registers](../camera/xe2/clocks.h) have bits for blocks of both cores, and each change is a read and a write. Fuji only
+changes them on core 0. In Kaizen core 1 does too, so a lock lets in one core at a time.
+
 #### The mechanical shutter
 
 In live view the shutter is open. For a photo, a motor closes it and tensions its springs, and two
@@ -907,8 +912,6 @@ Limits:
   one, so its code is not in the camera build, and a first run on the camera needs its own plan.
 - The receiver tells when a frame begins only with an interrupt, and those are off. Kaizen counts the
   frames with its own clock. Over an hour that has to stay right within a few milliseconds.
-- For each change of the sensor's mode Fuji also switches two clocks (`0xfff8802c`, `0xfff88024`) and sets up
-  `0xfff11000`. Kaizen does not, and the emulator shows no difference.
 - The virtual curtains let 0.42 ms more light through than their outputs say, for Fuji as well, so photos at 1/1000 s
   and faster are brighter than live view there. The tests that compare brightness use the electronic shutter.
 - That pin 5 of port 7 is the flash contact is a guess from its timing.

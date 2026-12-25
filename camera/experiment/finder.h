@@ -132,10 +132,10 @@ static void output_stop(uint32_t output, uint32_t timing)
 }
 static void output_clocks(bool to_finder)
 {
-    CLOCK(0x2c) &= ~(to_finder ? 0x800u : 0x200u);
-    CLOCK(0x24) = (CLOCK(0x24) & ~0xf00u) | (to_finder ? 0x600 : 0x100);
-    CLOCK(0x24) = (CLOCK(0x24) & ~(7u << 16)) | (to_finder ? 6u << 16 : 0);
-    CLOCK(0x2c) |= to_finder ? 0x200 : 0x800;
+    clocks_off(0x2c, to_finder ? 0x800u : 0x200u);
+    clocks_change(0x24, 0xf00, to_finder ? 0x600 : 0x100);
+    clocks_change(0x24, 7u << 16, to_finder ? 6u << 16 : 0);
+    clocks_on(0x2c, to_finder ? 0x200 : 0x800);
 }
 
 // A picture of w x h pixels at `from` in the middle of the screen or at its top, without Kaizen's.

@@ -4,7 +4,7 @@
 #include "shutter.h"
 
 enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
-       MODE_COUNT = 90, STILL_MODE = 0x0c,
+       MODE_COUNT = 90, STILL_MODE = 0x0c, STILL_RECEIVER = 2,
        REST_200 = 2899, REST_STILL = 260 /* Fuji's gain at ISO 200 and its most: 4095 / rest */,
        BURST_LIVE_MS = FRAME_MS + 6 /* so that one live picture shows between two photos */ };
 /* The sensor's modes: 90 pairs of register and value, always the same registers. */
@@ -14,6 +14,7 @@ enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
  * press waits here and would become a second photo later. Writing ones forgets it. */
 #define SHUTTER_WAITS REG(0xfffb30e0)
 #define INPUT(o) REG(0xfff10000u + (o))
+#define RECEIVER(o) REG(0xfff11000u + (o))      // takes in what the sensor sends, in front of INPUT
 // The two outputs for live pictures. Stopped, they read 1.
 #define PICTURE(i) REG(0xfff12000u + (i) * 0x1000u)
 #define PICTURE_RUNS 0x10001
@@ -38,7 +39,7 @@ static struct {
     uint32_t time /* in eighths of its lines, 0 until told to end */, frames, opened;
     uint32_t next_ms, next_part, frame, frame_rest, carry;  /* a frame in counts of the clock, and 33000ths of one */
     bool mechanical, dozes /* the sensor */, ends, let_go /* the button, since the shutter opened */;
-    uint32_t input[INPUTS], reader[READERS], pictures /* that ran */;
+    uint32_t input[INPUTS], reader[READERS], receiver /* its clock */, pictures /* that ran */;
     uint32_t pressed, since, frame_ms, lines, rest, on /* the switch */;
     unsigned slot, waiting /* stills not stored yet, as shown, or KZ_ERASING */;
     uint32_t up;                            /* when the button was last down */
@@ -77,11 +78,16 @@ static void still_clock(bool on)
     PIN_USE(5, 10, on ? PIN_SPECIAL : PIN_PLAIN);
 }
 
+static void still_reset(void)
+{
+    INPUT(0) &= ~1u;                        /* the bit comes back */
+    for (unsigned i = 0; i < 1000 && !(INPUT(0) & 1); i++) {}
+}
+
 static void still_stop_input(void)
 {
     INPUT(0x38c) = 0;
-    INPUT(0) &= ~1u;                        /* reset; the bit comes back */
-    for (unsigned i = 0; i < 1000 && !(INPUT(0) & 1); i++) {}
+    still_reset();
     still_clock(false);
 }
 
@@ -155,6 +161,21 @@ static void still_quiet(void)
     INPUT(0x250) = 0;
 }
 
+// The receiver has another clock for full frames than for live view. That changes while it stands still.
+static void still_receiver(uint32_t clock)
+{
+    still_quiet();
+    clocks_off(0x2c, 2);
+    clocks_change(0x24, 7u << 28, clock << 28);
+    clocks_on(0x2c, 2);
+}
+static void still_receives(void)
+{
+    still_reset();                          /* a frame asked for before the end of it would never come */
+    RECEIVER(0) = 3;
+    RECEIVER(0) = 2;
+}
+
 // Put the sensor and its receiver in another mode, starting from standby.
 static bool still_mode(struct exposure *e, struct clock *c, bool still_on)
 {
@@ -163,8 +184,9 @@ static bool still_mode(struct exposure *e, struct clock *c, bool still_on)
     if (still_on)
         for (uint32_t n = lines; n >= STILL_LINES; n -= STILL_LINES) more++;
     still_stop_input();
+    RECEIVER(0) &= ~2u;
     if (!still_power(e, c, power | 1)) return false;
-    still_quiet();
+    still_receiver(still_on ? STILL_RECEIVER : still.receiver);
     if (still_on) still_window(STILL_CLOCKS, STILL_LINES);
     else for (unsigned i = 0; i < 9; i++) INPUT(still_input[i]) = still.input[i];
     if (!still_table(e, c, still_on ? TABLE_ELECTRONIC : TABLE_LIVE, true)) return false;
@@ -173,6 +195,7 @@ static bool still_mode(struct exposure *e, struct clock *c, bool still_on)
     if (!still_time(e, c, 0x80, more, height * (more + 1) - lines) || !still_gain(e, c, still_on ? still.rest : e->rest, !still_on) ||
         !still_power(e, c, power)) return false;
     INPUT(0x0c) = still_on ? 0x01110000 : still_was(0x0c);
+    still_receives();
     INPUT(0x88) = still_on ? 0x00170329 : still_was(0x88);
     INPUT(0x8c) = still_on ? 0x000103f9 : still_was(0x8c);
     INPUT(0x10) = still_was(0x10);
@@ -199,8 +222,9 @@ static bool still_mechanical(struct exposure *e, struct clock *c)
     enum { MODE = STILL_MODE | 0x20, WAIT = 779 /* lines of the frames that nobody sees */ };
     still_stop_input();
     shutter_hold(true);
+    RECEIVER(0) &= ~2u;
     if (!still_power(e, c, MODE | 1)) return false;
-    still_quiet();
+    still_receiver(STILL_RECEIVER);
     still_window(SHUTTER_CLOCKS, WAIT);
     if (!still_table(e, c, TABLE_MECHANICAL, true)) return false;
     INPUT(0x50) = 0;
@@ -209,6 +233,7 @@ static bool still_mechanical(struct exposure *e, struct clock *c)
     for (unsigned n = 0; n < 2; n++) still_curtain(n, 0, !(INPUT(CURTAIN(n)) >> 31));
     if (!still_power(e, c, MODE)) return false;
     INPUT(0x0c) = 0x01110000;
+    still_receives();
     INPUT(0x88) = 0x00170000 | (SHUTTER_CLOCKS - 1);
     INPUT(0x8c) = 0x10000 | (WAIT - 1);
     INPUT(0x38c) = 0x10002;
@@ -351,6 +376,7 @@ static bool still_pause(void)
     if (!still.pictures) return false;
     for (unsigned i = 0; i < INPUTS; i++) still.input[i] = INPUT(still_input[i]);
     for (unsigned i = 0; i < READERS; i++) still.reader[i] = REG(still_readers[i]);
+    still.receiver = CLOCKS(0x24) >> 28 & 7;
     for (unsigned i = 0; i < 2; i++) {
         if (!(still.pictures >> i & 1)) continue;
         PICTURE(i) = 0;
