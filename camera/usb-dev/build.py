@@ -3,6 +3,7 @@
 
 python3 camera/usb-dev/build.py SOURCE OUTPUT          position independent, code only
 python3 camera/usb-dev/build.py --linked[=ADDRESS] SOURCE OUTPUT
+python3 camera/usb-dev/build.py --linked=ADDRESS -DNAME=VALUE SOURCE OUTPUT
     may use constant tables; runs at ADDRESS only, by default 0x391000. Zeroed data needs an ADDRESS and the
     program must clear __bss_start to __bss_end itself. Needs ld.lld."""
 import os
@@ -41,14 +42,14 @@ SCRIPT = '''SECTIONS {{ . = {at:#x};
 NO_BSS = 'ASSERT(SIZEOF(.bss) == 0, "zero-initialized data is not loaded")'
 
 
-def link_arm(source: Path, at: int | None = None) -> bytes:
+def link_arm(source: Path, at: int | None = None, defines: tuple[str, ...] = ()) -> bytes:
     mise = Path(os.environ.get('MISE_DATA_DIR', Path.home() / '.local/share/mise'))
     lld = shutil.which('ld.lld') or mise / 'installs/conda-lld/latest/bin/ld.lld'
     with tempfile.TemporaryDirectory() as d:
         obj, script, out = Path(d) / 'a.o', Path(d) / 'a.ld', Path(d) / 'a.bin'
         script.write_text(SCRIPT.format(at=at or 0x391000, check='' if at else NO_BSS))
         subprocess.run(['clang', '--target=armv7r-none-eabi', '-mcpu=cortex-r4', '-marm', '-mfloat-abi=soft', '-Os', '-fno-strict-aliasing',
-                        '-std=c11', '-ffreestanding', '-fno-builtin', '-Wall', '-Werror', '-c', source, '-o', obj],
+                        '-std=c11', '-ffreestanding', '-fno-builtin', '-Wall', '-Werror', *defines, '-c', source, '-o', obj],
                        check=True)
         subprocess.run([lld, '--nmagic', '-e', 'kaizen_main', '-T', script, '--oformat', 'binary', '-o', out, obj],
                        check=True)
@@ -58,6 +59,8 @@ def link_arm(source: Path, at: int | None = None) -> bytes:
 if __name__ == '__main__':
     if sys.argv[1].startswith('--linked'):
         at = sys.argv[1].partition('=')[2]
-        Path(sys.argv[3]).write_bytes(link_arm(Path(sys.argv[2]), int(at, 0) if at else None))
+        *defines, source, output = sys.argv[2:]
+        assert all(one.startswith('-D') for one in defines), __doc__
+        Path(output).write_bytes(link_arm(Path(source), int(at, 0) if at else None, tuple(defines)))
         raise SystemExit
     Path(sys.argv[2]).write_bytes(compile_arm(Path(sys.argv[1])))

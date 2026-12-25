@@ -130,7 +130,7 @@ static void power_off(struct ui *u, struct exposure *e)
     still_stop_input();
     if (live) still_power(e, c, LIVE_TABLE[1] | 1);
     still_quiet();
-    if (live && factory && switched && !dust_off(c, factory) && still_mode(e, c, false)) {
+    if (KZ_MAY >= MAY_SHUTTER && live && factory && switched && !dust_off(c, factory) && still_mode(e, c, false)) {
         power_wait(c, 2 * FRAME_MS);
         still_consume();
         exposure_again(e, tick(c));

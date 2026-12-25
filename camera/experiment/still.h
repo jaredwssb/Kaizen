@@ -390,7 +390,7 @@ static bool still_pause(void)
 
 static enum still_failure still_begin(struct ui *u, struct exposure *e)
 {
-    if (!still_may(u, e)) return STILL_BUSY;
+    if (KZ_MAY < MAY_STORE || !still_may(u, e)) return STILL_BUSY;
     for (unsigned i = 0; i < MODE_COUNT; i++)
         if (STILL_TABLE[2 * i] != LIVE_TABLE[2 * i]) return STILL_UNKNOWN;
     if (STILL_TABLE[0] || STILL_TABLE[1] != STILL_MODE || LIVE_TABLE[1] != 0xec ||
@@ -575,7 +575,8 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         }
         if (ms - still.pressed < delay || finder_moves() || lens_busy() || !exposure_settled(e, ms)) return true;
         // Without its shutter, the camera can still take the photos that do not need it.
-        still.mechanical = (!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T;
+        still.mechanical = KZ_MAY >= MAY_SHUTTER &&
+                           ((!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T);
         TRACE(21) = failed = still_begin(u, e);
         if (failed == STILL_BUSY || failed == STILL_UNKNOWN) {
             still.state = STILL_READY;      /* nothing has changed yet */

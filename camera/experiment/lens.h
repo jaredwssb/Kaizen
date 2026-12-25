@@ -383,6 +383,7 @@ static bool lens_wakes(struct ui *u, uint32_t ms)
 // line, and the RAM that is in use for something else until then.
 static void lens_early(void)
 {
+    if (KZ_MAY < MAY_LENS) return;
     lens.since = tick(&now) - LENS_GONE_MS;
     lens_wakes(&ui, tick(&now));
 }
@@ -512,6 +513,7 @@ static void lens_closed(struct ui *u, struct exposure *e, uint32_t ms)
 // The shutter button starts the search for the focus and ends it. The photo waits for the lens, but not for a good result.
 static bool lens_busy(void)
 {
+    if (KZ_MAY < MAY_LENS) return false;
     if (!lens.known) return LENS_IS_ON && lens.tries < LENS_TRIES;      // it still starts
     return !lens.pressed || focus.state != FOCUS_OVER || lens.moves || lens.light || lens.queued;
 }
@@ -636,6 +638,7 @@ static void lens_tells(struct kz_glass *to)
 
 static void lens_step(struct ui *u, struct exposure *e, uint32_t ms)
 {
+    if (KZ_MAY < MAY_LENS) return;
     if (lens.light && exposure_settled(e, ms)) {
         exposure_give(e, lens.light, ms);
         exposure_again(e, ms);

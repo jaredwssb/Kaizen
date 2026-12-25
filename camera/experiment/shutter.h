@@ -22,6 +22,7 @@ static struct {
 // One runs it and both brake. The second alone would run it backwards, so it never is.
 static void motor_set(bool one, bool two)
 {
+    if (KZ_MAY < MAY_SHUTTER) return;
     if (one) PIN_SET(1, 1, 1);
     PIN_SET(1, 2, two);
     if (!one) PIN_SET(1, 1, 0);
@@ -29,6 +30,7 @@ static void motor_set(bool one, bool two)
 
 static void shutter_move(bool open, uint32_t ms)
 {
+    if (KZ_MAY < MAY_SHUTTER) return;
     PIN_SET(3, 4, !open);
     PIN_SET(3, 5, open);
     shutter.opens = open;
@@ -67,6 +69,7 @@ static void shutter_step(struct clock *c, uint32_t ms)
 // Hold both curtains, first by hand and then by the timing outputs, which have to be on by then.
 static void shutter_hold(bool by_hand)
 {
+    if (KZ_MAY < MAY_SHUTTER) return;
     for (unsigned pin = 0; pin < 2; pin++) {
         if (by_hand) PIN_SET(7, pin, 1);
         PIN_USE(7, pin, by_hand ? PIN_PLAIN : PIN_SPECIAL);

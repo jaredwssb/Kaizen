@@ -207,6 +207,8 @@ static bool develop_next(void)
         } else develop_preview(raw, done++, photo.look);
         if (done == KZ_PREVIEW_H) {
             kz_dng_header((uint8_t *)raw, &photo);
+            for (uint32_t at = KZ_DNG_HEADER + 3 * KZ_PREVIEW_W * KZ_PREVIEW_H; at < KZ_DNG_RAW; at += 4)
+                *(uint32_t *)(raw + at) = 0;        /* whatever the RAM had there stays out of the file */
             develop_flush();
         }
         s->preview = done;

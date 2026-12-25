@@ -1,6 +1,7 @@
 #include "views.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 static uint32_t pixels[720 * 480 + 2];
 
@@ -79,6 +80,13 @@ int test_views(void)
     PRESS(DOWN);
     PRESS(MENU_OK);
     assert(v.view == KZ_INFO && kz_draw_view(&v, &out));
+    static uint32_t plain[720 * 480];
+    memcpy(plain, out.pixels, sizeof plain);
+    v.reports = true;
+    memset(v.report, 0xff, sizeof v.report);        /* the longest line stays on the screen */
+    assert(kz_draw_view(&v, &out) && memcmp(plain, out.pixels, sizeof plain));
+    for (int y = 0; y < KZ_DISPLAY_H; y++) assert(!out.pixels[y * 720 + 719]);
+    v.reports = false;
     PRESS(DISP_BACK);
     assert(v.line == KZ_SET_ABOUT && v.view == KZ_SETUP);
     for (int i = KZ_PHOTO; i <= KZ_INFO; i++) {

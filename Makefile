@@ -138,6 +138,15 @@ session-build:
 	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 camera/experiment/resident.c $(SESSION)/resident.bin
 	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 camera/experiment/cold.c $(SESSION)/FM_EXR2.BIN
 
+# For the first starts on a camera, one step after the other: docs/first-start.md. Only builds.
+FIRST = $(OUT)/first-start
+.PHONY: first-start
+first-start:
+	@mkdir -p $(FIRST)/1-look $(FIRST)/2-photos $(FIRST)/3-shutter
+	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 -DKZ_MAY=1 camera/experiment/cold.c $(FIRST)/1-look/FM_EXR2.BIN
+	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 -DKZ_MAY=2 camera/experiment/cold.c $(FIRST)/2-photos/FM_EXR2.BIN
+	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 -DKZ_MAY=3 camera/experiment/cold.c $(FIRST)/3-shutter/FM_EXR2.BIN
+
 session-run: session-build
 	cd "$(REFERENCE_ROOT)" && .venv/bin/python -B "$(CURDIR)/camera/experiment/session.py" $(SESSION_MODES)
 

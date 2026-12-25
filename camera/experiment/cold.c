@@ -49,18 +49,24 @@ __attribute__((used)) void cold_main(void)
     STATE->per_ms = PER_MS;
     STATE->phase = KZ_WAITING;
     cold_pins();
+    lamp(false, true);
     now = cold_clock();
     lens_early();
     cold_second();
     const uint8_t *factory = cold_factory(&now) ? factory_data() : NULL;
+    TRACE(29) = tick(&now);
     if (factory) cold_screen(&now, factory);
-    uint32_t woke = tick(&now);
+    uint32_t woke = TRACE(30) = tick(&now);
+    lamp(true, true);
     cold_dials();
     cold_date(&now, STORE->date);
     finder.place = STORE->date[4] + STORE->date[5];     /* somewhere else after each start */
     card_start(&now);
     settings_recall(PER_MS);
-    if (cold_tables(&now) && cold_sensor(&now)) cold_live();
+    bool tables = cold_tables(&now), sensor = tables && cold_sensor(&now);
+    if (sensor) cold_live();
+    TRACE(31) = tick(&now) | (uint32_t)(factory != NULL) << 16 | (uint32_t)tables << 17 | (uint32_t)sensor << 18;
+    lamp(true, false);
     while (tick(&now) - woke < 123) lens_step(&ui, &exposure, tick(&now));
     // Where the modules look for what Fuji's software leaves them.
     FRAME_POINTER = OVERLAY;
@@ -70,7 +76,7 @@ __attribute__((used)) void cold_main(void)
     if (STORE->recalled == RECALL_DONE) kept_look = STORE->settings.choice[KZ_LOOK];
     STATE->ui = ui_start(&ui, &now, kept_look);
     if (STATE->ui) settings_use(&ui);
-    ui.views.erases = true;
+    ui.views.erases = KZ_MAY >= MAY_LENS;
     exposure_start(&exposure);
     STATE->trouble = exposure.trouble;
     BACKLIGHT = backlight(&ui);

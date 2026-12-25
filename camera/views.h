@@ -14,6 +14,7 @@ static inline bool kz_same_preferences(struct kz_preferences a, struct kz_prefer
 {
     return a.files == b.files && a.brightness == b.brightness;
 }
+enum { KZ_REPORT = 6 };
 struct kz_views {
     enum kz_view view;
     enum { KZ_NO_ERROR, KZ_CARD_FAILED, KZ_PHOTO_FAILED } error;
@@ -22,6 +23,8 @@ struct kz_views {
     struct kz_preferences kept, trial;
     bool erases;            // Set by the caller: this Kaizen can erase the card.
     bool erase, erase_now;  // On trial in Setup, and kept. The caller takes back the second when it starts.
+    bool reports;           // Set by the caller: About ends with these numbers, for whoever tests this Kaizen.
+    uint16_t report[KZ_REPORT];
 };
 
 // Call before the Q menu. False passes the control through, including both shutter stages.

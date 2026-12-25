@@ -91,6 +91,7 @@ static bool card_ready(struct clock *c)
 static bool card_once(struct clock *c, struct ui *u, uint32_t lba, uint32_t count, uint32_t ram, bool write)
 {
     enum { DONE = 2, STEP = 8, FAILED = 0xffff8000 };
+    if (KZ_MAY < MAY_STORE && write && count) return false;
     uint16_t clock = SD16(0x2c);
     if ((SD(0x24) & 3) || SD(0x30) || (clock & 3) != 3) return false;
     if (!(clock & 4)) SD16(0x2c) = clock | 4;

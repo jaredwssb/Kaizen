@@ -965,8 +965,9 @@ def electronic():
 class Cold(Camera):
     """Kaizen alone, from the boot ROM on: the start block that is in the camera's flash since stage 1 finds it
     on the card. Fuji's software never runs."""
-    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=()):
-        """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each."""
+    def __init__(self, previous=None, *, flash=None, locked=False, lens=None, fast=None, watched=(), program=None):
+        """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each. `program` is another
+        build than the usual one."""
         def insert(board):
             card = CardFiles.for_board(board)
             if previous:
@@ -986,7 +987,7 @@ class Cold(Camera):
         self.b = strict_rec.construct(
             firmware_document(registry.load(FID)), prepare(FID), {}, stock_card=True, card_present=True, cold_observer=insert,
             option_overlay_id=emulator_target.RECIPES[FID].still_option_overlay_id, instruction_limit=1_200_000_000,
-            card_files=None if previous else {"FM_EXR2.BIN": (OUT / "FM_EXR2.BIN").read_bytes()}, stock_lens=lens,
+            card_files=None if previous else {"FM_EXR2.BIN": (program or OUT / "FM_EXR2.BIN").read_bytes()}, stock_lens=lens,
             picture_ticks=PICTURE_TICKS, card_high_speed=fast)
         self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
         load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
@@ -2877,6 +2878,149 @@ def cold_prepare():
     print("PASS  A card without a file system gets one, which macOS accepts and the camera starts from")
 
 
+def cold_first(steps=(1, 2, 3)):
+    """The three builds for the first starts on a camera, with a lens on it. Each does all that somebody could do with
+    it, but nothing that it must not: `docs/first-start.md`."""
+    CARD, PORTS, CURTAINS = 0xfff5000c, 0xfff89000, (0xfff100c4, 0xfff100d8)
+    SHUTTER = {(1, 1), (1, 2), (3, 4), (3, 5), (3, 7), (7, 0), (7, 1), (2, 11)}     # and the ultrasound
+    LENS = {(2, 12), (2, 14), (2, 15), (13, 2), (13, 5), (13, 8)}
+    ranges = [(at, at + 4) for at in (CARD, *CURTAINS)] + [(PORTS + port * 0x40 + at, PORTS + port * 0x40 + at + 8) for port in range(16) for at in (0, 12)]
+
+    def moved(writes):
+        """The pins that were high, and those that were anything else than what the table at the start has made them."""
+        pins, table, high, moved = {}, None, set(), set()
+        for _, address, value in writes:
+            port, at = divmod(address - PORTS, 0x40)
+            if table is None and port == 15 and value >> 16 in (1, 4):
+                table = dict(pins)                      # the lamp: the pins are ready
+            if value == 0xffff0000:                     # nothing is driven any more, when the camera goes off
+                continue
+            if not at:
+                high |= {(port, pin) for pin in range(16) if value >> pin & value >> 16 + pin & 1}
+            wide = 2 if at >= 12 else 1
+            for n in range(16 // wide):
+                if value >> 16 + n * wide & (1 << wide) - 1:
+                    pin, now = (port, n + (8 if at == 16 else 0), min(at, 12)), value >> n * wide & (1 << wide) - 1
+                    if table is not None and table.get(pin) != now:
+                        moved.add(pin[:2])
+                    pins[pin] = now
+        return high, moved
+
+    for step in steps:
+        name, flash = ("1-look", "2-photos", "3-shutter")[step - 1], []
+
+        def contents(board):
+            medium = board.native.nand_medium("nand")
+            flash.append([bytes(medium.read(at * 0x20000, 0x20000)) for at in range(1024)])
+            return [], []
+
+        camera = Cold(program=ROOT / "build/kaizen/first-start" / name / "FM_EXR2.BIN", lens="prime", watched=ranges, flash=contents)
+        card = camera.media.medium().revision
+        frames, luma = camera.live_frames(500), camera.field("luma")
+        assert not camera.field("trouble") and frames > 10 and abs(luma - LUMA) < 8, (camera.field("trouble"), frames, luma)
+        stills = Stills(camera)
+        for _ in range(2):
+            stills.press()
+            camera.advance(1500)
+        if step == 1:
+            assert camera.noticed("cold-first-1")       # Photo not taken
+        else:
+            stills.saved(2)
+            assert not camera.noticed()
+            stills.take(3, ("JPG",))
+        # Q menu with another look, Setup, Play, the viewfinder, and the self-timer that is stopped.
+        camera.quick_menu(0)
+        camera.dial(1)
+        camera.key(100)
+        camera.advance(300)
+        assert camera.field("committed") == 1
+        camera.key(100)
+        assert camera.word(TRACE) == 4
+        for key in (400, 400):
+            camera.key(key, 8)
+        camera.dial(1)
+        camera.advance(200)
+        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR").convert("RGB").save(OUT / f"cold-first-{step}-setup.png")
+        for key in (400, 400):
+            camera.key(key, 8)
+        camera.key(100)
+        camera.advance(200)
+        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR").convert("RGB").save(OUT / f"cold-first-{step}-about.png")
+        camera.key(650)
+        camera.key(650)
+        camera.advance(300)
+        assert not camera.word(TRACE)
+        camera.key(890, 6)
+        camera.advance(2500)
+        assert camera.word(TRACE) == 1
+        camera.key(890, 6)
+        native = camera.b.native if hasattr(camera.b.native, "set_proximity") else camera.b._native
+        for near in (1, 0):
+            native.set_proximity("control_bus0", 0x44, near)
+            camera.advance(900)
+        if step > 1:
+            assert [one for one in camera.names() if one.startswith("DSCF")] == [f"DSCF{n:04}.JPG" for n in (1, 2, 3)], camera.names()
+        assert not camera.field("crashes") and not camera.word(TRACE + 112) and camera.field("phase") == 2
+        medium, seconds = camera.media.medium(), power_off(camera)
+        writes = written(camera.b)
+        commands = [value >> 24 & 63 for _, address, value in writes if address == CARD]
+        commands = {("A" if before == 55 else "") + str(one) for before, one in zip([0] + commands, commands)}
+        curtains = sum(address in CURTAINS and value >> 16 & 1 for _, address, value in writes)
+        high, pins = moved(one for one in writes if one[1] >= PORTS)
+        print(f"{name}: off after {seconds:.1f} s, card commands {' '.join(sorted(commands))}, curtains {curtains}, "
+              f"the shutter's pins {sorted(high & SHUTTER)}", flush=True)
+        assert not pins & LENS and high & SHUTTER == (SHUTTER if step == 3 else set()), (pins & LENS, high)
+        assert curtains > 4 if step == 3 else not curtains
+        if step == 1:
+            assert camera.media.medium().revision == card and commands <= {
+                "0", "2", "3", "7", "8", "9", "10", "12", "13", "17", "18", "55", "6", "A6", "A13", "A41", "A42", "A51", "16"}
+            assert camera.names() == ["FM_EXR2.BIN"]
+        else:
+            check_card(camera.media.medium())
+        contents(camera.b)                              # only the start block, which was put there for the test
+        assert [at for at, (old, new) in enumerate(zip(*flash)) if old != new] == [2]
+    print("PASS  The builds for the first starts only do what each of them may")
+
+
+def cold_ram():
+    """What the RAM holds before the start is anything on a camera. In the emulator it is the same byte everywhere, which
+    hides a program that forgets to clear something. Here it is random, and then what the start before this one has left."""
+    def start(contents, previous=None):
+        def fill(board):
+            for at in range(0, RAM, MB) if contents else ():
+                old, new = bytes(board.read_memory(at, MB)), bytearray(contents(at))
+                for page in range(0, MB, 1024) if len(set(old)) > 1 else ():       # the boot ROM's own
+                    if len(set(old[page:page + 1024])) > 1:
+                        new[page:page + 1024] = old[page:page + 1024]
+                board.write_memory(at, bytes(new))
+            board.write_memory(kaizen.STATE, bytes(256))        # or Cold() sees that the one before is running
+            return [], []
+
+        camera = Cold(flash=fill)
+        frames, luma, trouble = camera.live_frames(300), camera.field("luma"), camera.field("trouble")
+        assert not trouble and abs(luma - LUMA) < 5 and frames > 10, (trouble, luma, frames, hex(camera.word(TRACE + 124)))
+        camera.setup("both")
+        photos = Stills(camera).take(1, ("JPG", "DNG"))
+        camera.key(890, 6)
+        camera.screen(1, "cold-ram", 1)
+        camera.key(650)
+        assert not camera.field("crashes")
+        left = [bytes(camera.b.read_memory(at, MB)) for at in range(0, RAM, MB)] if not contents else None
+        assert power_off(camera) < 2
+        return photos, left
+
+    MB, RAM = 1 << 20, 0x20000000
+    noise = random.Random(7).randbytes(3 * MB)
+    first, left = start(None)
+    again, _ = start(lambda at: noise[at // MB * 4099 * 4 % MB:][:MB])
+    assert again == first
+    again, _ = start(lambda at: left[at // MB])
+    assert again == first
+    print("PASS  Kaizen starts from any contents of the RAM, and takes the same photo, bit for bit")
+
+
 def cold_flash():
     """Flash with bad blocks, and the factory's data the way a used camera has them: in one record of 33 blocks
     that lie anywhere. The virtual camera has only its short copy."""
@@ -3559,6 +3703,10 @@ if __name__ == "__main__":
             cold_erase()
         elif mode == "cold-flash":
             cold_flash()
+        elif mode == "cold-ram":
+            cold_ram()
+        elif mode.startswith("cold-first"):
+            cold_first((1, 2, 3) if mode == "cold-first" else (int(mode[-1]),))
         elif mode == "still-press":
             still_press()
         elif mode == "still-card":

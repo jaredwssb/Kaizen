@@ -86,12 +86,14 @@ Timeless and functional, without belonging to a period or style.
 | Burst | emulator only, with full-frame photos. It goes on as long as the button is down, with a live picture between two photos: 6 a second. |
 | DRIVE button, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look and is automatic. Kaizen measures it itself in the live picture, and its own photos get the same. A half-press holds it. Seen in the emulator only. |
-| Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, is the standard in the emulator, with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
+| Taking a photo | emulator only: Kaizen's own full-frame still, as JPEG, DNG or both, with the mechanical shutter at every place of the dial, B and T included. Fuji's image hardware develops it there. |
 | Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs, embedded RAF previews and Kaizen's DNGs from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
 | Setup | ARM experiment and browser. In the X-E2 emulator the file type counts for the next photo and the LCD's light follows the dial. Both are kept in a small file on the card, with look, ISO and drive. Browser choices are session-only. Only the browser simulates brightness. About opens. Connect is unavailable. |
 | Format card | emulator only, where Kaizen started the camera: the line says "Keep photos", the dial changes it to "Erase all" in orange and OK does it. What starts Kaizen, and its settings, stay on the card. A card without a file system gets one. Unavailable elsewhere. |
 | Power switch | emulator only: waiting photos are stored, the screen goes dark at once and the sensor is cleaned for a second. Back on in that second returns to Shoot. |
 | Viewfinder | Kaizen alone in the emulator: an eye switches it on and the LCD off. The live picture has the line of values below it, not over it. Everything else is as on the LCD. |
+| Lamp beside the viewfinder | Kaizen alone in the emulator: orange until all photos are on the card, otherwise off. While the camera starts it shows [how far that has come](first-start.md). |
+| About | the camera and its firmware. Where Kaizen started the camera, also [six numbers](first-start.md) about that start and the last failures. |
 | Two minutes without a button or dial | emulator only, where Kaizen started the camera: it switches itself off, as with Fuji's software. |
 | Starting without Fuji's software | emulator only: live view 1.25 s after power, with everything in this table that does not name Fuji. |
 | Companion app | not started |

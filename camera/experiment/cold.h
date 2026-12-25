@@ -37,11 +37,21 @@ static void cold_pins(void)
         { 0x340, 0x40004 }, { 0x344, 0x200000 }, { 0x34c, 0xc000000 }, { 0x340, 0x200020 },
         { 0x418, 0 }, { 0x41c, 0x552aa95 }, { 0x458, 0xffffff }, { 0x45c, 0 },      /* two more have no levels. One is the card's */
     };
+    // Fuji's loader starts with this clock and nothing ever stops it. What needs it is unknown, and the emulator does without.
+    clocks_on(0x30, 0x10);
     for (unsigned p = 0; p < 16; p++) {
         static const uint8_t at[7] = { 0x18, 0xc, 0x10, 8, 0, 4, 0x1c };
         for (unsigned i = 0; i < 7; i++) PINS(p * 0x40 + at[i]) = ports[p][i] | (i && i < 6 ? 0xffff0000 : 0);
     }
     SET(0xfff89000, later);
+}
+
+// The lamp beside the viewfinder. While the camera starts it says how far that has come: orange, both, then green. Later it
+// is orange until all photos are on the card.
+static void lamp(bool green, bool orange)
+{
+    PIN_SET(15, 2, !green);
+    PIN_SET(15, 0, !orange);
 }
 
 // Kaizen looks at the hardware itself and takes no interrupts. But the emulated devices write

@@ -133,7 +133,7 @@ static bool card_start(struct clock *c)
     uint32_t sectors = card_opens(c);
     if (sectors && !card_hurries(c)) sectors = card_opens(c);
     if (!sectors) return false;
-    STORE->locked = CARD_IS_LOCKED;
+    STORE->locked = KZ_MAY < MAY_STORE || CARD_IS_LOCKED;
     STORE->sectors = sectors;
     barrier();
     return true;
@@ -175,6 +175,19 @@ static void card_watch(struct ui *u)
 
 // With every turn of the main loop. The shutter button comes first wherever the camera is: when
 // nothing covers the live picture any more, still_step sees that it is held.
+// What About says: what this build may do, how far the start came (7 is all the way) and its ms, crashes, and why the last
+// photo and the lens failed. See docs/first-start.md.
+static void cold_reports(struct kz_views *v)
+{
+    v->reports = true;
+    v->report[0] = KZ_MAY;
+    v->report[1] = (uint16_t)(TRACE(31) >> 16);
+    v->report[2] = (uint16_t)TRACE(31);
+    v->report[3] = (uint16_t)(STATE->crashes + STATE->trouble * 100);
+    v->report[4] = (uint16_t)TRACE(21);
+    v->report[5] = (uint16_t)TRACE(28);
+}
+
 static void cold_step(struct ui *u)
 {
     if (u->shutter) {
@@ -186,6 +199,8 @@ static void cold_step(struct ui *u)
         STORE->erase++;
         barrier();
     }
+    if (u->views.view == KZ_SETUP) cold_reports(&u->views);
     card_watch(u);
     power_watch(u);
+    lamp(false, store_waits());
 }

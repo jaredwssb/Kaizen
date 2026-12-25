@@ -443,8 +443,9 @@ Limits:
 
 `make session-build` also makes `FM_EXR2.BIN` from [cold.c](../camera/experiment/cold.c): the same Kaizen, as the only program
 from the camera's boot ROM on. The block that [startblock.py](#programs-on-the-camera-over-usb) puts into the flash loads
-this file from the card, as it does with `boot.S`. Without the card, Fuji's software starts as always. **The file is for
-the emulator only.** It moves the shutter motor, writes to the card and switches supplies, none of which a camera has tried.
+this file from the card, as it does with `boot.S`. Without the card, Fuji's software starts as always. **No camera has run
+this file yet.** It moves the shutter motor, writes to the card and switches supplies. `make first-start` builds three careful
+versions for the [first starts on a camera](first-start.md), and the lamp beside the viewfinder shows how far a start came.
 
 What [Fuji's software did before](../camera/experiment/cold.h) is now Kaizen's:
 
@@ -475,6 +476,9 @@ strengths for the card's signals. The `cold-fast` test compares what both send t
 with. If a transfer fails, Kaizen goes back to 25 MHz until the next card, and if the card has no answer to the questions it
 starts from the beginning. Four tries in all, 50 ms apart, are as many as in Fuji's driver, which stays at the same clock. In trials
 with transfers made to fail, three failures in a row cost no photo, at either clock. After four the photo is not saved, and the notice says so.
+
+The RAM of a camera holds anything when it starts, while the emulator has the same byte everywhere. The `cold-ram` test starts with
+random contents, and with those of an earlier start. The photo is the same, bit for bit.
 
 The `cold-crash` test makes Kaizen
 crash. Live view goes on, and after the fourth crash the camera switches itself off.
