@@ -44,12 +44,15 @@ static bool fuji_quiet(void)
 
 /* Nor in the middle of measuring the light? What was begun before Kaizen would be finished after it,
  * and the next half-press would take that old result. Between two frames nothing is under way: four
- * parts of its recorder rest, and the frame that exposure_tell will change is complete. */
+ * parts of its recorder rest, and the frame that exposure_tell will change is complete. Nor has the news
+ * of a frame just come: for 0.1 ms they rest although their next work is there. */
 #define FUJI_AT(n) (((const volatile uint16_t *)0x1619400)[n])
 #define FUJI_FRAME_DONE REG(0x17d966c)
+#define FUJI_NEWS REG(0x1654e4c)
 static bool fuji_measured(void)
 {
-    return FUJI_AT(13) == 2 && FUJI_AT(14) == 1 && FUJI_AT(24) == 1 && FUJI_AT(29) == 1 && FUJI_FRAME_DONE == 2;
+    return FUJI_AT(13) == 2 && FUJI_AT(14) == 1 && FUJI_AT(24) == 1 && FUJI_AT(29) == 1 && FUJI_FRAME_DONE == 2 &&
+           FUJI_NEWS != 0x3f00;
 }
 
 static uint32_t fuji_core(void)
