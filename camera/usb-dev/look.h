@@ -45,14 +45,19 @@ static void look_range(struct look_state *l, uint32_t times)
     barrier();
 }
 
+static void look_white(const struct look_state *l, const struct look *k)
+{
+    uint32_t red = l->red * k->warm[0] >> 8, blue = l->blue * k->warm[1] >> 8;
+    LOOK_REGISTER(0x200) = (red > 0x7fff ? 0x7fff : red) | l->green << 16;
+    LOOK_REGISTER(0x204) = blue > 0x7fff ? 0x7fff : blue;
+}
+
 static void look_show(struct look_state *l, unsigned slot)
 {
     const struct look *k = &looks[slot];
     const uint32_t *w = k->words;
-    uint32_t red = l->red * k->warm[0] >> 8, blue = l->blue * k->warm[1] >> 8;
     LOOK_REGISTER(0x12c) = 1024;
-    LOOK_REGISTER(0x200) = (red > 0x7fff ? 0x7fff : red) | l->green << 16;
-    LOOK_REGISTER(0x204) = blue > 0x7fff ? 0x7fff : blue;
+    look_white(l, k);
     for (int i = 0; i < LOOK_MATRIX; i++) LOOK_REGISTER(0x400 + 4 * i) = *w++;
     LOOK_REGISTER(0x500) = 0x65554322;
     LOOK_REGISTER(0x504) = 6;
@@ -92,19 +97,42 @@ static void look_stop(struct look_state *l)
 
 static bool look_reversible(const struct look_state *l) { return l->on && looks[l->shown].back[0]; }
 
+/* The light, 0 to 4095, behind each level of a picture with this curve. */
+static void look_levels(const uint8_t *curve, uint16_t *level)
+{
+    for (int v = 0, at = 0; v < 256; v++) {
+        while (at < 1023 && curve[at] < v) at++;
+        level[v] = (uint16_t)(4 * at + 2);
+    }
+}
+
+/* What undoes a look's color, then the white-balanced light behind a point: Y Y Cb Cr. False if the
+ * curve ends there, so that it can have been more. */
+static void look_color(const struct look *k, int *color)
+{
+    color[0] = (int)divide(1436u << 10, k->words[LOOK_WORDS - 2] & 0x1fff);     /* 1.402 and 1.772 over the look's */
+    color[1] = (int)divide(1815u << 10, k->words[LOOK_WORDS - 1] & 0x1fff);
+}
+static bool look_undo(const struct look *k, const int *color, const uint16_t *level, const uint8_t *p, int *scene)
+{
+    int luma = p[0], red = (p[3] - 128) * color[0] >> 10, blue = (p[2] - 128) * color[1] >> 10;
+    int green = luma - ((521 * red + 199 * blue) >> 10), light[3];
+    light[0] = level[look_byte(luma + red)];
+    light[1] = level[look_byte(green)];
+    light[2] = level[look_byte(luma + blue)];
+    for (int i = 0; i < 3; i++) scene[i] = look_part(k->back + 3 * i, light);
+    return luma + red < 250 && green < 250 && luma + blue < 250;
+}
+
 /* Take a point of the live picture for each pixel of a small one, a tenth of its size. A pair of
  * pixels is 4 bytes. Needs look_reversible. */
 static void look_take(struct look_state *l)
 {
-    const uint8_t *curve = LOOK_CURVES[l->shown];
     for (int y = 0; y < KZ_THUMB_H; y++) {
         const volatile uint32_t *row = (const volatile uint32_t *)(l->picture + (y * 10 + 5) * 1440);
         for (int x = 0; x < KZ_THUMB_W; x++) LOOK_POINTS[y][x] = row[x * 5 + 2];
     }
-    for (int v = 0, at = 0; v < 256; v++) {
-        while (at < 1023 && curve[at] < v) at++;
-        l->level[v] = (uint16_t)(4 * at + 2);
-    }
+    look_levels(LOOK_CURVES[l->shown], l->level);
     l->taken = l->shown;
 }
 
@@ -112,17 +140,10 @@ static void look_take(struct look_state *l)
 static void look_row(const struct look_state *l, struct kz_thumbnails *t, int y)
 {
     const struct look *then = &looks[l->taken];
-    const uint16_t *level = l->level;
-    int reds = (int)(then->words[LOOK_WORDS - 2] & 0x1fff), blues = (int)(then->words[LOOK_WORDS - 1] & 0x1fff);
-    reds = (int)divide(1436u << 10, reds);      /* 1.402 and 1.772 over the look's color */
-    blues = (int)divide(1815u << 10, blues);
+    int color[2], scene[3];
+    look_color(then, color);
     for (int x = 0; x < KZ_THUMB_W; x++) {
-        const uint8_t *p = (const uint8_t *)&LOOK_POINTS[y][x];
-        int luma = p[0], red = (p[3] - 128) * reds >> 10, blue = (p[2] - 128) * blues >> 10, light[3], scene[3];
-        light[0] = level[look_byte(luma + red)];
-        light[1] = level[look_byte(luma - ((521 * red + 199 * blue) >> 10))];
-        light[2] = level[look_byte(luma + blue)];
-        for (int i = 0; i < 3; i++) scene[i] = look_part(then->back + 3 * i, light);
+        look_undo(then, color, l->level, (const uint8_t *)&LOOK_POINTS[y][x], scene);
         for (int i = 0; i < LOOK_COUNT; i++) {
             t->slot[i][y * KZ_THUMB_W + x] = look_pixel(&looks[i], LOOK_CURVES[i], scene);
         }

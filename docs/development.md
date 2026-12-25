@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash` and `cold-flash`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash` and `cold-balance`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -420,9 +420,27 @@ and starts the next card, which gets the settings too. The shutter button leads 
 from every screen, and the same press takes the photo. The `cold-crash` test makes Kaizen
 crash. Live view goes on, and after the fourth crash the camera switches itself off.
 
+White balance is [Kaizen's own](../camera/experiment/cold_balance.h) here. When Fuji's software has started the camera, Kaizen still takes
+what that measured last. Kaizen undoes the look and the gains at 1350 points of the live picture and
+[averages those](../camera/xe2/balance.h) whose color lies near the line on which daylight and lamps lie, 2500 to 7500 K for
+this sensor, with room for greener lamps. Without such points it keeps to the usual white. The picture changes about as fast as
+with Fuji, 1 s for nearly all of it. The photo gets the gains of the live picture. A half-press holds them, and so does a
+look in black and white.
+
+48 photos under six lights each, in the emulator, as the difference from the gains that make the light white. The photos
+have casts of their own, which count as errors here, and none of this has seen a real sensor:
+
+| Stops for red and blue | Fuji | Kaizen |
+| --- | ---: | ---: |
+| Root mean square | 0.42 | 0.22 |
+| Nine of ten photos within | 1.02 | 0.45 |
+| Worst | 1.91 | 1.21 |
+
+Kaizen is closer in 79 % of them. The `cold-balance` test has gray in six lights and gets within 0.12 stops.
+To review with photos from the real camera: how much the usual white counts (`BALANCE_USUAL`), and the line itself.
+
 Limits:
 
-- White balance is one fixed value, near daylight. Until now it came from Fuji's last measurement.
 - Only SDHC cards with FAT32. SDXC cards come with exFAT, which Kaizen cannot read yet.
 - No autofocus, viewfinder, USB, battery level or automatic switch-off.
 - The card stays at 25 MHz. The virtual card does not offer the faster mode, so Fuji's switch to it is untested.

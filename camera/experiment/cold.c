@@ -4,6 +4,7 @@
 #define KZ_XE2_COLD
 #pragma clang diagnostic ignored "-Wunused-function"    // what borrows the camera from Fuji and gives it back
 #include "resident.c"
+#include "cold_balance.h"
 #include "cold.h"
 #include "cold_card.h"
 

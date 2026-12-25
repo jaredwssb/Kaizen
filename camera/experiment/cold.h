@@ -426,10 +426,10 @@ static void cold_live(void)
     for (uint32_t at = LIVE_PICTURE; at < LIVE_PICTURE + SCREEN * 2; at += 4) REG(PAST_CACHE(at)) = 0x80800000;
     SET(0xfff13000, picture);
     SET(0xfff6e000, layer);
-    // What Fuji's software leaves behind for a daylight white balance.
+    // What Fuji's software leaves behind, with the usual white balance.
     volatile uint32_t *look = (volatile uint32_t *)PAST_CACHE(FUJI_LOOK_AT);
-    look[0x3c / 4] = 0x12e0230;
-    look[0x40 / 4] = 0x22f;
+    look[0x3c / 4] = BALANCE_GREEN << 16 | BALANCE_RED;
+    look[0x40 / 4] = BALANCE_BLUE;
     look[0x98 / 4] = 0x65554322;
     look[0x9c / 4] = 6;
     FUJI_HOLDS_LOOK = 1;

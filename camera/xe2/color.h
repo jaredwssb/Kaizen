@@ -14,7 +14,7 @@ static int look_bezier(const uint32_t *points, int s, int t)
 }
 
 /* The 8-bit level for each of 1024 steps of light. */
-static void look_curve(const struct look *k, uint8_t *out)
+static inline void look_curve(const struct look *k, uint8_t *out)
 {
     static const uint8_t width[9] = { 4, 4, 5, 6, 7, 7, 7, 8, 8 };      /* powers of 2 */
     for (int s = 0; s < 9; s++)
@@ -49,7 +49,7 @@ static int look_part(const int16_t *m, const int *v)
 static uint32_t look_byte(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
 // White-balanced 12-bit linear RGB to packed RGBA. The matrix includes warmth.
-static uint32_t look_pixel(const struct look *k, const uint8_t *curve, const int *scene)
+static inline uint32_t look_pixel(const struct look *k, const uint8_t *curve, const int *scene)
 {
     int r = curve[look_part(k->light, scene) >> 2];
     int g = curve[look_part(k->light + 3, scene) >> 2];

@@ -1025,13 +1025,14 @@ class Cold(Camera):
         self.advance(wait_ms)
 
     def crash(self):
-        """Core 0 comes across an instruction that it must not have."""
+        """Core 0 comes across an instruction that it must not have, once."""
         crashes, at = self.field("crashes"), self.b.native.reg_read(0, '"Pc"')
         kept = bytes(self.b.read_memory(at, 4))
         self.b.write_memory(at, b"\0\0\0\xef")
         while self.field("crashes") == crashes and not self.b.failure:
-            self.b.run(200)
+            self.b.run(5)
         self.b.write_memory(at, kept)
+        assert self.field("crashes") == crashes + 1
 
 
 class Stills:
@@ -1890,6 +1891,80 @@ def cold_crash():
     print("PASS  The camera survives three crashes and switches itself off after the fourth")
 
 
+def cold_balance():
+    """The live picture finds its white in the light of lamps and of the sky, and the photo gets the same.
+    Nothing moves while the scene does not, during a half-press, or in black and white."""
+    camera = Cold()
+    camera.setup("both")
+    stills = Stills(camera)
+    lights = {"2500 K": (-.75, .74), "2856 K": (-.55, .48), "3600 K": (-.25, .11), "6000 K": (.25, -.43), "7500 K": (.39, -.61),
+              "a green lamp": (.13, .27)}   # stops for red and blue that make it white
+
+    def light(red, blue):
+        parts = [2 ** -red, 1, 2 ** -blue]
+        camera.b.set_scene_rgb(6, 4, bytes(round(255 * ((20 + 8 * i) / 255 * part / max(parts)) ** (1 / 2.2))
+                                           for i in range(24) for part in parts), white_luminance=24)
+
+    def gains():
+        both = camera.word(TRACE + 104)
+        return both & 0xffff, both >> 16
+
+    def color():
+        """Mean Cb and Cr of the live picture. Gray is 0."""
+        frame = camera.b.read_memory(camera.word(0xc7c180) & 0x3ffffff0, 720 * 480 * 2)
+        return [sum(frame[at::4]) / (720 * 240) - 128 for at in (2, 3)]
+
+    for name, values in lights.items():
+        light(*values)
+        camera.advance(80)
+        began = color()
+        camera.advance(920)
+        soon = color()
+        camera.advance(800)
+        then, settled = gains(), color()
+        off = [math.log2(gain / usual) - value for gain, usual, value in zip(then, (560, 559), values)]
+        print(f"{name}: Cb and Cr {began[0]:+.0f} {began[1]:+.0f}, after 1 s {soon[0]:+.1f} {soon[1]:+.1f}, then "
+              f"{settled[0]:+.1f} {settled[1]:+.1f}; {off[0]:+.2f} {off[1]:+.2f} stops from white", flush=True)
+        assert max(map(abs, soon)) < 6 and max(map(abs, settled)) < 4 and max(map(abs, off)) < .2
+        camera.advance(1000)
+        assert gains() == then
+
+    light(*lights["2856 K"])
+    camera.advance(1800)
+    then = gains()
+    camera.pin(2, 0)
+    camera.advance(200)
+    light(*lights["7500 K"])
+    camera.advance(1000)
+    assert gains() == then
+    light(*lights["2856 K"])
+    camera.advance(300)
+    camera.pin(2, 1)
+    camera.advance(300)
+    data = stills.take(1, ("JPG", "DNG"))[1]
+    red, green, blue = ImageStat.Stat(camera.jpeg(1)).mean
+    print(f"Photo under 2856 K: {red:.0f} {green:.0f} {blue:.0f}", flush=True)
+    assert max(abs(red - green), abs(blue - green)) < 6
+    balance = developed(data)[2]
+    assert all(abs(balance[at] / balance[1] - gain / 302) < .01 for at, gain in ((0, then[0]), (2, then[1])))
+
+    camera.quick_menu(0)
+    camera.dial(5)
+    camera.key(100)
+    camera.advance(500)
+    assert camera.field("committed") == 5        # Silver
+    then = gains()
+    light(*lights["7500 K"])
+    camera.advance(1000)
+    assert gains() == then
+    camera.quick_menu(0)
+    camera.dial(-5)
+    camera.key(100)
+    camera.advance(1800)
+    assert camera.field("committed") == 0 and max(map(abs, color())) < 4
+    print("PASS  White balance in six lights, the same in the photo, and still when it should be")
+
+
 def cold_flash():
     """Flash with bad blocks, and the factory's data the way a used camera has them: in one record of 33 blocks
     that lie anywhere. The virtual camera has only its short copy."""
@@ -2429,6 +2504,8 @@ if __name__ == "__main__":
             cold_card()
         elif mode == "cold-crash":
             cold_crash()
+        elif mode == "cold-balance":
+            cold_balance()
         elif mode == "cold-flash":
             cold_flash()
         elif mode == "still-press":
