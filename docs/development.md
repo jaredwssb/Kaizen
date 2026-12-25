@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked` and `still-failure`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash` and `cold-flash`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -388,6 +388,46 @@ Limits:
 - On the real camera RAM has survived the power switch. The emulated supply goes for good.
 - Kaizen does not switch off by itself after some minutes, as Fuji's software can.
 
+### Starting without Fuji's software
+
+`make session-build` also makes `FM_EXR2.BIN` from [cold.c](../camera/experiment/cold.c): the same Kaizen, as the only program
+from the camera's boot ROM on. The block that [startblock.py](#programs-on-the-camera-over-usb) puts into the flash loads
+this file from the card, as it does with `boot.S`. Without the card, Fuji's software starts as always. **The file is for
+the emulator only.** It moves the shutter motor, writes to the card and switches supplies, none of which a camera has tried.
+
+What [Fuji's software did before](../camera/experiment/cold.h) is now Kaizen's:
+
+1. Memory protection, caches and vectors for both cores, the clocks and pins, and the interrupt controllers. Core 1 gets a small
+   loop that waits for work.
+2. The factory's data and the sensor's tables, from the flash. The LCD, the dials' converter and the date.
+3. [The card](../camera/experiment/cold_card.h), from its first command to four lines at 25 MHz, and the settings on it.
+4. The sensor and the hardware for the live picture.
+
+In the emulator live view is there 1.25 s after power. The boot ROM and the flash block take 1.05 s of that and Kaizen 0.2 s,
+of which the LCD needs 0.12 s to wake up. The `cold` test looks at the live picture, keeps a look, takes a JPEG and DNG, opens Review and
+switches off while a photo is still being stored. Then it starts again with the settings and numbers from the card.
+
+One unit of Fuji's flash has the sensor's tables in one compressed piece with some of its code. The test fills that code with an instruction that
+crashes, and everything still works. Fuji's kernel and the rest are never loaded. So the camera needs three things of Fuji's:
+the boot ROM, the sensor's tables and the factory's data, which are different for each camera. Kaizen only reads the flash.
+
+Flash has bad blocks, and Fuji moves its data around to spare them. The `cold-flash` test starts a camera with a bad block among the
+software and the factory's data in 33 blocks in any order, next to a bad and an unfinished one. The virtual camera itself has only
+the short copy of that data.
+
+The `cold-card` test pulls the card out and puts one in while the camera is on. Kaizen shows the live picture, says that a photo was not saved,
+and starts the next card, which gets the settings too. The shutter button leads back to the live picture
+from every screen, and the same press takes the photo. The `cold-crash` test makes Kaizen
+crash. Live view goes on, and after the fourth crash the camera switches itself off.
+
+Limits:
+
+- White balance is one fixed value, near daylight. Until now it came from Fuji's last measurement.
+- Only SDHC cards with FAT32. SDXC cards come with exFAT, which Kaizen cannot read yet.
+- No autofocus, viewfinder, USB, battery level or automatic switch-off.
+- The card stays at 25 MHz. The virtual card does not offer the faster mode, so Fuji's switch to it is untested.
+- The emulator accepts some orders and waits that a real panel, sensor or card may not.
+
 ### Dynamic range and Auto ISO of a look
 
 Each look has a dynamic range of 100, 200 or 400 % and a lowest and highest ISO for Auto. At
@@ -438,7 +478,9 @@ exposures that the old measurement meets. Three things matter there:
 - With less than a stop of difference Fuji keeps the exposure of its last live picture, unless the word at
   `0x4199f740` is 0.
 - Kaizen takes the camera only while Fuji's measuring tasks rest (`fuji_measured`). Otherwise the
-  measurement that it interrupted comes out after the correction.
+  measurement that it interrupted comes out after the correction. For 0.1 ms in each frame they still rest although
+  the news of the frame has come, `0x3f00` at `0x1654e4c`. Before Kaizen looked at that too, 3 of 180
+  half-presses after a change of light went without it. Now all of 420 at random moments have it.
 
 So both kinds of photo get the light that the live picture shows, and what a look's limits
 kept from it counts as well. After a new look or a turned dial Fuji's own live picture runs for a few frames

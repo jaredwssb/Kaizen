@@ -87,6 +87,7 @@ Timeless and functional, without belonging to a period or style.
 | Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs, embedded RAF previews and Kaizen's DNGs from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
 | Setup | ARM experiment and browser. In the X-E2 emulator the file type counts for the next photo and the LCD's light follows the dial. Both are kept in a small file on the card, with look, ISO and timer. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
 | Power switch | emulator only: waiting photos are stored, the screen goes dark at once and the sensor is cleaned for a second. Back on in that second returns to Shoot. |
+| Starting without Fuji's software | emulator only: live view 1.25 s after power, with everything in this table that does not name Fuji. White balance is one fixed value there. |
 | Companion app | not started |
 
 ## Taking photos
@@ -123,3 +124,4 @@ ones of Fuji's Auto ISO that was used last, and over Fuji's dynamic range.
 3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. Look, ISO, timer, files and brightness are kept on the card and survive the power switch, without Fuji. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame and stores it as JPEG, DNG or both. Kaizen drives the mechanical shutter itself. At T one press opens it and the next one closes it, and the seconds so far stand in the place of the speed. Live view is back 0.14 s after a short exposure and the next photo can follow at once. Fuji's image hardware makes the JPEG, and Kaizen itself puts it on the card, 0.8 s after the press. "Saving" stands above the settings until everything is on the card. In its place an orange line says when a photo was not taken or not saved, until the next press. Next: on the camera.
+6. **Kaizen alone.** In the emulator Kaizen starts the camera itself and none of Fuji's software runs. Next: automatic white balance, SDXC cards, formatting the card, battery and automatic switch-off.

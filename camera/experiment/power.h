@@ -25,6 +25,8 @@ static uint32_t serial_send(struct clock *c, const struct serial *s, const uint1
 {
     enum { ON = 0x80, BUSY = 1, SENT = 0x200, EMPTY = 1 << 28 };
     uint32_t answer = 0, began = tick(c);
+    REG(0xfff88010) = 0;                        /* its clocks, which Fuji stops in between */
+    REG(0xfff88030) |= 4;
     SERIAL(s->port, 0) = s->mode;
     SERIAL(s->port, 4) = s->speed;
     SERIAL(s->port, 8) = EMPTY;

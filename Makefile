@@ -130,12 +130,13 @@ card-run: $(OUT)/arm/card.elf
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
 SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness settings restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers native-burst electronic burst-low burst-high \
-	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off off still-card still-failure still-locked
+	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-crash cold-flash
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)
 	$(PYTHON) camera/usb-dev/build.py --linked=0x391000 camera/experiment/launch.c $(SESSION)/launch.bin
 	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 camera/experiment/resident.c $(SESSION)/resident.bin
+	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 camera/experiment/cold.c $(SESSION)/FM_EXR2.BIN
 
 session-run: session-build
 	cd "$(REFERENCE_ROOT)" && .venv/bin/python -B "$(CURDIR)/camera/experiment/session.py" $(SESSION_MODES)

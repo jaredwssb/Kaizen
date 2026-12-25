@@ -26,6 +26,9 @@ virtual NAND and card into a fresh boot. In the emulator-only `native-burst`
 test, Kaizen reads a crop directly through the X-E2 RAW input controller
 and delivers TIFFs to the host at 3 or 7 fps.
 
+In the emulator Kaizen can also [start the camera by itself](docs/development.md#starting-without-fujis-software),
+with live view, photos, Review and settings, while none of Fuji's software runs.
+
 ## Start here
 
 From the repository root, run `make`. You need GNU Make, a C11 compiler

@@ -9,6 +9,7 @@ import json
 from io import BytesIO
 import math
 from pathlib import Path
+import random
 import re
 import struct
 import subprocess
@@ -764,6 +765,7 @@ def light_changes():
         scene(light)
         camera.advance(7 * i % 19)  # at another point of Fuji's frame, which takes 18.3 ms
         shown, returned = camera.brightness(), camera.field("returns")
+        assert camera.word(0x1654e4c) != 0x3f00     # Kaizen came between two of Fuji's measurements
         camera.pin(2, 0)
         camera.advance(150)
         off.append((camera.half(FUJI_SCENE) - shown) / 100)
@@ -980,6 +982,56 @@ def electronic():
         shot = camera.jpeg(number).getexif().get_ifd(34665)[33434]
         assert abs(float(shot) * int(speed) - 1) < 0.04, shot
     print("PASS  Electronic shutter saves single shots at 1/125, 1/4000 and 1/60")
+
+
+class Cold(Camera):
+    """Kaizen alone, from the boot ROM on: the start block that is in the camera's flash since stage 1 finds it
+    on the card. Fuji's software never runs."""
+    def __init__(self, previous=None, *, flash=None, locked=False):
+        """`flash` gives changes to the flash: (place, bytes) and (page, spare bytes) of each."""
+        def insert(board):
+            card = CardFiles.for_board(board)
+            if previous:
+                previous.b.retain_persistent_media(board)
+                card.retain(previous.media.medium(), True, False)
+            else:
+                probe = ROOT / "build/kaizen/autostart/probe"
+                at = json.loads((probe / "manifest.json").read_text())["blocks"][0]["native_offset"]
+                data, spare = flash(board) if flash else ([], [])
+                data.insert(0, (at, (probe / "stage1-block-2.patched.bin").read_bytes()))
+                board.native.nand_retain("nand", board.native.nand_medium("nand").with_inputs(data, spare))
+            if locked:
+                card.board.native.card_contacts(card.name, True, True)
+
+        self.b = strict_rec.construct(
+            firmware_document(registry.load(FID)), prepare(FID), {}, stock_card=True, card_present=True, cold_observer=insert,
+            option_overlay_id=emulator_target.RECIPES[FID].still_option_overlay_id, instruction_limit=1_200_000_000,
+            card_files=None if previous else {"FM_EXR2.BIN": (OUT / "FM_EXR2.BIN").read_bytes()})
+        self.b.instruction_ceiling = self.b.instructions + 90_000_000_000
+        load_scene(self.b, registry.ROOT / CameraCatalog.load(FID).data["scene"]["asset"])
+        connect_controls(self.b)
+        self.b.session.set_position("focus_mode_selector", "M")
+        self.media = CardFiles.for_board(self.b)
+        self.advance(3000, lambda: self.field("phase") == 2)
+        self.started = self.b.virtual_ticks / 12000
+        self.advance(500)
+        self.files = self.kept()[3] if "KAIZEN.SET" in self.names() else 0
+
+    def names(self):
+        return re.findall(r"[\w.]+\.\w+", json.dumps(self.media.medium().tree()))
+
+    def card(self, present, wait_ms=800):
+        self.media.board.native.card_contacts(self.media.name, present, False)
+        self.advance(wait_ms)
+
+    def crash(self):
+        """Core 0 comes across an instruction that it must not have."""
+        crashes, at = self.field("crashes"), self.b.native.reg_read(0, '"Pc"')
+        kept = bytes(self.b.read_memory(at, 4))
+        self.b.write_memory(at, b"\0\0\0\xef")
+        while self.field("crashes") == crashes and not self.b.failure:
+            self.b.run(200)
+        self.b.write_memory(at, kept)
 
 
 class Stills:
@@ -1255,9 +1307,11 @@ def still_jpeg():
         more, other = tags.get_ifd(34665), theirs.get_ifd(34665)
         assert more[34855] == other[34855] == 200 and more[40962] == 4896 and more[40963] == 3264
         assert abs(float(more[33434]) / float(other[33434]) - 1) < 0.05
-        # Fuji's photo came later, but it may have a time that is a few seconds old.
+        # Fuji's photo came later, but its clock stands still while Kaizen has the camera.
         taken, later = (datetime.strptime(date, "%Y:%m:%d %H:%M:%S") for date in (tags[306], theirs[306]))
-        assert tags[306] == more[36867] and -5 < (later - taken).total_seconds() - between < 3, (taken, later, between)
+        assert tags[306] == more[36867] and (later - taken).total_seconds() < between + 3, (taken, later, between)
+        clock = (taken - datetime(2026, 10, 11, 2, 13)).total_seconds() - start / 12e6     # the virtual camera's
+        assert 18 < clock < 20, clock
         # The thumbnail is the second directory's.
         first, = struct.unpack_from("<I", ours, 16)
         second, = struct.unpack_from("<I", ours, 12 + first + 2 + 12 * struct.unpack_from("<H", ours, 12 + first)[0])
@@ -1709,6 +1763,172 @@ def off():
     Stills(fresh).take(3, ("JPG",))
     check_card(fresh.media.medium())
     print("PASS  Kaizen switches the camera off itself, like Fuji's software, and can be stopped until the dust is gone")
+
+
+def cold():
+    """The camera without Fuji's software: from the power switch to live view, a look, photos, Review, off, and again."""
+    camera = Cold()
+    print(f"Live view {camera.started:.0f} ms after power", flush=True)
+    assert camera.started < 1400
+    assert not camera.field("trouble") and camera.field("speed") == SPEEDS["A"]
+    # Fuji's kernel is not there. The sensor's tables come from the flash in one piece with some of Fuji's code,
+    # and none of that is of use: a crash if anything ran it.
+    assert all(camera.word(at) == 0xffffffff for at in (0x43000, 0x93cc94))
+    camera.b.write_memory(0xf6a9c0, b"\0\0\0\xef" * ((0x146d000 - 0xf6a9c0) // 4))
+    assert abs(camera.field("luma") - 100) < 5 and abs(camera.mean_y() - 105) < 15, (camera.field("luma"), camera.mean_y())
+    assert camera.live_frames(500) > 7            # 10 after a start from Fuji's software, too
+    camera.speed("250")
+    camera.speed("A")
+    camera.quick_menu(0)
+    camera.dial(2)
+    camera.key(100)
+    camera.advance(300)
+    assert camera.field("committed") == 2 and not camera.field("menu")
+    camera.setup("both")
+    assert (camera.kept()[0], camera.kept()[3]) == (2, 2)
+    stills = Stills(camera)
+    stills.take(1, ("JPG", "DNG"))
+    photo = camera.jpeg(1)
+    assert abs(ImageStat.Stat(photo.convert("L")).mean[0] - 100) < 25, ImageStat.Stat(photo.convert("L")).mean
+    assert photo.getexif()[306].startswith("2026:10:11 02:13"), photo.getexif()[306]      # the virtual camera's clock
+    camera.key(890, 6)
+    verify(camera.screen(1, "cold-review"), photo)
+    # The shutter button leads back to the live picture, and its photo is complete before the camera is off.
+    stills.taken()
+    seconds = power_off(camera)
+    print(f"Off after {seconds:.2f} s", flush=True)
+    check_card(camera.media.medium())
+    again = Cold(camera)
+    assert again.field("committed") == 2 and again.files == 2 and again.started < 1400
+    stills = Stills(again)
+    stills.take(3, ("JPG", "DNG"))
+    for number in (1, 2, 3):
+        again.jpeg(number)
+        stills.read(number)
+    check_card(again.media.medium())
+    print("PASS  Kaizen starts the camera itself and runs without any of Fuji's software")
+
+
+def cold_card():
+    """The shutter button from every screen, and cards that come and go. Fuji's software does both otherwise."""
+    camera = Cold()
+    stills = Stills(camera)
+
+    def review(count):
+        camera.key(890, 6)
+        camera.screen(1, "cold-card", count)
+
+    def photo(number):
+        stills.take(number, ("JPG",))
+        camera.advance(300)
+        assert not camera.word(TRACE) and not camera.field("menu") and camera.field("selected") == camera.field("committed") == 0
+
+    photo(1)
+    review(1)
+    photo(2)
+    review(2)
+    camera.key(100)
+    camera.advance(1500)
+    assert camera.word(TRACE) == 3
+    photo(3)
+    camera.quick_menu(0)
+    camera.dial(2)
+    assert camera.field("selected") == 2
+    photo(4)
+    camera.pin(5, 0, 4)
+    camera.advance(40)                      # the menu is not open yet
+    camera.pin(5, 1, 4)
+    photo(5)
+    camera.key(100)
+    assert camera.word(TRACE) == 4
+    photo(6)
+
+    review(6)
+    camera.card(False)
+    assert not camera.word(TRACE)
+    camera.key(890, 6)
+    camera.advance(1000)
+    assert camera.word(TRACE) == 1 and camera.word(TRACE + 4) == 1      # Cannot read card
+    stills.press()
+    camera.advance(20000, lambda: camera.word(TRACE + 84))
+    camera.advance(300)
+    assert camera.word(TRACE + 84) == 5 and not camera.word(TRACE) and camera.live_frames(200) > 3
+    camera.b.write_memory(TRACE + 84, bytes(4))
+    camera.card(True)
+    assert "KAIZEN.SET" in camera.names()   # it could be another one
+    photo(7)
+    review(7)
+    check_card(camera.media.medium())
+
+    locked = Cold(locked=True)
+    before = locked.media.state()["revision"]
+    Stills(locked).press()
+    locked.advance(20000, lambda: locked.word(TRACE + 84))
+    locked.advance(300)
+    assert locked.word(TRACE + 84) == 5 and locked.live_frames(200) > 3 and locked.media.state()["revision"] == before
+    print("PASS  The shutter button works from every screen, and cards can be changed while the camera is on")
+
+
+def cold_crash():
+    """Nobody else takes over after a crash. Live view goes on, and the camera switches off if they do not end."""
+    camera = Cold()
+    for crashes in (1, 2, 3):
+        camera.crash()
+        camera.advance(300)
+        assert camera.field("crashes") == crashes and camera.field("phase") == 2 and camera.live_frames(200) > 3
+    stills = Stills(camera)
+    stills.taken()
+    camera.advance(20000, lambda: camera.word(TRACE + 80) == 1)
+    camera.advance(200)
+    camera.jpeg(1)
+    camera.crash()
+    try:
+        camera.advance(5000)
+    except Exception:
+        pass
+    assert camera.b.failure and str(camera.b.failure["message"]).startswith("supply off:"), camera.b.failure
+    print("PASS  The camera survives three crashes and switches itself off after the fourth")
+
+
+def cold_flash():
+    """Flash with bad blocks, and the factory's data the way a used camera has them: in one record of 33 blocks
+    that lie anywhere. The virtual camera has only its short copy."""
+    block, size = 0x20000, 0x420000
+    record = bytearray()
+
+    def worn(board):
+        flash = board.native.nand_medium("nand")
+        record[:] = bytes(flash.read(7 * block, 0x42000)).ljust(size, b"\0")
+        for n in range(3, 33):
+            record[(n + 1) * block - 0x100:(n + 1) * block - 0xf0] = b"block %02d of 33  " % n
+        data, spare = [], []
+
+        def note(number, good=True):
+            number <<= 1
+            number |= number.bit_count() & 1
+            return (number.to_bytes(2, "big") * 2 + b"\xff" + (b"\xff" if good else b"\0")).ljust(64, b"\xff")
+
+        def put(place, content, number, good=True, last=None):
+            data.append((place * block, bytes(content)))
+            spare.extend((place * 64 + page, note(number if page < 63 or last is None else last, good)) for page in range(64))
+
+        places = random.Random(5).sample(range(0x37a, 0x3cb), 35)
+        bad, unfinished = sorted(places)[:2]            # the first that a search meets
+        put(bad, b"\xee" * block, 0x29 + 5, good=False)
+        put(unfinished, b"\xdd" * block, 0x29 + 6, last=0x29 + 7)
+        for n, place in enumerate(one for one in places if one not in (bad, unfinished)):
+            put(place, record[n * block:(n + 1) * block], 0x29 + n)
+        # And one among the software, which goes on in the block after it.
+        data.append((0x11 * block, bytes(flash.read(0x10 * block, 0x30 * block))))
+        spare.append((0x10 * 64, note(0x7fff, good=False)))
+        return data, spare
+
+    camera = Cold(flash=worn)
+    assert bytes(camera.b.read_memory(0x2068000, size)) == record
+    assert not camera.field("trouble") and abs(camera.field("luma") - 100) < 5
+    Stills(camera).take(1, ("JPG",))
+    camera.jpeg(1)
+    print("PASS  Kaizen finds Fuji's tables and the factory's data around bad blocks")
 
 
 def still_off():
@@ -2203,6 +2423,14 @@ if __name__ == "__main__":
             still_leave()
         elif mode == "off":
             off()
+        elif mode == "cold":
+            cold()
+        elif mode == "cold-card":
+            cold_card()
+        elif mode == "cold-crash":
+            cold_crash()
+        elif mode == "cold-flash":
+            cold_flash()
         elif mode == "still-press":
             still_press()
         elif mode == "still-card":

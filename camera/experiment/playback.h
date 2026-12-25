@@ -172,17 +172,20 @@ static bool playback_photo(struct ui *u, const struct kz_image *tile)
            kz_panel_photo(&decoder, &album, tile, (uint32_t *)u->panel, preview_ready, whole_open);
 }
 
+static void playback_clear(struct ui *u)
+{
+    for (int i = 0; i < STRIP_Y * W; i++) u->panel[i] = 0;
+    u->strip.valid = false;
+    TRACE(0) = 0;
+}
+
 static bool playback_key(struct ui *u, enum kz_control key)
 {
     bool scan = key == KZ_PLAY && u->views.view == KZ_LIVE && u->menu.mode == KZ_SHOOTING;
     if (!kz_navigate(&u->views, &u->menu, key, album.count)) return false;
     u->scan = scan;
     u->redraw = true;
-    if (u->views.view == KZ_LIVE) {
-        for (int i = 0; i < STRIP_Y * W; i++) u->panel[i] = 0;
-        u->strip.valid = false;
-        TRACE(0) = 0;
-    }
+    if (u->views.view == KZ_LIVE) playback_clear(u);
     return true;
 }
 

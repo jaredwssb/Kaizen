@@ -30,6 +30,11 @@ struct kz_state {
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
 #define STACK_TOP 0x3f0000
+#ifdef KZ_XE2_COLD
+enum { KZ_ALONE = 1 };              /* started by itself: nobody to give the camera back to, no USB */
+#else
+enum { KZ_ALONE = 0 };
+#endif
 #include "fuji.h"
 #include "photo.h"
 #define VECTOR(n) REG(0x20u + 4 * (n))      /* 1 undefined, 2 SVC, 3 prefetch abort, 4 data abort */
@@ -70,6 +75,11 @@ void kz_undefined(void), kz_svc(void), kz_prefetch_abort(void), kz_data_abort(vo
     "   mrs r0, spsr\n   str r0, [sp, #56]\n" \
     "   mov r1, #" kind "\n   b kz_crashed\n"
 #define CRASH_AT 0x40395080
+#ifdef KZ_XE2_COLD                              /* the vectors are for both cores then */
+#define CORE_1_STOPS "   mrc p14, 0, r0, c2, c0, 0\n   movw r2, #0x4003\n   cmp r0, r2\n9: bne 9b\n"
+#else
+#define CORE_1_STOPS
+#endif
 _Static_assert(CRASH_AT == CRASH && offsetof(struct kz_state, crash) == 0x80, "crash record");
 __asm__(".pushsection .text.crash,\"ax\",%progbits\n.balign 4\n"
         CRASHED("kz_undefined", "4", "1")
@@ -80,6 +90,7 @@ __asm__(".pushsection .text.crash,\"ax\",%progbits\n.balign 4\n"
         "   str r1, [sp, #68]\n"
         "   mrc p15, 0, r0, c5, c0, 0\n   str r0, [sp, #60]\n"
         "   mrc p15, 0, r0, c6, c0, 0\n   str r0, [sp, #64]\n"
+        CORE_1_STOPS
         "   cpsid if, #0x13\n"
         "   ldr sp, =" STR(STACK_TOP) "\n"
         "   bl kz_recover\n"
@@ -222,13 +233,17 @@ static void picture_fresh(void)
 }
 #endif
 
+#ifdef KZ_XE2_COLD
+static void cold_step(struct ui *u);
+#endif
+
 __attribute__((used)) void kz_loop(void)
 {
     enum kz_reason why = 0;     /* to leave, once the buttons are up and the host has its answer */
     uint32_t since_ms = 0;
     for (;;) {
         uint32_t began = tick(&now), part = now.part;
-        enum link_event event = link_poll(&usb);
+        enum link_event event = KZ_ALONE ? LINK_NOTHING : link_poll(&usb);
         if (event != LINK_NOTHING)
             heard = began;
         if (event == LINK_GOT_COMMAND && command(&usb) && !why) {
@@ -250,17 +265,20 @@ __attribute__((used)) void kz_loop(void)
 #endif
         if (STATE->ui && !why && !still_busy) {
             uint32_t ms = tick(&now), from = now.part, took;
-            if (ui_step(&ui, ms)) {
+            if (ui_step(&ui, ms) && !KZ_ALONE) {
                 why = ui.shutter ? KZ_SHUTTER : KZ_BUTTON;
                 since_ms = ms;
             }
 #ifdef KZ_XE2_EMULATOR
             if (!why) playback_service(&ui);
-            if (ui.shutter) {
+            if (ui.shutter && !KZ_ALONE) {
                 why = KZ_SHUTTER;
                 since_ms = tick(&now);
             }
             settings_follow(&ui);
+#endif
+#ifdef KZ_XE2_COLD
+            cold_step(&ui);
 #endif
             if ((took = since(ms, from)) > STATE->worst_draw)
                 STATE->worst_draw = took;
@@ -302,6 +320,13 @@ __attribute__((used)) void kz_recover(void)
 {
     uint8_t *out = LINK_OUT(&usb);
     STATE->crashes++;
+#ifdef KZ_XE2_COLD
+    if (STATE->crashes > 3) {
+        exposure.on = false;                            /* without a last clean of the sensor */
+        power_off(&ui, &exposure);
+    }
+    kz_loop();
+#endif
     STATE->ui = 0;              /* whatever it was, the link comes first */
     if (usb.copying) {      /* a bulk read: end it at once */
         usb.copying = false;
@@ -320,6 +345,7 @@ __attribute__((used)) void kz_recover(void)
     kz_loop();
 }
 
+#ifndef KZ_XE2_COLD      /* it has no other software to borrow the camera from */
 static void registers(volatile uint32_t *to)
 {
     static const uint16_t at[8] = { 0x2c, 0x30, 0x34, 0x40, 0x44, 0x48, 0x70, 0x04 };
@@ -476,3 +502,4 @@ __attribute__((section(".text.entry"))) unsigned char kaizen_main(uint32_t unuse
     STATE->phase = KZ_WAITING;
     return !fuji_task(kz_task, stack, sizeof stack);
 }
+#endif

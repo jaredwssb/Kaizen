@@ -4,7 +4,8 @@
 #include "../xe2/color.h"
 
 #define LOOK_REGISTER(o) REG(0xfff19000u + (o))
-#define FUJI_LOOK(o) (((const volatile uint32_t *)0x1545398u)[(o) / 4])
+#define FUJI_LOOK_AT 0x1545398u
+#define FUJI_LOOK(o) (((const volatile uint32_t *)FUJI_LOOK_AT)[(o) / 4])
 #define FUJI_HOLDS_LOOK REG(0x1545564u)         /* not 0 while live view keeps the block running */
 #define LOOK_CURVES ((uint8_t (*)[1024])0x5da000)       /* free RAM past the menu's */
 #define LOOK_POINTS ((uint32_t (*)[KZ_THUMB_W])0x5dc000)
