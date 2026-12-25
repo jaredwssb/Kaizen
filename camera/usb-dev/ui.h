@@ -14,6 +14,7 @@ enum { W = 720, H = 480, STRIP_Y = H - KZ_STRIP_H, STRIP = W * KZ_STRIP_H, SCREE
 #define COMPENSATION_RANGES ((const volatile uint16_t (*)[2])0x4206b740u)   /* lowest voltage per place */
 #define FUJI_ISO REG(0x40cbf18cu)
 #define FUJI_TIMER REG(0x40cbf268u)
+#define FUJI_DRIVE REG(0x40cbf114u)         /* 1: continuous, others are kinds of brackets */
 #define ROOM ((uint32_t *)0x400000)         /* RAM that stock never loads or touches */
 
 struct ui {
@@ -29,7 +30,7 @@ struct ui {
     struct look_state look;
     struct kz_dials dials, turning;         /* the top dials: shown, last seen and from when */
     uint32_t turned_at;
-    uint8_t iso, timer;                     /* as Fuji had them */
+    uint8_t iso, drive;                     /* as Fuji had them */
     uint32_t opens;                         /* when the menu can open, if it is opening */
     int row;                                /* of the small pictures, 0 before the scene is taken */
     bool opening;
@@ -142,13 +143,13 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
     /* Fuji's list: Auto with six limits, then thirds of a stop from 64 to 6400 and more. */
     static const uint8_t isos[26] = { 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5,
                                        5, 6, 6 };
-    uint32_t iso = FUJI_ISO, timer = FUJI_TIMER;
+    uint32_t iso = FUJI_ISO, timer = FUJI_TIMER, drive = FUJI_DRIVE == 1 ? KZ_BURST : KZ_ONE;
     *u = (struct ui){ .clock = c, .panel = (volatile uint32_t *)(frame | 0x40000000),
                       .phase = PORT(3) >> 8 & 3, .remote = KZ_UNMAPPED, .redraw = true };
     u->held = u->candidate = ui_buttons();
     u->dials = u->turning = ui_top(u->dials);
     u->iso = u->menu.committed[KZ_ISO] = u->menu.selected[KZ_ISO] = iso < sizeof isos ? isos[iso] : KZ_ISO_COUNT - 1;
-    u->timer = u->menu.committed[KZ_TIMER] = u->menu.selected[KZ_TIMER] = timer == 1 ? 2 : timer == 2 ? 1 : 0;
+    u->drive = u->menu.committed[KZ_DRIVE] = u->menu.selected[KZ_DRIVE] = (uint8_t)(timer == 1 ? KZ_IN_10_S : timer == 2 ? KZ_IN_2_S : drive);
 #ifdef KZ_XE2_EMULATOR
     uint32_t files = REG(0x40cbf170u);
     u->files = u->views.kept.files = files <= 2 ? files : 0;
@@ -209,7 +210,6 @@ static void finder_dark(struct ui *u) { (void)u; }
 #include "../experiment/develop.h"
 #include "../experiment/store.h"
 #include "../experiment/playback.h"
-#include "../experiment/raw.h"
 #include "../experiment/still.h"
 #include "../experiment/power.h"
 #endif
@@ -274,9 +274,6 @@ static void ui_draw(struct ui *u)
 static bool ui_step(struct ui *u, uint32_t ms)
 {
     uint32_t now = ui_buttons();
-#ifdef KZ_XE2_EMULATOR
-    if (raw_step(u, ms, now)) return false;
-#endif
     ui_dial(u);
     for (; u->clicks && !u->opening; u->clicks += u->clicks > 0 ? -1 : 1, u->steps++)
         ui_control(u, u->clicks > 0 ? KZ_DIAL_RIGHT : KZ_DIAL_LEFT);

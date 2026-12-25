@@ -98,7 +98,7 @@ static void shooting_line(void)
             assert(strip.count == 1 && memcmp(before, reference, sizeof before));
         }
     memcpy(before, reference, sizeof before);
-    m.committed[KZ_TIMER] = m.selected[KZ_TIMER] = 2;
+    m.committed[KZ_DRIVE] = m.selected[KZ_DRIVE] = 2;
     check_frame(&m);
     assert(memcmp(before, reference, sizeof before));
     check_frame(&m);
@@ -141,7 +141,7 @@ static void shooting_line(void)
     strip.seconds = 0;
     check_frame(&m);
     assert(strip.count == 1 && !memcmp(before, reference, sizeof before));
-    // An aperture takes the next column. The speed and the look stay where they are, and the timer never reaches the look.
+    // An aperture takes the next column. The speed and the look stay where they are, and neither the timer nor a burst reaches the look.
     static const uint16_t apertures[] = {95, 120, 140, 560, 640, 710, 1000, 2200};
     static uint32_t last[KZ_STRIP_W * KZ_STRIP_H];
     memcpy(last, before, sizeof last);
@@ -183,6 +183,16 @@ int test_strip(void)
     check_frame(&m);
     assert(!strip.count && !strip.writes);
     unsigned maximum = 0;
+    // Each choice keeps to its own column, so the gaps between them stay black.
+    for (int row = 1; row < KZ_ROWS; row++) {
+        struct kz_menu open = {.mode = KZ_BROWSING, .row = (uint8_t)row};
+        check_frame(&open);
+        for (int i = 0; i < (int)kz_row_count(row); i++)
+            for (int y = KZ_CELL_Y; y < KZ_STRIP_H; y++)
+                for (int x = KZ_CELL_X + i * KZ_CELL_STEP + KZ_CELL_W; x < KZ_CELL_X + (i + 1) * KZ_CELL_STEP; x++)
+                    assert(at(x, y) == 0xff000000u);
+    }
+    check_frame(&m);
     for (int row = 0; row < KZ_ROWS; row++) {
         int count = (int)kz_row_count(row);
         for (int i = 0; i < count * 2; i++) {

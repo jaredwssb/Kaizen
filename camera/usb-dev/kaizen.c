@@ -20,8 +20,8 @@ struct kz_state {
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
     /* off: too bright by so many 256ths of a stop. The gain is 4095 / rest, the time lines * 21.4 us */
     uint32_t luma, off, rest, changes, lines, look;
-    uint32_t row, iso, iso_kept, timer, timer_kept, speed, compensation;
-    uint32_t given, given_away;     /* enum fuji_give: ISO and timer to Fuji's settings; on another core */
+    uint32_t row, iso, iso_kept, drive, drive_kept, speed, compensation;
+    uint32_t given, given_away;     /* enum fuji_give: ISO and drive to Fuji's settings; on another core */
     uint32_t stay;                  /* in: come back after a photo */
     uint32_t returns, trouble;              /* times it came back; exposure_trouble() */
     uint32_t photos;                        /* that got Kaizen's look */
@@ -196,8 +196,8 @@ static void publish(void)
     STATE->row = ui.menu.row;
     STATE->iso = ui.menu.selected[KZ_ISO];
     STATE->iso_kept = ui.menu.committed[KZ_ISO];
-    STATE->timer = ui.menu.selected[KZ_TIMER];
-    STATE->timer_kept = ui.menu.committed[KZ_TIMER];
+    STATE->drive = ui.menu.selected[KZ_DRIVE];
+    STATE->drive_kept = ui.menu.committed[KZ_DRIVE];
     STATE->speed = ui.dials.speed;
     STATE->compensation = (uint32_t)(int32_t)ui.dials.compensation;
 }

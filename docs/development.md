@@ -175,7 +175,7 @@ beside this repository and ignored build products under `build/kaizen/`.
   every look. With a shutter speed and an ISO
   chosen, the picture is as bright as that photo would be, as far as a 1/55 s frame
   at 16 times gain allows. Where one is automatic it stays within what the other allows, and
-  the compensation dial counts. ISO and timer start from Fuji's. On leaving, `fuji.h`
+  the compensation dial counts. ISO and drive start from Fuji's. On leaving, `fuji.h`
   saves a changed one as Fuji's own menu does, in Fuji's UI task, and the camera keeps it.
   It does the same with what belongs to the look: the dynamic range and, with ISO at Auto, the lowest and
   highest ISO and the slowest shutter speed. Build it with
@@ -271,9 +271,9 @@ or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
-`settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
+`settings`, `electronic`, `burst-low`, `burst-high`, `still`, `still-burst`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-prepare`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom`, `cold-focus-steps`, `cold-long` and `cold-fast`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-prepare`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom`, `cold-focus-steps`, `cold-long`, `cold-fast` and `cold-burst`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -339,7 +339,7 @@ RAM checkpoint is involved.
 
 ### The settings file
 
-Look, ISO, timer, files and brightness are in [`KAIZEN.SET`](../camera/media/settings.h) in the
+Look, ISO, drive, files and brightness are in [`KAIZEN.SET`](../camera/media/settings.h) in the
 card's root, so the emulator build needs neither Fuji nor the camera's internal flash for them.
 The file has two records of one sector each, written in turn, with a count and a checksum. The newest
 whole record counts. If the power goes while one is written, the other one still has the choices from before.
@@ -354,7 +354,7 @@ The host test makes 300 changes, damages records, fills the card and pulls it at
 first and a later change. The old or the new settings were always there, and never a mix of the two. The
 `settings` test changes all five in the X-E2 emulator, switches the camera off right after a photo
 and starts a new board with other values in Fuji's memory. The next photo then has the ISO,
-timer and files from the card.
+drive and files from the card.
 
 The records also have the number of the last photo, so an empty card does not start at 1 again.
 
@@ -544,7 +544,7 @@ puts it on again, and compares the last words before the camera is off with Fuji
 follows it at C. It also presses all the way at once, lets the button go at seven moments of a search, takes the lens off during one, switches between LCD and viewfinder
 during two, and looks at an even gray. `cold-focus-zoom` and `cold-focus-steps` do the first part with an XF18-55 and with an XF27, whose ring
 counts steps. In the emulator a search takes 0.5 to 0.9 s and ends within 20 units of 1700, most often within 5. Fuji's own autofocus does not
-finish finish in the emulator, so there is no comparison of the times. The host test searches 16,000 times with noise, soft
+finish in the emulator, so there is no comparison of the times. The host test searches 16,000 times with noise, soft
 and hard scenes, slow and fast motors, and a lens that hears of each order up to 8 ms late, so that it can arrive somewhere just when it is to go elsewhere.
 
 These sessions let the image outputs finish a picture 14 ms after its frame starts. The emulator's own value for this camera is 33 ms, longer than a
@@ -700,24 +700,31 @@ and checks both temporary firmware branches after return.
 
 ### Kaizen continuous shooting
 
-Run `make session-run SESSION_MODES=native-burst`. Fuji boots the virtual
-X-E2 and starts the sensor clock. With both Fuji cores parked, the
-[resident](../camera/experiment/raw.h) checks that the input window and RAW
-channel 3 are idle. It programs a 384 × 244 window at (2304, 1560) and
-transfers the mosaic into the strip's scratch RAM. It disables the channel
-and acknowledges completion before developing the central 360 × 240 pixels
-through the same X-Trans and TIFF code as the independent guest.
+"Burst" in the Drive row of the Q menu takes photos as long as the button is down. They are
+full-frame [stills](#kaizen-full-frame-stills) like any other, with the mechanical shutter, look, files and Auto exposure.
+The next one starts when a place in RAM is free and one live picture has shown, so the
+scene stays visible and the light is measured again for each photo. B and T take one photo, and a self-timer and Burst are
+choices of the same row, so there is never both. A lost photo, a card that is gone and the power switch end the burst.
 
-The host selects 3 or 7 fps and drives the shutter contacts. Each completed
-TIFF stays in RAM until the host saves it under `build/kaizen/session/native-*.tif`
-and acknowledges it. Release stops new requests and lets the last frame
-finish. A 250 ms sensor timeout or 500 ms host timeout stops the burst.
-The test repeats both rates, releases during acquisition, drops one
-acknowledgment and checks the next shot. Finally it turns off native drive
-and takes a full-resolution Fuji JPEG without restarting the board.
+A frame of 34 MB takes the sensor 25 ms, but until its JPEG is made it needs one of four
+places in RAM, or of eight where Kaizen started the camera. How long a burst goes on without a pause therefore depends on
+core 1. It makes the picture with Fuji's hardware first and shrinks that for Review and the thumbnail, instead of
+developing them from the samples. In the emulator that takes 83 ms per photo, 477 before. When no place is
+free it stores the oldest photo at once, so a burst goes on at the speed of the card.
 
-This tests a sensor crop with the virtual board's ordered DMA writes.
-Sensor cold start and physical timing remain open.
+`cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
+switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji
+take a burst with the choice from Q.
+
+| Check | Result in the emulator |
+| --- | --- |
+| Kaizen alone at 1/125 s, 3 s | 18 photos, one every 167 ms, 56 live pictures between them |
+| The same, RAW and JPEG, 0.9 s | 6 of each |
+| Kaizen next to Fuji's software, 1.5 s | 9 photos |
+| Fuji's software with its fastest drive and the electronic shutter, 1.75 s | 13 photos |
+
+The virtual card and image hardware take almost no time, so on the camera the first eight photos may come as fast and the
+others will not. The pace is the shutter's own: closing, exposing, reading and opening take 142 ms.
 
 ### Kaizen full-frame stills
 
@@ -734,8 +741,7 @@ shutter or to 2 to have Fuji take the photos, which is what the camera build doe
    `0x14000000`. Live view returns and the next still can follow.
 3. Core 1, which is idle while Fuji is paused, [develops](../camera/experiment/develop.h)
    the frame. Pixels that the factory has listed as wrong, and those that measure the
-   focus, get new values first. A small preview comes next, then the tags with a
-   thumbnail. Fuji's own
+   focus, get new values first. Fuji's own
    [hardware](../camera/xe2/processor.h) repairs the samples and makes the picture: the still processor turns the
    RAW samples into 4:2:2 pixels, and the scaler hands those to the JPEG encoder. Kaizen
    writes their registers itself, in Fuji's order and with Fuji's values, but with its own
@@ -745,6 +751,7 @@ shutter or to 2 to have Fuji take the photos, which is what the camera build doe
    [arithmetic](../camera/xe2/develop.h) of Kaizen's DNG view and its own
    [encoder](../camera/media/encode.c). That happens when
    the blocks are taken, or for good after the hardware has failed once.
+   The scaler shrinks the finished picture for Review, and the tags get their thumbnail from that.
 4. When nothing is left to develop, core 1 [stores](../camera/experiment/store.h) the
    files that Setup asks for: the JPEG, an uncompressed [DNG](../camera/media/dng.c) of
    34,282,496 bytes, or both under one number. Fuji's software takes no part in that, and
@@ -835,7 +842,6 @@ Results of the reference run:
 | Mean Y of the preview against live view at 1/125, 1/1000 and 1/15 s | 48.4 / 47.0, 8.9 / 9.3, 143.7 / 139.7 |
 | Review against Fuji's JPEG, largest mean channel error of 255 | 2.0 for the photo, 2.9 at 100% |
 | Fuji's own playback of Kaizen's JPEG | opens with date, number, shutter speed and ISO; mean error 1.8 |
-| Four JPEGs in a row | taken within 1.3 s, all stored after 2.3 s; a fifth press meanwhile says "Photo not taken" |
 | Two waiting JPEGs after Fn2, without the hardware | stored after 14 s; until then Kaizen stays |
 | Power switch | off after 1.2 s, 1.4 s with two JPEG and DNG pairs waiting, 1.9 s with the shutter open for Time; everything stored. It stops the self-timer |
 | File too long for the encoder | made again with coarser steps, or without the hardware if none fits |

@@ -30,7 +30,7 @@ REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
 UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma off rest changes lines look '
-      'row iso iso_kept timer timer_kept speed compensation given given_away stay returns trouble photos times').split()
+      'row iso iso_kept drive drive_kept speed compensation given given_away stay returns trouble photos times').split()
 STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
 
@@ -109,7 +109,7 @@ class Kaizen:
             await self.dismiss(sleep)
             return await self.state()
         await self.s.diagnostic_query(self.usb.DiagnosticTag.research(LEAVE))
-        for _ in range(30):     # a changed ISO or timer goes to Fuji's settings first
+        for _ in range(30):     # a changed ISO or drive goes to Fuji's settings first
             await sleep(0.1)
             s = await self.state()
             if PHASES[s['phase']] != 'running':

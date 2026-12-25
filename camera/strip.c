@@ -32,9 +32,9 @@ static const uint32_t white_on_picture[16] = INK(WHITE, SHADE), orange_on_pictur
 static const char *const choices[KZ_ROWS][KZ_RECIPE_COUNT] = {
     {"Daylight", "Chrome", "Golden Hour", "Alpine", "Pastel", "Silver", "Amber"},
     {"Auto", "200", "400", "800", "1600", "3200", "6400"},
-    {"Off", "2 s", "10 s"},
+    {"One", "Burst", "2 s", "10 s"},
 };
-static const char *const row_names[KZ_ROWS] = {"Look", "ISO", "Timer"};
+static const char *const row_names[KZ_ROWS] = {"Look", "ISO", "Drive"};
 static const char *const speeds[KZ_SPEED_COUNT] = {
     "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
     "1/1000", "1/2000", "1/4000", "A"
@@ -129,7 +129,7 @@ static struct kz_rect speed(struct brush b, const struct kz_dials *dials)
 }
 
 // Only what is set, at the bottom of the picture: nothing for a compensation of
-// zero or a timer that is off. The aperture takes a column if the lens tells it.
+// zero or for one photo at a time. The aperture takes a column if the lens tells it.
 static void shooting(struct brush b, const struct kz_menu *m, const struct kz_dials *dials, int status)
 {
     const char *look = choices[KZ_LOOK][m->committed[KZ_LOOK]];
@@ -158,8 +158,8 @@ static void shooting(struct brush b, const struct kz_menu *m, const struct kz_di
     text(b, x, LAST_LINE, stops[thirds < 0 ? -thirds : thirds], white_on_picture);
     x = text(b, iso, LAST_LINE, row_names[KZ_ISO], white_on_picture);
     text(b, x + glyph(' ')->advance, LAST_LINE, choices[KZ_ISO][m->committed[KZ_ISO]], white_on_picture);
-    if (m->committed[KZ_TIMER])
-        text(b, iso + 2 * KZ_CELL_STEP, LAST_LINE, choices[KZ_TIMER][m->committed[KZ_TIMER]],
+    if (m->committed[KZ_DRIVE])
+        text(b, iso + 2 * KZ_CELL_STEP, LAST_LINE, choices[KZ_DRIVE][m->committed[KZ_DRIVE]],
              white_on_picture);
     text(b, KZ_STRIP_W - KZ_MARGIN - width(look), LAST_LINE, look,
          status == FAILED ? orange_on_picture : white_on_picture);

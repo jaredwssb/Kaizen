@@ -185,7 +185,7 @@ static bool finder_photo(const struct ui *u, bool detail)
             !scaler_plan(whole.w, scaler_lines(whole.h, fit.h), fit.w, scaler_blocks(fit.h), plan)) return false;
         from = FINDER_PHOTO;
         line = FINDER_W;
-        if (!processor_shrink(whole.place, whole.w, whole.h, from, line, fit.w, fit.h, u->clock->per_ms)) return false;
+        if (!processor_shrink(whole.place, whole.w, whole.w, whole.h, from, line, fit.w, fit.h, u->clock->per_ms)) return false;
     }
     FINDER(0x90) = 0;
     finder_picture(from, line, fit.w, fit.h, false);

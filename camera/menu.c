@@ -2,7 +2,7 @@
 
 unsigned kz_row_count(unsigned row)
 {
-    static const uint8_t counts[KZ_ROWS] = {KZ_RECIPE_COUNT, KZ_ISO_COUNT, KZ_TIMER_COUNT};
+    static const uint8_t counts[KZ_ROWS] = {KZ_RECIPE_COUNT, KZ_ISO_COUNT, KZ_DRIVE_COUNT};
     return row < KZ_ROWS ? counts[row] : 0;
 }
 

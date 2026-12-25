@@ -445,20 +445,39 @@ static bool processor_decode(uint32_t from, uint32_t bytes, uint32_t to, uint32_
     return done;
 }
 
+// Two pixels of such a picture, as red, green and blue bytes.
+static inline uint8_t processor_level(int v)
+{
+    uint32_t to;
+    __asm__("usat %0, #8, %1" : "=r"(to) : "r"(v));
+    return (uint8_t)to;
+}
+static inline void processor_colors(uint32_t two, uint8_t rgb[6])
+{
+    int blue = (int)(two >> 16 & 255) - 128, red = (int)(two >> 24) - 128;
+    int r = (5743 * red + 2048) >> 12, g = (1410 * blue + 2925 * red + 2048) >> 12, b = (7258 * blue + 2048) >> 12;
+    for (unsigned i = 0; i < 6; i += 3, two >>= 8) {
+        int l = two & 255;
+        rgb[i] = processor_level(l + r);
+        rgb[i + 1] = processor_level(l - g);
+        rgb[i + 2] = processor_level(l + b);
+    }
+}
+
 // The scaler makes whole blocks of eight lines. For a height in between Fuji has it go on at the
 // same scale with what is below the picture in RAM, and does not show the lines from there.
 static unsigned scaler_blocks(unsigned th) { return (th + 7) & ~7u; }
 static unsigned scaler_lines(unsigned h, unsigned th) { return divide(h * scaler_blocks(th), th); }
 
-// Pixels at `from`, w x h, become tw x th at `to`, in lines of to_pitch.
-static bool processor_shrink(uint32_t from, unsigned w, unsigned h,
+// Pixels at `from`, w x h in lines of `pitch`, become tw x th at `to`, in lines of to_pitch.
+static bool processor_shrink(uint32_t from, unsigned pitch, unsigned w, unsigned h,
                              uint32_t to, unsigned to_pitch, unsigned tw, unsigned th, uint32_t per_ms)
 {
     uint32_t was[2];
     codec_clocks(1 << 8, was);
     bool done = scaler_stop(per_ms);
     SCALER(0x144) = 0x3f;
-    if (done && (done = scaler_setup(from, w, w, scaler_lines(h, th), to, to_pitch, tw, scaler_blocks(th)))) {
+    if (done && (done = scaler_setup(from, pitch, w, scaler_lines(h, th), to, to_pitch, tw, scaler_blocks(th)))) {
         SCALER(0x140) = 0;
         SCALER(0x148) = 0x21;
         barrier();

@@ -22,9 +22,8 @@ on ARM.
 The [X-E2 session](docs/development.md#full-x-e2-session) runs Kaizen alongside
 emulated 4.11 firmware. Choose JPEG, RAW or both, let Fuji take a photo, then
 review it through the emulated SD controller. The restart test carries the
-virtual NAND and card into a fresh boot. In the emulator-only `native-burst`
-test, Kaizen reads a crop directly through the X-E2 RAW input controller
-and delivers TIFFs to the host at 3 or 7 fps.
+virtual NAND and card into a fresh boot. In the emulator Kaizen also takes full-frame photos
+itself, one at a time or in a burst.
 
 In the emulator Kaizen can also [start the camera by itself](docs/development.md#starting-without-fujis-software),
 with live view, photos, Review and settings, while none of Fuji's software runs.
@@ -64,7 +63,7 @@ offline. Building it needs Clang with WebAssembly support, `wasm-ld` and
 Node 22.18+ or 24+. See the [setup notes](docs/development.md#browser-prototype)
 for sparse checkouts and tool paths.
 
-The demo starts in Shoot. Press **Q** for the quick menu. **↑ ↓** choose between Look, ISO and Timer. Click a
+The demo starts in Shoot. Press **Q** for the quick menu. **↑ ↓** choose between Look, ISO and Drive. Click a
 choice, drag the top dial or use **← →** to try one. An orange bar marks the choice
 on trial. The white bar stays on the kept one until you press **Enter** or
 **MENU/OK**. **Esc** undoes. **Space** or **AF** simulates a half-press and returns

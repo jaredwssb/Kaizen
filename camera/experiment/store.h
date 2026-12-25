@@ -1,5 +1,5 @@
 // X-E2 4.11 emulator only. Kaizen's photos go on the card without Fuji's software. Core 1
-// does it when nothing is left to develop. Review reads the card on core 0 in between.
+// does it when nothing is left to develop or no place is left in RAM. Review reads the card on core 0 in between.
 #include "../media/calendar.h"
 #include "../media/write.h"
 #define SD(o) REG(0xfff50000u + (o))
@@ -280,7 +280,9 @@ static bool store_next(void)
 static void develop_work(void)
 {
     develop_flush();
-    while (!SHOTS->stop && (develop_next() || store_erase() || store_settings() || store_next())) {}
+    developer.picture = 0;                  // Fuji's software can have had the hardware since
+    // With every place taken a burst waits for the card. Otherwise a file on the card can wait.
+    while (!SHOTS->stop && ((shot_free() < 0 && store_next()) || develop_next() || store_erase() || store_settings() || store_next())) {}
     develop_flush();
 }
 

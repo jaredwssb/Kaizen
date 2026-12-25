@@ -9,8 +9,15 @@
 // TRACE 23 counts the JPEGs from Fuji's hardware. 24 is the longest one it may make, without
 // its tags. 0 is for its own limit, 1 for none at all.
 
-// RAM that Fuji leaves alone, also for its own photos and bursts.
-enum { SHOT_MOST = 4, SHOT_AT = 0x14000000, SHOT_STEP = 0x2100000, SHOT_JPEG = SHOT_AT + SHOT_MOST * SHOT_STEP,
+// RAM that Fuji leaves alone, also for its own photos and bursts. Alone, Kaizen has twice as much: all behind the
+// place where the image hardware puts a picture.
+#ifdef KZ_XE2_COLD
+enum { SHOT_MOST = 8, SHOT_AT = 0x8b00000 };
+_Static_assert(SHOT_AT >= PROCESSOR_PICTURE + KZ_PHOTO_W * KZ_PHOTO_H * 2, "the picture has its place");
+#else
+enum { SHOT_MOST = 4, SHOT_AT = 0x14000000 };
+#endif
+enum { SHOT_STEP = 0x2100000, SHOT_JPEG = SHOT_AT + SHOT_MOST * SHOT_STEP,
        JPEG_STEP = 0xb00000, SHOT_LINES = SHOT_JPEG + SHOT_MOST * JPEG_STEP, SHOT_END = 0x1f100000,
        UNIT_ROWS = KZ_PHOTO_H / 8, RESTART_UNITS = 6 };
 struct sample_lines { int16_t luma[8][KZ_PHOTO_W], blue[8][KZ_PHOTO_W / 2], red[8][KZ_PHOTO_W / 2]; };
@@ -39,6 +46,7 @@ static struct developer {
     struct kz_develop light;
     uint16_t gains[3];
     uint32_t order;             // of the still that `light` and `gains` are for
+    uint32_t picture;           // and of the one that PROCESSOR_PICTURE is of, or 0
     bool unrepaired, failed;    // has it ever left us without a repair, or without a picture
     uint32_t stack[2048] __attribute__((aligned(8)));      // the compiler counts on it
 } __attribute__((aligned(32))) developer;
@@ -105,9 +113,27 @@ static void develop_repair(uint32_t raw, const struct kz_dng *photo)
     }
 }
 
+// The whole picture from Fuji's hardware, and from that a small one at `room`, which becomes the preview. Much faster than
+// the software below.
+static bool develop_picture(uint32_t raw, const struct kz_dng *photo, uint32_t room)
+{
+    if (!develop_may(developer.failed)) return false;
+    developer.picture = 0;
+    develop_flush();
+    if (!processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms) ||
+        !processor_shrink(PROCESSOR_PICTURE, PROCESSOR_PITCH, KZ_PHOTO_W, KZ_PHOTO_H, room, KZ_PREVIEW_W, KZ_PREVIEW_W, KZ_PREVIEW_H, SHOTS->per_ms)) {
+        developer.failed = true;
+        return false;
+    }
+    const uint32_t *from = (const uint32_t *)PAST_CACHE(room);
+    uint8_t *out = (uint8_t *)(raw + KZ_DNG_HEADER);
+    for (unsigned i = 0; i < KZ_PREVIEW_W * KZ_PREVIEW_H / 2; i++, out += 6) processor_colors(*from++, out);
+    return true;
+}
+
 // The JPEG behind the tags that end at `to`, or 0. Only the first two bytes of the
 // hardware's file are in the way: they fall on the last two of the tags.
-static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t file, uint32_t to, uint32_t coarse)
+static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t order, uint32_t file, uint32_t to, uint32_t coarse)
 {
     if (!develop_may(developer.failed)) return 0;
     volatile uint8_t *seam = (volatile uint8_t *)PAST_CACHE(to - 2);
@@ -116,7 +142,8 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
     int32_t bytes = 0;
     develop_flush();
     for (unsigned i = 0; i < 2; i++) kept[i] = seam[i];
-    if (!processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms)) bytes = -1;
+    if (developer.picture != order && !processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms)) bytes = -1;
+    developer.picture = 0;
     for (; !bytes && coarse <= KZ_ENCODE_COARSEST; coarse++) {
         for (unsigned i = 0; i < 2; i++) kz_encode_quantizers(quantizers[i], i, coarse);
         bytes = processor_encode(to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
@@ -145,14 +172,18 @@ static void develop_preview(uint32_t raw, unsigned y, unsigned look)
     }
 }
 
-// A few lines of the oldest still that needs them. The previews come first: with its
+// A step of the oldest still that needs one. The one whose picture is there comes first, and then the previews: with its
 // preview a still is a complete DNG, which Review can show. False if nothing is left.
 static bool develop_next(void)
 {
-    int slot = -1;
-    for (int i = 0; i < SHOT_MOST; i++)
-        if (SHOTS->each[i].state == SHOT_TAKEN && SHOTS->each[i].preview < KZ_PREVIEW_H &&
-            (slot < 0 || (int32_t)(SHOTS->each[i].order - SHOTS->each[slot].order) < 0)) slot = i;
+    int slot = -1, there = -1;
+    for (int i = 0; i < SHOT_MOST; i++) {
+        volatile struct shot *s = &SHOTS->each[i];
+        if (s->state != SHOT_TAKEN) continue;
+        if (s->order == developer.picture) there = i;
+        if (s->preview < KZ_PREVIEW_H && (slot < 0 || (int32_t)(s->order - SHOTS->each[slot].order) < 0)) slot = i;
+    }
+    if (there >= 0) slot = there;
     if (slot < 0) slot = shot_oldest(SHOT_TAKEN);
     if (slot < 0) return false;
     volatile struct shot *s = &SHOTS->each[slot];
@@ -170,12 +201,16 @@ static bool develop_next(void)
         return true;
     }
     if (s->preview < KZ_PREVIEW_H) {
-        develop_preview(raw, s->preview, photo.look);
-        if (s->preview + 1 == KZ_PREVIEW_H) {
+        uint32_t done = s->preview;
+        if (!done && develop_picture(raw, &photo, file)) {
+            developer.picture = s->order;
+            done = KZ_PREVIEW_H;
+        } else develop_preview(raw, done++, photo.look);
+        if (done == KZ_PREVIEW_H) {
             kz_dng_header((uint8_t *)raw, &photo);
             develop_flush();
         }
-        s->preview++;
+        s->preview = done;
         return true;
     }
     struct sample_lines *lines = (struct sample_lines *)SHOT_LINES;
@@ -187,7 +222,7 @@ static bool develop_next(void)
     if (!s->rows) {
         uint8_t *to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
                                     &developer.encoder, lines->luma[0]);
-        s->bytes = to ? develop_hardware(raw, &photo, file, (uint32_t)to, s->coarse) : 0;
+        s->bytes = to ? develop_hardware(raw, &photo, s->order, file, (uint32_t)to, s->coarse) : 0;
         if (s->bytes) {
             s->state = SHOT_READY;
             return true;

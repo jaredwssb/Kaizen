@@ -5,8 +5,10 @@
 
 #include <stdbool.h>
 
-enum kz_row { KZ_LOOK, KZ_ISO, KZ_TIMER, KZ_ROWS };
-enum { KZ_RECIPE_COUNT = 7, KZ_ISO_COUNT = 7, KZ_TIMER_COUNT = 3 };
+enum kz_row { KZ_LOOK, KZ_ISO, KZ_DRIVE, KZ_ROWS };
+enum { KZ_RECIPE_COUNT = 7, KZ_ISO_COUNT = 7 };
+// What one press of the shutter button gives: a photo, photos until it is let go, or one after so many seconds.
+enum { KZ_ONE, KZ_BURST, KZ_IN_2_S, KZ_IN_10_S, KZ_DRIVE_COUNT };
 enum kz_menu_mode { KZ_SHOOTING, KZ_BROWSING, KZ_CONFIRMING };
 
 // Zero-initialize for the first choice in every row. Choices are zero-based.

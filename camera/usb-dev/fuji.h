@@ -1,20 +1,21 @@
 /* What Kaizen asks of Fuji's running software. Its own task there, which owns the camera while
- * Kaizen runs. ISO and the self-timer as they were chosen in Kaizen, and the look's dynamic range and
+ * Kaizen runs. ISO, burst and self-timer as they were chosen in Kaizen, and the look's dynamic range and
  * Auto ISO, left the way Fuji's menu does, so photos get them and the camera keeps them: that needs Fuji's UI task, whose loop takes one
  * detour through fuji_detour between two events. And whether a photo is done. */
 #define FUJI_KERNEL ((void *volatile *const *)0xcde880)         /* its calls, for each core */
 enum { FUJI_TASKS = 0x70, FUJI_TASKS_END = 0x79 };              /* Fuji uses the ones below */
 #define FUJI_LOOP_WORD 0xeaffff23u
 #define FUJI_LOOP REG(0x40f9ecf4u)                      /* "b 0xf9e988", after an event is handled */
-enum { FUJI_SET_LCD = 52, FUJI_SET_QUALITY = 398, FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2,
+enum { FUJI_SET_LCD = 52, FUJI_SET_QUALITY = 398, FUJI_SET_ISO = 0x1d7, FUJI_SET_TIMER = 0x1d2, FUJI_SET_ONE = 0x267, FUJI_SET_BURST = 0x265, FUJI_SET_PACE = 0x2f5,
        FUJI_SET_RANGE = 0x1a2, /* and of Auto ISO: */ FUJI_SET_LEAST = 0x1e0, FUJI_SET_MOST = 0x1ed, FUJI_SET_SLOWEST = 0x1fa };
-enum { FUJI_ISO_200 = 10 /* thirds of a stop */, FUJI_SLOWEST = 5 /* 1/60 s, of 0 for 1/4 to 14 for 1/500 s */ };
+enum { FUJI_ISO_200 = 10 /* thirds of a stop */, FUJI_SLOWEST = 5 /* 1/60 s, of 0 for 1/4 to 14 for 1/500 s */,
+       FUJI_CONTINUOUS = 17 /* a key that turns it on at any place, not only in Fuji's own menu */, FUJI_FASTEST = 3 /* 7 pictures a second. 0 is for 3 */ };
 enum fuji_give { FUJI_NOTHING, FUJI_WAITING, FUJI_WORKING, FUJI_GIVEN, FUJI_WITHDRAWN, FUJI_UNKNOWN_CODE };
 
 static struct {
     volatile uint32_t state;
     uint32_t home, core;                                /* which core it was given on, and taken on */
-    uint32_t count, setting[8], code[8];
+    uint32_t count, setting[10], code[10];
     uint32_t task;
     bool light;                                         /* the recorder has to hear of something for the photo */
 } fuji;
@@ -98,7 +99,7 @@ static void fuji_ask(void)
 
 static uint32_t fuji_key(uint32_t setting, uint32_t code)
 {
-    if (setting == FUJI_SET_QUALITY || setting == FUJI_SET_LCD) return code;    /* these are keys already */
+    if (setting == FUJI_SET_QUALITY || setting == FUJI_SET_LCD || setting == FUJI_SET_ONE || setting == FUJI_SET_BURST) return code;    /* these are keys already */
     if (setting == FUJI_SET_ISO && !code) return fuji_auto;
     return ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8a1790)(setting, code, 3, 0);
 }
@@ -141,8 +142,8 @@ static void fuji_want(uint32_t setting, uint32_t code)
 /* With Fuji paused. Only what differs from Fuji's choice, which can be finer than Kaizen's. */
 static void fuji_leave(const struct ui *u)
 {
-    static const uint8_t isos[KZ_ISO_COUNT] = { 0, 10, 13, 16, 19, 22, 25 }, timers[KZ_TIMER_COUNT] = { 0, 2, 1 };
-    uint32_t iso = u->menu.committed[KZ_ISO], timer = u->menu.committed[KZ_TIMER];
+    static const uint8_t isos[KZ_ISO_COUNT] = { 0, 10, 13, 16, 19, 22, 25 }, timers[KZ_DRIVE_COUNT] = { 0, 0, 2, 1 };
+    uint32_t iso = u->menu.committed[KZ_ISO], drive = u->menu.committed[KZ_DRIVE];
     const struct look *look = &looks[u->menu.committed[KZ_LOOK]];
     fuji.state = FUJI_NOTHING;
     fuji.count = 0;
@@ -164,11 +165,17 @@ static void fuji_leave(const struct ui *u)
         fuji_want(FUJI_SET_QUALITY, u->views.kept.files == 1 ? 4 : (u->views.kept.files == 2 ? 2 : 0) + normal);
     }
 #endif
+    if (drive != u->drive && drive < KZ_DRIVE_COUNT) {
+        if (timers[drive] != FUJI_TIMER) fuji_want(FUJI_SET_TIMER, timers[drive]);
+        if (drive == KZ_BURST) {
+            fuji_want(FUJI_SET_BURST, FUJI_CONTINUOUS);
+            fuji_want(FUJI_SET_PACE, FUJI_FASTEST);
+        } else if (FUJI_DRIVE) fuji_want(FUJI_SET_ONE, 0);
+    }
     fuji.light = fuji.count;
 #ifdef KZ_XE2_EMULATOR
     if (u->views.kept.brightness != u->brightness) fuji_want(FUJI_SET_LCD, 5u + (uint32_t)u->views.kept.brightness);
 #endif
-    if (timer != u->timer && timer < KZ_TIMER_COUNT) fuji_want(FUJI_SET_TIMER, timers[timer]);
     bool wanted = fuji.count;
 #ifdef KZ_XE2_EMULATOR
     wanted |= STORE->changed;
@@ -226,8 +233,8 @@ enum { FUJI_ON_A = 35, FUJI_OFF_A = 36 };               /* the mode, with a lens
 
 static bool fuji_told(void)
 {
-    enum { FINE = 0x60, FILES = 0x6c, ISO = 0x88, RANGE = 0x90, SLOWEST = 0xb4, LEAST = 0x678 };
-    return RECORDER(FINE) == SETTINGS(FINE) && RECORDER(FILES) == SETTINGS(FILES) && RECORDER(ISO) == SETTINGS(ISO) && RECORDER(RANGE) == SETTINGS(RANGE) && RECORDER_ISO == SETTINGS(ISO) &&
+    enum { DRIVE = 0x10, PACE = 0x634, FINE = 0x60, FILES = 0x6c, ISO = 0x88, RANGE = 0x90, SLOWEST = 0xb4, LEAST = 0x678 };
+    return RECORDER(DRIVE) == SETTINGS(DRIVE) && RECORDER(PACE) == SETTINGS(PACE) && RECORDER(FINE) == SETTINGS(FINE) && RECORDER(FILES) == SETTINGS(FILES) && RECORDER(ISO) == SETTINGS(ISO) && RECORDER(RANGE) == SETTINGS(RANGE) && RECORDER_ISO == SETTINGS(ISO) &&
            RECORDER(SLOWEST) == SETTINGS(SLOWEST) && RECORDER(LEAST) == SETTINGS(LEAST) && RECORDER_RANGE == SETTINGS(RANGE);
 }
 

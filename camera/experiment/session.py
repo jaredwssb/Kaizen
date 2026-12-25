@@ -47,6 +47,7 @@ PICTURE_TICKS = 14 * 12000
 FUJI_SCENE = 0x15D6130  # How bright the scene was when Fuji last measured it
 SETTINGS = 0xcb6788  # Fuji's stored ones, by the offsets of settings.generated.json.
 FORMATS = ("jpeg", "raw", "both")
+DRIVES = {0: 0, "burst": 1, 2: 2, 10: 3}  # by the seconds of the self-timer
 SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), range(1, 16)))
 
 
@@ -576,15 +577,11 @@ def timers():
     camera.launch()
     durations = []
     for number, seconds in enumerate((2, 10, 0), 1):
-        camera.quick_menu(2)
-        slot = (0, 2, 10).index(seconds)
-        camera.dial(slot - camera.field("timer"))
-        camera.key(100)
-        assert camera.field("timer_kept") == slot
+        choose_drive(camera, seconds)
         start = camera.b.virtual_ticks
         camera.shutter(True, timeout_ms=seconds * 1000 + 8000)
         durations.append((camera.b.virtual_ticks - start) / 12_000_000)
-        assert camera.field("photos") == number and camera.field("timer_kept") == slot
+        assert camera.field("photos") == number and camera.field("drive_kept") == DRIVES[seconds]
         camera.jpeg(number)
     # Compare with an untimed shot on the same board, including card writes.
     assert abs(durations[1] - durations[0] - 8) < 0.3, durations
@@ -942,79 +939,6 @@ def look_range():
     print("PASS  Each look has its Auto ISO and dynamic range, in Fuji's photos, Kaizen's stills and live")
 
 
-def native_burst():
-    camera = Camera()
-    camera.launch()
-
-    def trace(index):
-        return camera.word(TRACE + index * 4)
-
-    def send(index, value):
-        camera.b.write_memory(TRACE + index * 4, struct.pack("<I", value))
-
-    def receive(name):
-        assert trace(13) == trace(14) + 1
-        assert trace(17) == 0x400000 + 384 * 244 * 2 and trace(18) == 259404
-        data = camera.b.read_memory(trace(17), trace(18))
-        image = Image.open(BytesIO(data))
-        assert image.format == "TIFF" and image.size == (360, 240)
-        image.load()
-        assert ImageStat.Stat(image.convert("L")).stddev[0] > 2
-        (OUT / f"native-{name}.tif").write_bytes(data)
-        send(14, trace(13))
-
-    for rate in (3, 7):
-        send(12, rate)
-        for cycle in range(2):
-            camera.pin(2, 0)
-            camera.advance(100)
-            camera.pin(3, 0)
-            start = camera.b.virtual_ticks
-            count = 0
-            # Use short CPU slices at the release edge. A 5 ms polling
-            # interval can overshoot the start of the next exposure.
-            end = start + 12_000_000
-            while camera.b.virtual_ticks < end:
-                camera.b.run(40000 if end - camera.b.virtual_ticks > 12000 else 1000)
-                assert not camera.b.failure, camera.b.failure
-                assert not trace(16), trace(16)
-                if trace(13) != trace(14):
-                    count += 1
-                    receive(f"{rate}-{cycle}-{count}")
-            camera.pin(3, 1)
-            camera.pin(2, 1)
-            camera.advance(400, lambda: not trace(15) or trace(13) != trace(14))
-            if trace(13) != trace(14):
-                count += 1
-                receive(f"{rate}-{cycle}-{count}")
-            camera.advance(200)
-            assert count == rate, (count, rate)
-            assert not trace(15) and not trace(16) and trace(13) == trace(14)
-            assert camera.field("phase") == 2 and not camera.field("crashes")
-            assert not camera.word(0xcd3e78) and not camera.field("returns")
-        print(f"PASS  Two one-second holds at {rate} fps", flush=True)
-
-    # Release with a transfer in flight. Lose the first acknowledgment,
-    # then verify that a fresh press publishes exactly one new frame.
-    for dropped in (True, False):
-        before = trace(13)
-        camera.pin(2, 0)
-        camera.pin(3, 0)
-        camera.advance(200, lambda: trace(15) == 1)
-        camera.pin(3, 1)
-        camera.pin(2, 1)
-        camera.advance(400, lambda: trace(13) != before)
-        if not dropped:
-            receive("release")
-        camera.advance(600)
-        assert trace(16) == (3 if dropped else 0)
-        assert not trace(15) and trace(14) == trace(13) == before + 1
-    send(12, 0)
-    camera.shutter(True)
-    camera.jpeg(1)
-    print("PASS  Native bursts, release and full-resolution JPEG on the same board")
-
-
 def electronic():
     camera = Camera()
     camera.launch(electronic=True)
@@ -1123,6 +1047,32 @@ class Stills:
         assert not camera.word(TRACE + 84) and camera.word(TRACE + 80) == self.stored, "still failed"
         assert camera.field("photos") == photos and camera.field("returns") == returned, "Fuji had the camera"
         assert not camera.field("crashes") and not camera.field("unrestored") and not camera.field("trouble")
+
+    def burst(self, ms, until=None):
+        """Hold the button. When each photo was done, in ms, and how many pictures reached the live one meanwhile."""
+        camera, times, seen = self.camera, [], set()
+
+        def watch(ms, until=None):
+            ends = camera.b.virtual_ticks + ms * 12000
+            while camera.b.virtual_ticks < ends and not (until and until(times)):
+                camera.b.run(10000)
+                assert not camera.b.failure, camera.b.failure
+                if camera.word(TRACE + 88):
+                    times.append((camera.b.virtual_ticks - began) / 12000)
+                    camera.b.write_memory(TRACE + 88, bytes(4))
+                for bank in json.loads(camera.b.native.device_states("image-output-channel")):
+                    seen.add((bank[0] if isinstance(bank, list) else bank)["source_frame"])
+
+        camera.b.write_memory(TRACE + 88, bytes(4))
+        camera.pin(2, 0)
+        camera.advance(100)
+        camera.pin(3, 0)
+        began = camera.b.virtual_ticks
+        watch(ms, until)
+        camera.pin(3, 1)
+        camera.pin(2, 1)
+        watch(400)                                  # what is under way
+        return times, len(seen - {None})
 
     def read(self, number, kind="DNG"):
         return self.camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.{kind}")
@@ -1269,10 +1219,7 @@ def still_endless():
     photo("T", twice, 2.0)
 
     # After the self-timer the button is up already, so Bulb is like Time.
-    camera.quick_menu(2)
-    camera.dial(1)
-    camera.key(100)
-    assert camera.field("timer_kept") == 1
+    choose_drive(camera, 2)
 
     def later():
         hold(100)()
@@ -1281,6 +1228,120 @@ def still_endless():
 
     photo("B", later, 1.0)
     print("PASS  Bulb and Time without Fuji's software, by the button and with the right light and tags")
+
+
+def choose_drive(camera, drive):
+    camera.quick_menu(2)
+    camera.dial(DRIVES[drive] - camera.field("drive"))
+    camera.key(100)
+    camera.advance(300)
+    assert camera.field("drive_kept") == DRIVES[drive] and not camera.field("menu")
+
+
+def alike(photos):
+    """Photos of one burst: the same exposure in the tags, and the same light."""
+    assert len({(p.getexif().get_ifd(34665)[33434], p.getexif().get_ifd(34665)[34855]) for p in photos}) == 1
+    light = [ImageStat.Stat(p.convert("L").resize((612, 408))).mean[0] for p in photos]
+    assert max(light) - min(light) < 0.5, light
+
+
+def full_burst(stills, room):
+    """Without the hardware each photo takes seconds, and RAM is full after `room` of them. The burst waits for a place
+    and then goes on, and nothing is lost. The hardware comes back after a second of that."""
+    stills.hardware(1)
+    began = stills.camera.b.virtual_ticks
+
+    def until(times):
+        if stills.camera.b.virtual_ticks - began > (room * 170 + 1000) * 12000:
+            stills.hardware(0)
+        return len(times) > room + 1
+    times, _ = stills.burst(30000, until)
+    apart = [b - a for a, b in zip(times, times[1:])]
+    assert max(apart[:room - 1]) < 180 and apart[room - 1] > 900 and not stills.camera.noticed(), times
+    stills.saved(len(times), 60000)
+    return times
+
+
+def still_burst():
+    """Kaizen's burst next to Fuji's software, and the same choice for Fuji's own photos."""
+    camera = Camera(continuous=True)
+    camera.launch(electronic=True)      # the virtual X-E2 does not finish Fuji's own burst with the mechanical shutter
+    stills = Stills(camera)
+    camera.speed("125")
+    choose_drive(camera, "burst")
+    times, _ = stills.burst(1500)
+    assert 8 <= len(times) <= 9 and max(b - a for a, b in zip(times, times[1:])) < 180, times
+    stills.saved(len(times))
+    count = len(times)
+    alike([camera.jpeg(n) for n in range(1, count + 1)])
+    print(f"Kaizen: {count} photos in 1.5 s", flush=True)
+    count += len(full_burst(stills, 4))
+    # Fuji's photos: it gets the choice as from its own menu, and gives it back.
+    stills.native(False)
+    for hold in (1750, 700):
+        before = camera.field("photos")
+        camera.shutter(True, hold_ms=hold, timeout_ms=12000)
+        took = camera.field("photos") - before
+        assert camera.word(0xcbf114) == 1 and camera.word(0xcbf738) == 3 and took >= hold / 250, took
+        count += took
+        print(f"Fuji: {took} photos in {hold} ms", flush=True)
+    for drive, timer, continuous in ((2, 2, 0), ("burst", 0, 1), (0, 0, 0)):
+        choose_drive(camera, drive)
+        camera.shutter(False)
+        assert (camera.word(0xcbf268), camera.word(0xcbf114)) == (timer, continuous) and camera.field("drive_kept") == DRIVES[drive]
+    assert sum(name.endswith(".JPG") for name in camera.names()) == count
+    check_card(camera.media.medium())
+    print(f"PASS  Bursts by Kaizen and by Fuji, chosen in Q, and Fuji's drive and timer go back. {count} photos")
+
+
+def cold_burst():
+    """Bursts of a Kaizen that runs alone."""
+    camera = Cold()
+    stills = Stills(camera)
+    camera.speed("125")
+    choose_drive(camera, "burst")
+    assert camera.kept()[2] == DRIVES["burst"]
+    count = 0
+    # A short press is one photo.
+    stills.taken(60)
+    stills.saved(1)
+    count += 1
+    for kind, files, ms in (("jpeg", 1, 3000), ("both", 2, 900)):
+        camera.setup(kind)
+        times, pictures = stills.burst(ms)
+        apart = [b - a for a, b in zip(times, times[1:])]
+        print(f"{kind}: {len(times)} photos in {ms / 1000:.1f} s, one every {sum(apart) / len(apart):.0f} ms, {pictures} live pictures", flush=True)
+        assert len(times) >= ms / 175 and max(apart) < 180 and pictures >= 2 * len(times) - 2, (times, pictures)
+        stills.saved(len(times) * files)
+        alike([camera.jpeg(n) for n in range(count + 1, count + len(times) + 1)])
+        count += len(times)
+    camera.setup("jpeg")
+    count += len(full_burst(stills, 8))
+    # B and T are one photo each, however long the button is down.
+    for speed in ("B", "T"):
+        camera.speed(speed)
+        times, _ = stills.burst(700)
+        if speed == "T":
+            assert not times and camera.field("phase") == 2
+            times, _ = stills.burst(700)
+        assert len(times) == 1, times
+        stills.saved(1)
+        count += 1
+    camera.speed("125")
+    # The power switch: what the burst has taken is stored first.
+    times, _ = stills.burst(1200)
+    count += len(times)
+    power_off(camera)
+    check_card(camera.media.medium())
+    assert sum(name.endswith(".JPG") for name in camera.names()) == count
+    # A card that takes no more ends the burst.
+    again = Cold(camera)
+    assert again.field("drive_kept") == DRIVES["burst"]
+    stills = Stills(again)
+    again.media.board.native.card_contacts(again.media.name, False, False)
+    times, _ = stills.burst(2500)
+    assert 1 <= len(times) <= 8 and again.noticed("cold-burst-no-card") and not again.field("crashes"), times
+    print(f"PASS  Bursts without Fuji's software: {count} photos, all stored, and an end without a card")
 
 
 def still_review():
@@ -1407,13 +1468,13 @@ def still_press():
     camera.advance(300)
     assert not camera.word(TRACE + 88) and line() == (False, True)
     assert camera.field("returns") == returned and not camera.word(TRACE + 80) and not camera.field("photos")
-    # Review has them from memory, and nothing is developed while it is open.
+    # Review has them from memory. They are developed meanwhile, and as every place is taken, the first one done is stored at once.
     camera.key(890, 6)
     waiting = camera.screen(1, "still-waiting", count=4)
     camera.dial(3)
     first = camera.screen(1, "still-waiting-first", count=4)
     camera.advance(7000)
-    assert camera.field("returns") == returned and camera.word(TRACE) == 1 and not camera.word(TRACE + 80)
+    assert camera.field("returns") == returned and camera.word(TRACE) == 1 and camera.word(TRACE + 80) == 1
     stills.hardware(0)
     camera.key(890, 6)
     stills.saved(4, 60000)
@@ -1424,10 +1485,7 @@ def still_press():
     assert camera.jpeg(2) and camera.jpeg(3) and "DSCF0005" not in camera.media.medium().tree()
 
     camera.setup("raw")
-    camera.quick_menu(2)
-    camera.dial(1)
-    camera.key(100)
-    assert camera.field("timer_kept") == 1
+    choose_drive(camera, 2)
     start = camera.b.virtual_ticks
     stills.take(5)
     print(f"Self-timer: live view back {camera.word(TRACE + 88)} ms after the press", flush=True)
@@ -2314,10 +2372,7 @@ def cold_finder():
     near(shown(camera, "live-back"), live, 1)
 
     # At the wrong moment: during a photo, the timer, and again and again.
-    camera.quick_menu(2)
-    camera.dial(1)
-    camera.key(100)
-    camera.advance(300)
+    choose_drive(camera, 2)
     camera.b.write_memory(TRACE + 88, bytes(4))
     stills.press()
     for on in (False, True, False, True, False):
@@ -2326,10 +2381,7 @@ def cold_finder():
     stills.saved(2)
     camera.advance(300)
     near(shown(camera, "timer", False).crop((0, 0, 720, 400)), lcd.crop((0, 0, 720, 400)), 1)
-    camera.quick_menu(2)
-    camera.dial(-1)
-    camera.key(100)
-    camera.advance(300)
+    choose_drive(camera, 0)
     for i in range(12):
         eye(camera, not i & 1, 60 + 47 * i)
     eye(camera, True)
@@ -2845,9 +2897,7 @@ def still_off():
             camera.key(890, 6)
             camera.screen(1, "still-off", count=count)
         if "timer" in kind:
-            camera.quick_menu(2)
-            camera.dial(1 - camera.field("timer"))
-            camera.key(100)
+            choose_drive(camera, 2)
             stills.press()
             camera.advance(500)
         print(f"Off {power_off(camera):.1f} s after the switch with {kind}", flush=True)
@@ -3306,13 +3356,13 @@ def settings():
     stills = Stills(camera)
     camera.speed("125")
     assert "KAIZEN.SET" not in camera.media.medium().tree()     # nothing has changed yet
-    for row, turn in enumerate((4, 3, 1)):
+    for row, turn in enumerate((4, 3, DRIVES[2])):
         camera.quick_menu(row)
         camera.dial(turn)
         camera.key(100)
         camera.advance(300)
-    choice = tuple(camera.field(name) for name in ("committed", "iso_kept", "timer_kept"))
-    assert choice[0] == 4 and choice[2] == 1, choice
+    choice = tuple(camera.field(name) for name in ("committed", "iso_kept", "drive_kept"))
+    assert choice[0] == 4 and choice[2] == DRIVES[2], choice
     camera.setup("both")
     assert camera.kept() == (*choice, 2, 2), camera.kept()
     # A choice that is undone is not kept.
@@ -3332,7 +3382,7 @@ def settings():
     for address, value in ((0xcbf18c, 2), (0xcbf170, 0), (0xcbf268, 0)):    # Fuji's own do not matter: Auto, JPEG, no timer
         fresh.b.write_memory(address, struct.pack("<I", value))
     fresh.launch()
-    assert tuple(fresh.field(name) for name in ("committed", "iso_kept", "timer_kept")) == choice
+    assert tuple(fresh.field(name) for name in ("committed", "iso_kept", "drive_kept")) == choice
     again = Stills(fresh)
     start = fresh.b.virtual_ticks
     tags = Image.open(BytesIO(again.take(2))).getexif().get_ifd(34665)
@@ -3405,8 +3455,10 @@ if __name__ == "__main__":
             auto_iso()
         elif mode == "look-range":
             look_range()
-        elif mode == "native-burst":
-            native_burst()
+        elif mode == "still-burst":
+            still_burst()
+        elif mode == "cold-burst":
+            cold_burst()
         elif mode in ("burst-low", "burst-high"):
             burst(mode == "burst-high")
         elif mode == "electronic":

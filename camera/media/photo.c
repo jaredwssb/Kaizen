@@ -25,8 +25,12 @@ static bool thumb_draw(struct kz_encoder *e, const uint8_t *preview, int16_t *lu
             int c[3] = { 0, 0, 0 };
             if (line < THUMB_LINES) {
                 const uint8_t *p = from + (x * 5222 >> 10) * 3;
-                for (unsigned j = 0; j < 5; j++, p += KZ_PREVIEW_W * 3)
-                    for (unsigned i = 0; i < 15; i++) c[i % 3] += p[i];
+                for (unsigned j = 0; j < 5; j++, p += (KZ_PREVIEW_W - 5) * 3)
+                    for (unsigned i = 0; i < 5; i++, p += 3) {
+                        c[0] += p[0];
+                        c[1] += p[1];
+                        c[2] += p[2];
+                    }
             }
             l[x] = (int16_t)((306 * c[0] + 601 * c[1] + 117 * c[2]) / 12800 - 256);
             for (unsigned i = 0; i < 3; i++) sum[i] += c[i];

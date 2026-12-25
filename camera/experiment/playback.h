@@ -86,13 +86,6 @@ static bool playback_run(void *device, uint32_t lba, uint32_t count, uint8_t *to
     return true;
 }
 
-static uint32_t whole_level(int v)
-{
-    uint32_t to;
-    __asm__("usat %0, #8, %1" : "=r"(to) : "r"(v));
-    return to;
-}
-
 // The open JPEG on the screen, or its middle. It goes there in bytes R G B and one more.
 static bool whole_draw(struct ui *u, const struct kz_image *tile)
 {
@@ -103,7 +96,7 @@ static bool whole_draw(struct ui *u, const struct kz_image *tile)
     else {
         from += WHOLE_SMALL;
         pitch = W;
-        if (!processor_shrink(whole.place, whole.w, whole.h, from, W, fit.w, fit.h, u->clock->per_ms)) return false;
+        if (!processor_shrink(whole.place, whole.w, whole.w, whole.h, from, W, fit.w, fit.h, u->clock->per_ms)) return false;
     }
     kz_place((uint32_t *)u->panel, tile, whole.w, whole.h, 0xff);
     uint32_t *to = (uint32_t *)u->panel + fit.y * W + fit.x;
@@ -112,13 +105,10 @@ static bool whole_draw(struct ui *u, const struct kz_image *tile)
         for (unsigned x = 0; x < fit.w / 16u; x++) {
             struct eight some = line[x];
             for (unsigned i = 0; i < 8; i++) {
-                uint32_t two = some.words[i];
-                int blue = (int)(two >> 16 & 255) - 128, red = (int)(two >> 24) - 128;
-                int r = (5743 * red + 2048) >> 12, g = (1410 * blue + 2925 * red + 2048) >> 12, b = (7258 * blue + 2048) >> 12;
-                for (unsigned j = 0; j < 2; j++, two >>= 8) {
-                    int l = two & 255;
-                    *to++ = 0xff | whole_level(l + b) << 8 | whole_level(l - g) << 16 | whole_level(l + r) << 24;
-                }
+                uint8_t c[6];
+                processor_colors(some.words[i], c);
+                *to++ = 0xff | (uint32_t)c[2] << 8 | (uint32_t)c[1] << 16 | (uint32_t)c[0] << 24;
+                *to++ = 0xff | (uint32_t)c[5] << 8 | (uint32_t)c[4] << 16 | (uint32_t)c[3] << 24;
             }
         }
     }
