@@ -114,7 +114,8 @@ static void power_pins(const uint8_t (*pins)[2], unsigned count, bool plain)
     for (unsigned i = 0; i < count; i++) PIN_SET(pins[i][0], pins[i][1], 0);
 }
 
-// Nothing is waiting any more. Comes back only if the switch does while the dust goes.
+// Nothing is waiting any more. Comes back only if the switch does while the dust goes. Without the
+// switch, the dust stays.
 static void power_off(struct ui *u, struct exposure *e)
 {
     static const uint8_t signals[][2] = { { 5, 8 }, { 5, 10 }, { 5, 0 }, { 5, 2 }, { 5, 4 }, { 5, 6 } },
@@ -124,11 +125,11 @@ static void power_off(struct ui *u, struct exposure *e)
     LCD_LIGHT(0);
     BACKLIGHT = 0;
     for (uint32_t began = tick(c); !exposure_settled(e, tick(c)) && tick(c) - began < 20 + FRAME_MS;) {}
-    bool live = still_may(u, e) && still_pause();
+    bool live = still_may(u, e) && still_pause(), switched = !SWITCH_IS_ON;
     still_stop_input();
     if (live) still_power(e, c, LIVE_TABLE[1] | 1);
     still_quiet();
-    if (live && factory && !dust_off(c, factory) && still_mode(e, c, false)) {
+    if (live && factory && switched && !dust_off(c, factory) && still_mode(e, c, false)) {
         power_wait(c, 2 * FRAME_MS);
         still_consume();
         exposure_again(e, tick(c));

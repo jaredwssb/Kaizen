@@ -127,5 +127,6 @@ static void cold_step(struct ui *u)
         ui_live(u);
     }
     card_watch(u);
+    power_watch(u);
     balance_step(&u->look, tick(u->clock));
 }

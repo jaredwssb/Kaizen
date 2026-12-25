@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash` and `cold-balance`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance` and `cold-power`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -386,7 +386,7 @@ Limits:
 - The emulator checks the words and pins but has no panel, sensor or dust. Whether the waits are long enough shows only on the
   camera. A wrong order of supplies could damage parts, so this code is not in the camera build.
 - On the real camera RAM has survived the power switch. The emulated supply goes for good.
-- Kaizen does not switch off by itself after some minutes, as Fuji's software can.
+- Next to Fuji's software, Kaizen does not switch off by itself. [Alone](#starting-without-fujis-software) it does.
 
 ### Starting without Fuji's software
 
@@ -439,10 +439,18 @@ have casts of their own, which count as errors here, and none of this has seen a
 Kaizen is closer in 79 % of them. The `cold-balance` test has gray in six lights and gets within 0.12 stops.
 To review with photos from the real camera: how much the usual white counts (`BALANCE_USUAL`), and the line itself.
 
+The camera [switches itself off](../camera/experiment/cold_power.h) two minutes after the last button or dial, which is what Fuji's
+software does in the emulator, and when the battery is at its end. Waiting photos are stored first. The sensor is only cleaned
+when the power switch is used. The voltages for a low and an empty battery, and for how many seconds they have to last, are the factory's.
+"Battery low" stands in the place of the other notices, comes back every minute, and goes with the next press. The `cold-power` test
+does all of this with 6 s instead of two minutes. One run with the real time was off after 120.0 s.
+
 Limits:
 
 - Only SDHC cards with FAT32. SDXC cards come with exFAT, which Kaizen cannot read yet.
-- No autofocus, viewfinder, USB, battery level or automatic switch-off.
+- No autofocus, viewfinder or USB. The battery's level is not shown until it is low.
+- Both cores wait in loops and never sleep. That costs battery life on the camera, and the emulator cannot say how much.
+- The virtual battery only has the voltages that a test gives it. A real one drops while the shutter or the sensor needs more.
 - The card stays at 25 MHz. The virtual card does not offer the faster mode, so Fuji's switch to it is untested.
 - The emulator accepts some orders and waits that a real panel, sensor or card may not.
 

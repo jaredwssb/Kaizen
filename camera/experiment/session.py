@@ -230,6 +230,14 @@ class Camera:
         frame.save(OUT / (name + ".png"))
         return frame
 
+    def noticed(self, name=None):
+        """Whether anything is orange above the shooting line."""
+        panel = self.b.read_memory(self.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        screen = Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR")
+        if name:
+            screen.save(OUT / (name + ".png"))
+        return any(color == (255, 106, 19, 255) for _, color in screen.crop((24, 380, 400, 420)).getcolors(1 << 16))
+
 
 def verify(frame, photo, detail=False):
     """The middle at 100 %, or all of the photo in its own shape with black around it."""
@@ -1926,6 +1934,8 @@ def cold_balance():
         print(f"{name}: Cb and Cr {began[0]:+.0f} {began[1]:+.0f}, after 1 s {soon[0]:+.1f} {soon[1]:+.1f}, then "
               f"{settled[0]:+.1f} {settled[1]:+.1f}; {off[0]:+.2f} {off[1]:+.2f} stops from white", flush=True)
         assert max(map(abs, soon)) < 6 and max(map(abs, settled)) < 4 and max(map(abs, off)) < .2
+        camera.advance(400)         # the last step can be this late, by 1/100 of a stop
+        then = gains()
         camera.advance(1000)
         assert gains() == then
 
@@ -1963,6 +1973,60 @@ def cold_balance():
     camera.advance(1800)
     assert camera.field("committed") == 0 and max(map(abs, color())) < 4
     print("PASS  White balance in six lights, the same in the photo, and still when it should be")
+
+
+def cold_power():
+    """The camera switches itself off after two minutes without a button, and before the battery is empty. Then it
+    has stored what was waiting. A battery that is only low gets a notice."""
+    def battery(camera, level):
+        samples = list(camera.b.session.adc_samples("adc"))
+        samples[5] = level
+        camera.b.session.set_adc_samples("adc", samples)
+
+    def off(camera, most):
+        """The seconds until the supply is off."""
+        start = camera.b.virtual_ticks
+        while not camera.b.failure and camera.b.virtual_ticks - start < most * 12_000_000:
+            try:
+                camera.b.run(400000)
+            except Exception:
+                if not camera.b.failure:
+                    raise
+        assert camera.b.failure and str(camera.b.failure["message"]).startswith("supply off:"), camera.b.failure
+        return (camera.b.virtual_ticks - start) / 12e6
+
+    camera = Cold()
+    camera.b.write_memory(TRACE + 108, struct.pack("<I", 6000))     # instead of 120 s
+    camera.advance(5000)
+    camera.quick_menu(0)
+    camera.key(100)
+    camera.advance(4000)
+    camera.dial(1)
+    seconds = off(camera, 10)
+    print(f"Off {seconds:.1f} s after the dial", flush=True)
+    assert 5.8 < seconds < 6.5
+
+    camera = Cold(camera)
+    stills = Stills(camera)
+    battery(camera, 600)                # below 612 it is low, below 560 it is at its end
+    camera.advance(9000)
+    assert not camera.noticed()
+    camera.advance(2000)
+    assert camera.noticed("battery-low")
+    stills.take(1, ("JPG",))
+    assert not camera.noticed()
+    battery(camera, 500)
+    camera.advance(5000)
+    battery(camera, 600)
+    camera.advance(9000)
+    battery(camera, 500)
+    camera.advance(9500)
+    stills.taken()                      # the camera waits until this one is on the card
+    seconds = off(camera, 60)
+    print(f"Off {seconds:.1f} s after a photo that the battery had just enough for", flush=True)
+    camera.jpeg(2)
+    check_card(camera.media.medium())
+    print("PASS  The camera switches itself off after two idle minutes and before the battery is empty")
 
 
 def cold_flash():
@@ -2148,11 +2212,7 @@ def still_failure():
         assert not camera.field("crashes") and abs(camera.mean_y() - luma) < 2 and camera.live_frames(200) > 3, camera.mean_y() - luma
         print(f"Failure {failure}: live view after {camera.word(TRACE + 88)} ms", flush=True)
         # Orange above the shooting line, until any press.
-        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
-        screen = Image.frombytes("RGBA", (720, 480), bytes(panel), "raw", "ABGR")
-        screen.save(OUT / f"still-failure-{failure}.png")
-        notice = screen.crop((24, 380, 400, 420)).getcolors(1 << 16)
-        assert any(color == (255, 106, 19, 255) for _, color in notice)
+        assert camera.noticed(f"still-failure-{failure}")
 
     camera.b.write_memory(at, struct.pack("<I", 0xe1a00000))
     failed(4, 0)
@@ -2506,6 +2566,8 @@ if __name__ == "__main__":
             cold_crash()
         elif mode == "cold-balance":
             cold_balance()
+        elif mode == "cold-power":
+            cold_power()
         elif mode == "cold-flash":
             cold_flash()
         elif mode == "still-press":

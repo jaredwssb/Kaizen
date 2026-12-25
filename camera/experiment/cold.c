@@ -6,6 +6,7 @@
 #include "resident.c"
 #include "cold_balance.h"
 #include "cold.h"
+#include "cold_power.h"
 #include "cold_card.h"
 
 // The vectors of both cores are at 0, and take their targets from the eight words behind them.

@@ -37,7 +37,7 @@ static const char *const speeds[KZ_SPEED_COUNT] = {
     "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
     "1/1000", "1/2000", "1/4000", "A"
 };
-static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved", "RAW not saved"};
+static const char *const notices[KZ_NOTICE_COUNT] = {"", "Photo not taken", "Photo not saved", "RAW not saved", "Battery low"};
 static const char *const stops[10] = {"", "0.3", "0.7", "1", "1.3", "1.7", "2", "2.3", "2.7", "3"};
 
 const char *kz_choice_name(unsigned row, unsigned choice)
