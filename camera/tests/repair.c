@@ -27,7 +27,7 @@ static void limits(void)
 int test_repair(void)
 {
     uint8_t *data = (uint8_t *)factory;
-    struct kz_dng photo = {{1, 125}, 400, 0, {0}, 0};
+    struct kz_dng photo = {{1, 125}, 400, 0, {0}, 0, 0};
     struct repair plan[REPAIR_LISTS];
     limits();
 

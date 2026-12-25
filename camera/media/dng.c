@@ -37,7 +37,7 @@ void kz_dng_header(uint8_t *file, const struct kz_dng *photo)
     _Static_assert(KZ_RAW_TOP % 6 == 2 && KZ_RAW_LEFT % 6 == 0, "color filters");
     const struct tag exif[DNG_EXIF_TAGS] = {
         {33434, TAG_RATIONAL, 1, DNG_TIME}, {34855, TAG_SHORT, 1, photo->iso}, {36867, TAG_ASCII, 20, DNG_DATE},
-        {65000, TAG_SHORT, 1, photo->look} };
+        {65000, TAG_SHORT, 1, photo->look | (uint32_t)photo->stops << 8} };
 
     for (unsigned i = 0; i < KZ_DNG_HEADER; i++) file[i] = 0;
     file[0] = file[1] = 'I';
@@ -60,7 +60,7 @@ void kz_dng_header(uint8_t *file, const struct kz_dng *photo)
         tag_long(file + DNG_MATRIX + 8 * i, (uint32_t)(int32_t)matrix[i]);
         tag_long(file + DNG_MATRIX + 8 * i + 4, 10000);
     }
-    tag_long(file + DNG_BOOST, photo->boost);
+    tag_long(file + DNG_BOOST, photo->boost + 100u * photo->stops);
     tag_long(file + DNG_BOOST + 4, 100);
     tag_long(file + DNG_TIME, photo->time[0]);
     tag_long(file + DNG_TIME + 4, photo->time[1]);
@@ -96,8 +96,9 @@ bool kz_dng_read(const uint8_t *file, struct kz_dng *photo)
     photo->time[0] = tag_get(file + DNG_TIME);
     photo->time[1] = tag_get(file + DNG_TIME + 4);
     photo->iso = (uint16_t)tag_get(exif + 12 + 8);
-    photo->look = (uint16_t)tag_get(exif + 36 + 8);
-    photo->boost = (uint16_t)tag_get(file + DNG_BOOST);
+    photo->look = (uint8_t)tag_get(exif + 36 + 8);
+    photo->stops = (uint8_t)(tag_get(exif + 36 + 8) >> 8);
+    photo->boost = (uint16_t)(tag_get(file + DNG_BOOST) - 100u * photo->stops);
     for (unsigned i = 0; i < 3; i++) photo->white[i] = (uint16_t)tag_get(file + DNG_NEUTRAL + 8 * i + 4);
     uint8_t same[KZ_DNG_HEADER];
     kz_dng_header(same, photo);

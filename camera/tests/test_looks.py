@@ -22,6 +22,32 @@ class Looks(unittest.TestCase):
                     for row in range(3):
                         self.assertAlmostEqual(sum(made['light'][3 * row:3 * row + 3]), 1024, delta=2)
 
+    def test_dynamic_range(self):
+        def gain(dr, level):
+            points, at = [v >> s & 0x1fff for v in looks.lift(dr) for s in (0, 16)], 0
+            for i, width in enumerate(looks.LIFT_WIDTHS):
+                if level < at + width:
+                    t = (level - at) / width
+                    return sum(k * (1 - t) ** (3 - j) * t ** j * points[3 * i + j] for j, k in enumerate((1, 3, 3, 1))) / 512
+                at += width
+        for dr in looks.RANGES:
+            more = dr / 100
+            light = [level * gain(dr, level) / 4096 for level in range(4096)]
+            with self.subTest(dr):
+                self.assertEqual(light, sorted(light))      # never darker for more light
+                self.assertLess(light[-1], 1.001)
+                for level, got in enumerate(light):         # the same picture up to the knee, then close to the plan
+                    self.assertAlmostEqual(got, looks.lifted(level * more / 4096, more), delta=0.006)
+                self.assertAlmostEqual(light[int(4096 * looks.GRAY_IN / more)], looks.GRAY_IN, delta=1e-6)
+
+    def test_iso_leaves_room_for_the_range(self):
+        for item in looks.LOOKS:
+            made = looks.look(**item)
+            self.assertLessEqual(made['stops'], made['iso'][0])
+            self.assertLessEqual(max(made['iso'][0], 1), made['iso'][1])
+        with self.assertRaises(AssertionError):
+            looks.look('Too low', dr=400, iso=(400, 3200), contrast=1)
+
 
 if __name__ == '__main__':
     unittest.main()

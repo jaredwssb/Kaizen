@@ -13,8 +13,8 @@ enum { LOOK_COUNT = sizeof looks / sizeof *looks, LOOK_SHOWS = 45 /* ms until th
 _Static_assert(LOOK_COUNT == KZ_RECIPE_COUNT, "one look for each recipe");
 
 /* Register, place in Fuji's copy and count of everything a look sets, with what is the same in all:
- * the gain after the sensor's (1024 is 1), light by level (512 is 1), the curve's segments and color
- * by level (254 is 1). Fuji's first gain goes down to a quarter, for the exposure Fuji has then. */
+ * the gain after the sensor's (1024 is 1), the curve's segments and color by level (254 is 1). Light
+ * by level depends on the dynamic range alone. Fuji's first gain goes down to a quarter, for the exposure Fuji has then. */
 static const uint16_t look_places[][3] = {
     { 0x12c, 0x38, 1 },
     { 0x200, 0x3c, 2 }, { 0x304, 0x54, 11 }, { 0x400, 0x80, 6 }, { 0x500, 0x98, 2 },
@@ -26,8 +26,23 @@ struct look_state {
     uint32_t red, green, blue;                  /* Fuji's white balance */
     uint16_t level[256];                        /* light, 0 to 4095, behind each level of a point */
     uint8_t shown, taken;                       /* looks: on the picture, and when the points were */
+    uint32_t lift[LOOK_LIFT];                   /* light by level */
     bool on;
 };
+
+/* The picture shows so much more light than the sensor gets, 512 to 2048 for 1 to 4 times, which
+ * leaves room for highlights. Between two of look_lifts it is a mix of them. */
+static void look_range(struct look_state *l, uint32_t times)
+{
+    int stops = times > 1024, part = (int)(times - (512u << stops)) >> (6 + stops);    /* eighths */
+    for (int i = 0; i < LOOK_LIFT; i++) {
+        uint32_t a = look_lifts[stops][i], b = look_lifts[stops + 1][i], both = 0;
+        for (int half = 0; half < 32; half += 16)
+            both |= ((a >> half & 0x1fff) * (uint32_t)(8 - part) + (b >> half & 0x1fff) * (uint32_t)part) >> 3 << half;
+        LOOK_REGISTER(0x304 + 4 * i) = l->lift[i] = both;
+    }
+    barrier();
+}
 
 static void look_show(struct look_state *l, unsigned slot)
 {
@@ -37,7 +52,6 @@ static void look_show(struct look_state *l, unsigned slot)
     LOOK_REGISTER(0x12c) = 1024;
     LOOK_REGISTER(0x200) = (red > 0x7fff ? 0x7fff : red) | l->green << 16;
     LOOK_REGISTER(0x204) = blue > 0x7fff ? 0x7fff : blue;
-    for (int i = 0; i < 11; i++) LOOK_REGISTER(0x304 + 4 * i) = 512 << 16 | 512;
     for (int i = 0; i < LOOK_MATRIX; i++) LOOK_REGISTER(0x400 + 4 * i) = *w++;
     LOOK_REGISTER(0x500) = 0x65554322;
     LOOK_REGISTER(0x504) = 6;
@@ -60,6 +74,7 @@ static void look_start(struct look_state *l)
         return;
     for (int i = 0; i < LOOK_COUNT; i++) look_curve(&looks[i], LOOK_CURVES[i]);
     l->on = true;
+    look_range(l, 512);
     look_show(l, 0);
 }
 

@@ -176,13 +176,14 @@ beside this repository and ignored build products under `build/kaizen/`.
   chosen, the picture is as bright as that photo would be, as far as a 1/55 s frame
   at 16 times gain allows. Where one is automatic it stays within what the other allows, and
   the compensation dial counts. ISO and timer start from Fuji's. On leaving, `fuji.h`
-  saves a changed one as Fuji's own menu does, in Fuji's UI task: this is the only
-  setting it changes, and the camera keeps it. Build it with
+  saves a changed one as Fuji's own menu does, in Fuji's UI task, and the camera keeps it.
+  It does the same with what belongs to the look: the dynamic range and, with ISO at Auto, the lowest and
+  highest ISO and the slowest shutter speed. Build it with
   `build.py --linked=0x398000 camera/usb-dev/kaizen.c build/kaizen/kaizen.bin`.
 
 The looks are in [looks.py](../camera/xe2/looks.py). Edit the contrast, color,
-warmth or toning there, run it to remake `looks.h`, and build. `make check` tests
-that the two agree. The hardware's own order of work is light, matrix, tone curve,
+warmth, toning, dynamic range or range of Auto ISO there, run it to remake `looks.h`, and build.
+`make check` tests that the two agree. The hardware's own order of work is light, matrix, tone curve,
 then chroma. Tried on a camera set to Classic Chrome; other Fuji films are untested.
 
 Only read hardware registers that Fuji's software reads itself, on the same
@@ -256,7 +257,7 @@ uv run --no-project camera/experiment/card.py build/kaizen/arm/card.elf capture.
   abandons playback if pressed. Decoding is synchronous in this isolated
   guest. A resident camera integration will need scheduling, a real SD
   interface and coordination with Fuji's filesystem.
-- Two simulated nonvolatile words keep file type, brightness and the Auto ISO limit across
+- Two simulated nonvolatile words keep file type and brightness across
   fresh CPU instances within a run. On OK, the guest updates the older
   slot and checks readback. BACK and shutter leave storage untouched.
   Tests exercise rejected writes, damaged records and generation rollover.
@@ -272,7 +273,7 @@ and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
-`auto-limit`, `handoff`, `timers`,
+`look-range`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card` and `still-failure`. Each starts with a fresh virtual board.
@@ -331,19 +332,39 @@ keys 3 to 7 around the default of 5. Values beyond that range display at
 the nearest endpoint and stay untouched when changing file type alone.
 This checks firmware state. Physical panel luminance remains unverified.
 
-Setup also has the limit of Auto ISO, from 400 to 6400. It belongs to the one of Fuji's AUTO1,
-AUTO2 and AUTO3 that Kaizen uses. While Auto is on, Fuji gets it as from its own menu, and the
-shutter button waits until the recorder has it. Otherwise it is only remembered for the next time.
-The `auto-limit` test changes it both ways, presses the shutter right after OK and compares Fuji's
-photos with Kaizen's stills at the limit. It also gives AUTO1 a slowest shutter speed of 1/250 s, which both
-then use with the speed dial at A.
-
-The restart test confirms RAW, LCD +2 and an Auto ISO limit of 3200 together, then lets Fuji take a
+The restart test confirms RAW and LCD +2 together, then lets Fuji take a
 photo. Fn2 exits Kaizen before the checked stock power-off sequence runs.
 Only the emulated NAND and SD media carry over to a fresh board. The runner
 checks both settings before loading Kaizen again. It compares the retained
 RAF byte for byte, reviews it and requests a second exposure. No CPU or
 RAM checkpoint is involved.
+
+### Dynamic range and Auto ISO of a look
+
+Each look has a dynamic range of 100, 200 or 400 % and a lowest and highest ISO for Auto. At
+200 % Fuji sets the sensor's gain for half the ISO, at 400 % for a quarter, so the
+RAW samples are exactly that much darker and lights have one or two stops more room. Its hardware
+then multiplies each pixel by a curve of the pixel's own light, before the film's color and tone:
+darks and middle tones come back to where they were, and lights keep their detail.
+Kaizen has [its own curves](../camera/xe2/looks.py) for the same registers, one for each range,
+in the live picture, in Fuji's photos, in its own stills and in its software.
+Fuji's live picture does not show the range. Kaizen's does.
+
+A range needs room for the lower gain: ISO 400 for 200 % and ISO 800 for 400 %. With a lower ISO chosen,
+Kaizen takes the widest range that fits, as Fuji does. A change of the range moves gain and
+lift together in eighths of a stop, one for each frame, so that the live picture keeps its
+brightness. One stop takes 0.15 s. The same happens each time that Kaizen comes back from Fuji.
+
+Before a photo, Fuji gets the range and Auto's three values as from its own menu. The values go
+to the one of its AUTO1, AUTO2 and AUTO3 that was used last. Fuji gets only what differs, and in the
+emulator the shutter waits until the recorder has it: 16 ms, as for a new ISO. The slowest shutter speed is 1/60 s for all looks.
+
+The `look-range` test compares Kaizen's stills with Fuji's photos at 400 and 200 %. The RAW samples
+are identical and the JPEGs differ by at most 0.5 of 255 on average, 1.4 without the image
+hardware. In a scene where a quarter of the picture is white at 100 %, all of that has detail at 400 %,
+and darks and middle tones stay within 2 of 255. The test also presses the shutter right after OK for a new look,
+and gives AUTO1 a slowest speed of 1/250 s, which must not count. The `auto-iso` test checks
+the ISO of Fuji's photos at five shutter speeds.
 
 ### Exposure and continuous drive
 
@@ -445,17 +466,18 @@ then lets Fuji store the files and shut down.
 
 `still-hardware-low` and `-high` record every register write of the three blocks while
 Fuji and then Kaizen take a photo with the same settings. At ISO 200 to 6400 in whole
-stops, with a different look each, only the white balance, the quantizers and the places
+stops, with six looks and all three dynamic ranges, only the white balance, the quantizers and the places
 in RAM differ among the 1,172 registers, at the start of the still processor and of the
 encoder. Noise reduction and sharpening depend on the ISO, so the values for these six
-steps are in a table; between them Kaizen takes the nearest.
+steps are in a table; between them Kaizen takes the nearest. With a wider range, seven of these registers
+follow the sensor's lower ISO and the others the photo's.
 
 `still-repair` writes lists of bad pixels into the emulated factory data, where the
 virtual camera has none. Fuji keeps a set for each range of ISO and shutter speed, with
 one list for the defects and one for the focus pixels on each side of a seam in the
 sensor. Kaizen [picks the set](../camera/xe2/repair.h) as Fuji does and gives the lists
 to the same block, before anything else reads the samples. All 580 register writes for a
-photo are then the same as Fuji's and in the same order, at ISO 200 and 3200. Without the
+photo are then the same as Fuji's and in the same order, at ISO 200 and 3200, and at ISO 3200 with 400 %. Without the
 hardware, core 1 gives each listed sample the middle value of up to eight samples of its
 color around it.
 
@@ -470,7 +492,7 @@ Results of the reference run:
 | Pixels from the still processor against Fuji's photo | identical where the white balance is too (ISO 800): 0 of 31,961,088 bytes differ |
 | JPEG against Fuji's of the same light, Daylight and Pastel looks, largest mean channel error of 255 | 0.6 at a quarter of the size, 1.1 at 100%; 1.2 and 1.6 without the hardware |
 | JPEG file size at 1/125 s | 2.8 MB; Fuji's Fine file has 3.7 MB |
-| JPEG without the hardware | 7.3 s after the press |
+| JPEG without the hardware | 7.3 s after the press, and 1.3 s more at 200 or 400 % |
 | Mean Y of the preview against live view at 1/125, 1/1000 and 1/15 s | 48.4 / 47.0, 8.9 / 9.3, 143.7 / 139.7 |
 | Review against Fuji's JPEG, largest mean channel error of 255 | 2.0 for the photo, 2.9 at 100% |
 | Fuji's own playback of Kaizen's JPEG | opens with date, number, shutter speed and ISO; mean error 1.8 |
@@ -518,10 +540,10 @@ Limits:
 - Fuji's recorder ignores a new ISO that arrives during a half-press. Kaizen now holds the
   press back until the recorder has it, 15 to 80 ms, once per change and only in the emulator
   build. Before, at most the first change after the start reached Fuji's photos.
-- Auto in Kaizen is the one of Fuji's AUTO1, AUTO2 and AUTO3 that was used last, up to its limit:
-  800, 1600 and 3200 unless they were changed. The live picture and Kaizen's own stills stop there
-  too. Setup changes this limit. The slowest shutter speed of that setting counts for Kaizen's stills
-  as well, but Kaizen has no way to change it. The lowest ISO only counts in Fuji's photos.
+- Fuji's own Auto ISO that was used last and its dynamic range are overwritten with those of the look, and
+  Kaizen does not put them back.
+- In Auto, Kaizen's stills are up to half a stop brighter than Fuji's photos, and closer to the live
+  picture: ISO 523 against 400 at 1/60 s.
 - White balance is that of the live picture. Fuji measures again for the photo,
   so the two differ: red and blue 547 and 606 against 595 and 539 at 1/15 s.
 - With automatic exposure, Kaizen chose about 1/25 s where Fuji chose 1/30 s.

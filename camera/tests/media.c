@@ -97,7 +97,7 @@ int test_media(void)
     struct kz_preferences restored = {0}, before = {0};
     assert(!kz_restore(&store, &restored));
     for (int i = 0; i < 520; i++) {
-        struct kz_preferences p = {i % 3, i % 5 - 2, i / 7 % 5};
+        struct kz_preferences p = {i % 3, i % 5 - 2};
         unsigned slot = kz_save(&store, p);
         assert(kz_restore(&store, &restored));
         assert(kz_same_preferences(restored, p));

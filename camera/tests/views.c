@@ -55,28 +55,21 @@ int test_views(void)
     PRESS(DIAL_RIGHT);
     PRESS(DIAL_PRESS);
     assert(v.view == KZ_LIVE && v.kept.files == 1 && v.kept.brightness == 1);
-    // The limit of Auto stops at both ends, and only OK keeps it.
+    // Brightness stops at both ends, and only OK keeps it.
     PRESS(MENU_OK);
     PRESS(DOWN);
-    PRESS(DOWN);
-    PRESS(DIAL_LEFT);
-    assert(v.line == KZ_SET_AUTO_ISO && !v.trial.auto_iso);
+    assert(v.line == KZ_SET_BRIGHTNESS);
     for (int i = 0; i < 6; i++) {
         assert(kz_draw_view(&v, &out));
-        PRESS(DIAL_RIGHT);
+        PRESS(DIAL_LEFT);
     }
-    assert(v.trial.auto_iso == 4 && !v.kept.auto_iso);
+    assert(v.trial.brightness == -2 && v.kept.brightness == 1);
     PRESS(DISP_BACK);
-    assert(v.view == KZ_LIVE && !v.kept.auto_iso);
+    assert(v.view == KZ_LIVE && v.kept.brightness == 1);
     PRESS(MENU_OK);
-    assert(!v.trial.auto_iso);
+    assert(v.trial.brightness == 1);
     PRESS(DOWN);
     PRESS(DOWN);
-    PRESS(DIAL_RIGHT);
-    PRESS(MENU_OK);
-    assert(v.view == KZ_LIVE && v.kept.auto_iso == 1 && v.kept.files == 1);
-    PRESS(MENU_OK);
-    for (int i = 0; i < 3; i++) PRESS(DOWN);
     PRESS(MENU_OK);
     assert(v.view == KZ_SETUP);
     PRESS(DOWN);

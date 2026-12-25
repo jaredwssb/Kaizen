@@ -112,12 +112,15 @@ int test_photo(void)
     fitting();
     static struct kz_sites sites[36][3];
     static uint8_t curve[1024];
+    static uint16_t lift[1024];
     const uint16_t gains[3] = {579, 302, 567};
     kz_xtrans_plan(sites, PITCH);
 
     // Smooth colors with a sharp edge, from black to more than white. The developed and
-    // coded picture has to be the reference arithmetic's, for every look.
-    for (unsigned look = 0; look < sizeof looks / sizeof *looks; look++) {
+    // coded picture has to be the reference arithmetic's, for every look and dynamic range.
+    double mean[LOOK_RANGES] = {0};
+    for (unsigned n = 0; n < sizeof looks / sizeof *looks * LOOK_RANGES; n++) {
+        unsigned look = n / LOOK_RANGES, stops = n % LOOK_RANGES;
         memset(file, 0xa5, sizeof file);
         for (int y = -EDGE; y < H + EDGE; y++)
             for (int x = -EDGE; x < W + EDGE; x++) {
@@ -128,8 +131,9 @@ int test_photo(void)
             }
         file[0] = 0xff;
         file[1] = 0xd8;
-        develop_start(&light, &looks[look], gains);
+        develop_start(&light, &looks[look], stops, gains);
         look_curve(&looks[look], curve);
+        look_lift(look_lifts[stops], lift);
         uint8_t *end = develop(file + 2, file + sizeof file, 0);
         assert(end && end[-2] == 0xff && end[-1] == 0xd9 && *end == 0xa5);
         assert(opened(file, (unsigned)(end - file)) && jpeg.width == W && jpeg.height == H && jpeg.across == 2 && jpeg.down == 1);
@@ -140,7 +144,9 @@ int test_photo(void)
             for (unsigned x = 0; x < W; x++) {
                 int rgb[3];
                 kz_xtrans_rgb(sites[y % 6 * 6 + x % 6], &mosaic[y + EDGE][x + EDGE], gains, rgb);
+                look_lifted(lift, rgb);
                 uint32_t pixel = look_pixel(&looks[look], curve, rgb);
+                mean[stops] += pixel >> 8 & 255;
                 for (unsigned c = 0; c < 3; c++) error += abs(shown[y][x][c] - (int)(pixel >> 8 * c & 255));
             }
         // Silver has no color at all, not even from rounding.
@@ -150,6 +156,22 @@ int test_photo(void)
         error /= 3.0 * W * H;
         assert(error < 2.5);
         in_grid();
+    }
+    assert(mean[0] < mean[1] && mean[1] < mean[2]);     // the same mosaic, lifted
+
+    // With as many stops less light everything up to the knee is the same, and what was all
+    // white before is not.
+    for (unsigned stops = 0; stops < LOOK_RANGES; stops++) {
+        look_lift(look_lifts[stops], lift);
+        for (int v = 0; v < 4096 << stops; v += 4 << stops) {
+            int scene[3] = {v >> stops, v >> stops, v >> stops};
+            look_lifted(lift, scene);
+            if (v < 1024) assert(scene[0] == v && scene[1] == v && scene[2] == v);
+            else if (stops) assert(scene[0] < 4095 && scene[0] <= v && scene[0] >= 1023);
+        }
+        int white[3] = {4095, 4095, 4095};
+        look_lifted(lift, white);
+        assert(white[0] >= 4080);
     }
 
     // The faster average of a color cell is the same one.
@@ -181,7 +203,7 @@ int test_photo(void)
     }
 
     // The tags, with a thumbnail that is a JPEG of its own.
-    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2};
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2, 0};
     for (unsigned i = 0; i < sizeof preview; i++) preview[i] = (uint8_t)(i % 3 == 0 ? 200 : i % 3 == 1 ? 120 : 40);
     uint8_t *start = kz_photo_exif(file, file + sizeof file, &photo, preview, &encoder, luma[0]);
     assert(start && at(file, 4) == 0xe1ffd8ff && !memcmp(file + 6, "Exif\0\0II*", 10));

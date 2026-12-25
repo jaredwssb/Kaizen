@@ -32,6 +32,7 @@ from tools.verify_sd_boot_v1_emulator import hold_contacts
 
 FID = "xe2-411"
 TRACE = 0x395400
+SETTINGS = 0xcb6788  # Fuji's stored ones, by the offsets of settings.generated.json.
 FORMATS = ("jpeg", "raw", "both")
 SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), range(1, 16)))
 
@@ -586,7 +587,7 @@ def taken_by_both(camera, stills, number, speed):
 
 
 def auto_iso():
-    """Kaizen's Auto is the Auto ISO that was last used in Fuji's menu, with its limit."""
+    """Kaizen's Auto is the Auto ISO that was last used in Fuji's menu, and goes as far as the look says."""
     camera = Camera()
     fuji_iso = lambda: camera.word(0xcbf18c)  # 1 to 5 is Auto up to 400, 800 and so on.
     # Fuji's Q menu: ISO is next to the custom settings, AUTO2 is three clicks from 200.
@@ -603,6 +604,8 @@ def auto_iso():
     camera.pin(2, 1)
     camera.advance(600)
     assert not camera.word(0xca7e28) and fuji_iso() == 3
+    limits = lambda: [camera.b.read_memory(SETTINGS + at, 1)[0] >> 5 for at in (351, 350, 347)]
+    before = limits()
     camera.launch(electronic=True)
     assert camera.field("iso_kept") == 0
     stills, number = Stills(camera), 0
@@ -613,72 +616,128 @@ def auto_iso():
         camera.key(100)
         for speed in speeds:
             number, isos, _, light = taken_by_both(camera, stills, number, speed)
-            assert fuji_iso() == (13 if choice > 0 else 3)
+            assert fuji_iso() == (13 if choice > 0 else 4)
             if choice > 0:
                 assert isos == [400, 400]
             else:
-                assert all(200 <= iso <= 1600 for iso in isos)
+                assert all(200 <= iso <= 3200 for iso in isos)
                 if speed == "1000":  # Too dark for the limit, which the live picture shows.
-                    assert isos[0] == 1600 and isos[1] > 1550 and max(light) - min(light) < 3
-    print("PASS  Fuji's photos get Auto ISO, the same one as before, and Kaizen stops at its limit")
+                    assert isos[0] == 3200 and isos[1] > 3100 and max(light) - min(light) < 3
+    changed = [i + 1 for i, both in enumerate(zip(before, limits())) if both[0] != both[1]]
+    assert changed == [2], (before, limits())
+    print("PASS  Fuji's photos get Auto ISO, the same one as before, and both stop where the look says")
 
 
-def auto_limit():
-    """Setup changes how far Fuji's Auto ISO goes. Kaizen's stills follow it, and its slowest shutter speed too."""
+def look_range():
+    """A look brings its Auto ISO and its dynamic range, to Fuji's photos and to Kaizen's own."""
+    import numpy
     camera = Camera()
-    fuji_iso = lambda: camera.word(0xcbf18c)
-    camera.launch(electronic=True, slowest=4)  # 1/250 s for AUTO1, which goes up to 800.
-    stills, number = Stills(camera), 0
-    camera.setup("jpeg")
+    setting = lambda: (camera.word(0xcbf18c), camera.word(0xcbf77c), camera.word(0xcbf1b8), camera.word(0xcbf194))
+    camera.launch(electronic=True, slowest=4)  # 1/250 s for AUTO1, which goes from 200 to 800.
+    stills, number, now = Stills(camera), 0, [0, 0]
+    assert setting() == (2, 10, 11, 1) and camera.field("iso_kept") == 0
+    camera.setup("both")
 
-    def limit(steps, confirm=True, wait=True):
-        returned = camera.field("returns")
-        camera.key(100)
-        camera.key(400, 8)
-        camera.key(400, 8)
-        camera.dial(steps)
-        camera.key(100 if confirm else 650)
-        if not wait:
-            return
-        if confirm:
-            camera.advance(4000, lambda: camera.field("phase") == 2 and camera.field("returns") > returned)
-        camera.advance(200)
-        assert camera.word(TRACE) == 0 and camera.field("returns") == returned + confirm
+    def choose(look, iso):
+        for row, to in enumerate((look, iso)):
+            if to != now[row]:
+                camera.quick_menu(row)
+                camera.dial(to - now[row])
+                camera.key(100)
+                now[row] = to
 
-    def iso(steps):
-        stills.native(False)
-        camera.quick_menu(1)
-        camera.dial(steps)
-        camera.key(100)
-        camera.shutter(False)
+    def both(times):
+        """A photo of each, with the same RAW data."""
+        nonlocal number
+        camera.advance(900)
+        live, pictures, data = camera.mean_y(), [], []
+        assert camera.field("times") == times
+        for own in (False, True):
+            number += 1
+            stills.native(own)
+            if own:
+                stills.take(number, ("JPG", "DNG"))
+            else:
+                camera.shutter(True, timeout_ms=12000)
+            pictures.append(camera.jpeg(number).convert("RGB"))
+            data.append(stills.read(number, "DNG" if own else "RAF"))
+        tags = [picture.getexif().get_ifd(34665) for picture in (camera.jpeg(number - 1), camera.jpeg(number))]
+        assert tags[0][34855] == tags[1][34855]
+        assert (developed(data[0])[0] == developed(data[1])[0]).all()
+        light = [ImageStat.Stat(picture.convert("L")).mean[0] for picture in pictures]
+        print(f"Look {now[0]}, ISO {tags[0][34855]}, times {times}: mean Y {live:.0f} live, {light[0]:.0f} and "
+              f"{light[1]:.0f} in the photos, the same RAW data", flush=True)
+        small = [picture.resize((1224, 816), Image.Resampling.BOX) for picture in pictures]
+        verify(small[1], small[0])
+        assert abs(light[0] - light[1]) < 3
+        return pictures[1], data[1]
 
-    # Fuji remembers another limit while an ISO is chosen.
-    assert fuji_iso() == 2 and camera.field("iso_kept") == 0
-    iso(1)
-    assert fuji_iso() == 10
-    limit(-1, confirm=False)
-    limit(2)
-    assert fuji_iso() == 10
-    iso(-1)
-    assert fuji_iso() == 4
-    number, isos, _, light = taken_by_both(camera, stills, number, "1000")
-    assert isos[0] == 3200 and isos[1] > 3100 and max(light) - min(light) < 3
-    # The shutter button right after OK: the photo has the new limit already.
-    stills.native(False)
-    limit(-1, wait=False)
-    camera.shutter(True)
+    # Pastel has 400 %, which needs ISO 800. With less of it, there is less range, for Fuji as well.
+    camera.speed("125")
+    choose(4, 3)
+    photo, raw = both(2048)
+    assert setting()[3] == 3 and Image.open(BytesIO(raw)).getexif()[50730] == 2
+    first, = struct.unpack_from("<I", raw, 4)
+    assert first == 8 and developed(raw)[0].max() < 4096
+    choose(4, 2)
+    both(1024)
+    assert setting()[3] == 2
+    # Kaizen's own work instead of the hardware's.
+    choose(4, 3)
+    stills.hardware(1)
     number += 1
-    assert fuji_iso() == 3 and camera.jpeg(number).getexif().get_ifd(34665)[34855] == 1600
-    # Down to the end of the scale.
-    limit(-9)
-    assert fuji_iso() == 1 and camera.field("iso_kept") == 0
-    number, isos, _, light = taken_by_both(camera, stills, number, "1000")
-    assert isos[0] == 400 and isos[1] > 390 and max(light) - min(light) < 3
-    limit(9)
-    assert fuji_iso() == 5
+    stills.native(True)
+    stills.take(number, ("JPG", "DNG"))
+    stills.hardware(0)
+    verify(camera.jpeg(number).convert("RGB").resize((1224, 816), Image.Resampling.BOX),
+           photo.resize((1224, 816), Image.Resampling.BOX))
+    # The same light with 100 and 400 %: only the highlights are different, and they are all there.
+    levels = []
+    for iso, speed in ((1, "8"), (3, "30")):
+        choose(4, iso)
+        camera.speed(speed)
+        number += 1
+        stills.take(number, ("JPG", "DNG"))
+        levels.append(numpy.asarray(camera.jpeg(number).convert("L").resize((612, 408), Image.Resampling.BOX)).astype(int))
+    plain, wide = levels
+    dark, white = plain < 120, plain >= plain.max() - 1
+    print(f"White at 100 %: {white.mean():.1%}. There 400 % has levels {wide[white].min()} to {wide[white].max()}, "
+          f"and below mid gray it differs by {abs(plain - wide)[dark].mean():.1f}", flush=True)
+    assert white.mean() > 0.01 and numpy.ptp(wide[white]) > 10 and abs(plain - wide)[dark].mean() < 3
+
+    # Auto. The shutter button right after OK: the photo has the new look with all that belongs to it.
+    camera.speed("1000")
+    stills.native(False)
+    camera.setup("jpeg")
+    for look, iso, wanted in ((3, 1600, (3, 10, 5, 1)), (4, 3200, (4, 16, 5, 3)), (1, 3200, (4, 13, 5, 2))):
+        now[1] = camera.field("iso_kept")
+        if now[1]:
+            choose(now[0], 0)
+        choose(look, 0)
+        camera.shutter(True)
+        number += 1
+        assert setting() == wanted, setting()
+        fuji = camera.jpeg(number)
+        assert fuji.getexif().get_ifd(34665)[34855] == iso
+        stills.native(True)
+        number += 1
+        stills.take(number, ("JPG",))
+        stills.native(False)
+        own = camera.jpeg(number)
+        light = [camera.mean_y(), *(ImageStat.Stat(one.convert("L")).mean[0] for one in (fuji, own))]
+        print(f"Look {look}: Auto up to {iso}, Kaizen ISO {own.getexif().get_ifd(34665)[34855]}, "
+              f"mean Y {light[0]:.0f} live, {light[1]:.0f} and {light[2]:.0f} in the photos", flush=True)
+        assert iso * 0.97 < own.getexif().get_ifd(34665)[34855] <= iso and max(light) - min(light) < 4
+    # Not darker than the lowest ISO, even in more light than that needs.
+    camera.speed("15")
+    number += 1
+    camera.shutter(True)
+    assert camera.jpeg(number).getexif().get_ifd(34665)[34855] == 400
+    # The speed dial at A: 1/60 s before more ISO.
+    choose(0, 0)
     number, isos, times, _ = taken_by_both(camera, stills, number, "A")
-    assert all(abs(1 / time - 250) < 8 for time in times) and min(isos) > 800
-    print("PASS  Setup changes the limit of Auto ISO for Fuji and Kaizen, and Kaizen follows the slowest speed")
+    assert setting() == (4, 10, 5, 1) and all(abs(1 / time - 60) < 2 for time in times) and min(isos) > 200
+    print("PASS  Each look has its Auto ISO and dynamic range, in Fuji's photos, Kaizen's stills and live")
 
 
 def native_burst():
@@ -1018,7 +1077,7 @@ def still_press():
 
 def still_hardware(high):
     """What Kaizen writes to Fuji's still processor, scaler and JPEG encoder is what Fuji writes for its own
-    photo with the same look, at each ISO. Three of them, with a look each."""
+    photo with the same look, at each ISO and dynamic range. Some of them, with a look each."""
     camera = Camera()
     native = camera.b.native if hasattr(camera.b.native, "transaction_watch_begin") else camera.b._native
     camera.launch(electronic=True)
@@ -1053,7 +1112,7 @@ def still_hardware(high):
 
     own = {0xfff38054, 0xfff38058, 0xfff40050, 0xfff6208c, 0xfff6210c}  # white balance, RAW, quantizers, file
     number, before = 1, (0, 0)
-    for step, look in ((3, 3), (4, 5), (5, 6)) if high else ((0, 0), (1, 1), (2, 2)):
+    for step, look in ((3, 2), (4, 5), (5, 6), (5, 4)) if high else ((0, 3), (1, 1), (2, 4)):
         for row, steps in ((1, step - before[0]), (0, look - before[1])):
             if steps:
                 camera.quick_menu(row)
@@ -1140,9 +1199,9 @@ def still_repair():
         return found
 
     number = 1
-    for steps in (0, 4):
+    for row, steps in ((1, 0), (1, 4), (0, 4)):     # and with a sensor two stops below the photo's ISO
         if steps:
-            camera.quick_menu(1)
+            camera.quick_menu(row)
             camera.dial(steps)
             camera.key(100)
             camera.advance(900)
@@ -1152,14 +1211,15 @@ def still_repair():
         kaizen = written(lambda: stills.take(number + 1))
         assert [value & 7 for at, value in fuji if at == 0xfff1a000 and value & 7] == [1, 1, 3, 3]
         assert fuji == kaizen, (len(fuji), len(kaizen), [both for both in zip(fuji, kaizen) if both[0] != both[1]][:8])
-        print(f"ISO {200 << steps}: {len(fuji)} writes like Fuji's", flush=True)
+        print(f"look {camera.field('committed')}: {len(fuji)} writes like Fuji's", flush=True)
         number += 2
 
     # The emulated block changes nothing. Kaizen's own repair follows the rule that the emulator has for it.
-    camera.quick_menu(1)
-    camera.dial(-4)
-    camera.key(100)
-    camera.advance(900)
+    for row in (0, 1):
+        camera.quick_menu(row)
+        camera.dial(-4)
+        camera.key(100)
+        camera.advance(900)
     before = stills.take(number)
     stills.hardware(1)
     after = numpy.frombuffer(stills.take(number + 1)[raw:], "<u2").astype(int)
@@ -1519,8 +1579,6 @@ def restart():
     camera.dial(1)  # RAW
     camera.key(400, 8)
     camera.dial(2)  # LCD +2
-    camera.key(400, 8)
-    camera.dial(2)  # AUTO1 from 800 to 3200
     camera.key(100)
     camera.advance(4000, lambda: camera.field("returns") and camera.field("phase") == 2)
     camera.advance(200)
@@ -1548,12 +1606,7 @@ def restart():
     verify(fresh.screen(1, "restart"), Image.open(BytesIO(data[start:start + size])).convert("RGB"))
     fresh.shutter(True)
     assert "DSCF0002.RAF" in fresh.media.medium().tree()
-    fresh.quick_menu(1)
-    fresh.dial(-1)
-    fresh.key(100)
-    fresh.shutter(False)
-    assert fresh.word(0xcbf18c) == 4
-    print("PASS  Stock power-off, cold boot, retained LCD, RAW and Auto ISO limit, Review and second RAW")
+    print("PASS  Stock power-off, cold boot, retained LCD and RAW, Review and second RAW")
 
 
 def brightness():
@@ -1646,8 +1699,8 @@ if __name__ == "__main__":
             preview()
         elif mode == "auto-iso":
             auto_iso()
-        elif mode == "auto-limit":
-            auto_limit()
+        elif mode == "look-range":
+            look_range()
         elif mode == "native-burst":
             native_burst()
         elif mode in ("burst-low", "burst-high"):

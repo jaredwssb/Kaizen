@@ -19,7 +19,10 @@ struct exposure {
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
     uint32_t row, sum, next;
     int thirds;                                 /* of a stop, from the compensation dial */
-    uint32_t least, most;                       /* light the photo can get, as exposure_choose takes it */
+    uint32_t least, most;                       /* light the photo can get */
+    /* How much more of it than the sensor gets the picture shows, to leave room for highlights: 512
+     * to 2048 for 1 to 4 times. What the sensor has, what the picture has, and where both go. */
+    uint32_t times, shown, wanted, step_at;
     bool on, sending, waiting;
 };
 
@@ -80,6 +83,7 @@ static void exposure_time(struct exposure *e, uint32_t lines)
 static void exposure_set(struct exposure *e, uint32_t lines, uint32_t rest, uint32_t ms)
 {
     e->waiting = false;
+    e->changes++;
     if (lines == e->lines) {
         if (rest != e->rest)
             exposure_gain(e, rest);
@@ -145,14 +149,15 @@ static void exposure_start(struct exposure *e)
         return;
     e->rest = e->fuji_rest = REST_MOST - FUJI_GAIN(0);
     e->lines = e->fuji_lines = FRAME - (FUJI(5) | FUJI(6) << 8);
+    e->times = e->shown = e->wanted = 512;
     e->on = true;
 }
 
 /* The light wanted, in sixteenths of a line at gain 1: first the usual time with more or less gain,
  * then a shorter time once there is no gain left, or a longer one once there is no more. */
+enum { LIGHT_MOST = LINES_MOST * 16 * 16 };
 static void exposure_choose(uint32_t light, uint32_t *lines, uint32_t *rest)
 {
-    enum { LIGHT_MOST = LINES_MOST * 16 * 16 };
     light = light > LIGHT_MOST ? LIGHT_MOST : light < 16 * LINES_LEAST ? 16 * LINES_LEAST : light;
     *lines = light / 16 > LINES_USUAL ? LINES_USUAL : light / 16;
     *rest = divide(*lines * 16 * REST_MOST, light);
@@ -176,20 +181,52 @@ static uint32_t exposure_aim(const struct exposure *e)
     return aim > 225 ? 225 : aim;
 }
 
+/* As the picture shows it, so with what it adds to the sensor's. Then the other way round, within
+ * what the photo can get. */
+static uint32_t exposure_light(const struct exposure *e)
+{
+    return divide(e->lines * 16 * REST_MOST, e->rest) * (e->times >> 6) >> 3;
+}
+static void exposure_give(struct exposure *e, uint32_t light, uint32_t ms)
+{
+    uint32_t lines, rest;
+    light = light < e->least ? e->least : light > e->most ? e->most : light;
+    light = light > 4 * LIGHT_MOST ? 4 * LIGHT_MOST : light;
+    exposure_choose(divide(light << 9, e->times), &lines, &rest);
+    if (rest != e->rest || lines != e->lines)
+        exposure_set(e, lines, rest, ms);
+}
+
 /* A little at a time: one row of the picture per call, then at most one change. */
 static void exposure_step(struct exposure *e, uint32_t ms)
 {
     enum { ROWS = 30, COLUMNS = 45 };
-    if (!e->on || !exposure_settled(e, ms) || (int32_t)(ms - e->next) < 0)
+    if (!e->on || !exposure_settled(e, ms))
         return;
-    uint32_t lines, rest;
-    if (e->least == e->most) {                  /* nothing is automatic: show just that */
-        exposure_choose(e->least, &lines, &rest);
-        if (rest != e->rest || lines != e->lines) {
-            exposure_set(e, lines, rest, ms);
-            e->changes++;
+    if (e->times != e->wanted || e->times != e->shown) {
+        /* More or less room above the same picture, in eighths of a stop: the sensor's part shows a
+         * frame or two later than the picture's, and that much does not flash. */
+        if ((int32_t)(ms - e->step_at) < 0)
             return;
-        }
+        e->shown = e->times;
+        e->row = e->sum = 0;
+        e->next = ms + METER_EVERY;
+        if (e->times == e->wanted)
+            return;
+        uint32_t light = exposure_light(e);
+        if (e->times < e->wanted) e->times += e->times < 1024 ? 64 : 128;
+        else e->times -= e->times <= 1024 ? 64 : 128;
+        exposure_give(e, light, ms);
+        e->step_at = ms + FRAME_MS;
+        return;
+    }
+    if ((int32_t)(ms - e->next) < 0)
+        return;
+    if (e->least == e->most) {                  /* nothing is automatic: show just that */
+        uint32_t changes = e->changes;
+        exposure_give(e, e->least, ms);
+        if (e->changes != changes)
+            return;
     }
     for (int x = 0; x < COLUMNS; x++)
         e->sum += e->picture[(8 + e->row * 16) * 1440 + 16 + x * 32];
@@ -200,16 +237,12 @@ static void exposure_step(struct exposure *e, uint32_t ms)
     e->next = ms + METER_EVERY;                 /* by then the change shows in the picture */
     if (!e->target)                             /* keep what Fuji aimed for, within reason */
         e->target = e->luma < 60 ? 60 : e->luma > 130 ? 130 : e->luma;
-    uint32_t aim = exposure_aim(e), light = divide(e->lines * 16 * REST_MOST, e->rest);
+    uint32_t aim = exposure_aim(e), light = exposure_light(e);
     bool off = e->luma * 16 < aim * 15 || e->luma * 16 > aim * 17;
     if (e->least != e->most && (off || light < e->least - e->least / 32 || light > e->most + e->most / 32)) {
         if (off)
             light = divide(light * (aim + 1), e->luma + 1);
-        exposure_choose(light < e->least ? e->least : light > e->most ? e->most : light, &lines, &rest);
-        if (rest != e->rest || lines != e->lines) {
-            exposure_set(e, lines, rest, ms);
-            e->changes++;
-        }
+        exposure_give(e, light, ms);
     }
 }
 

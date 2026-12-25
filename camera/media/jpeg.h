@@ -17,6 +17,7 @@ struct kz_decoder {
     bool panel_order;
     struct kz_sites sites[36][3];           // for the mosaic of a DNG
     uint8_t curve[1024];
+    uint16_t lift[1024];
 };
 // The most of the tile that a photo of w x h covers in its own shape, in the middle. A detail
 // covers all of it.

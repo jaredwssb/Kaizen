@@ -45,8 +45,6 @@ bool kz_navigate(struct kz_views *v, const struct kz_menu *menu, enum kz_control
             v->trial.files = (uint8_t)step(v->trial.files, turn, 0, 2);
         } else if (v->line == KZ_SET_BRIGHTNESS) {
             v->trial.brightness = (int8_t)step(v->trial.brightness, turn, -2, 2);
-        } else if (v->line == KZ_SET_AUTO_ISO) {
-            v->trial.auto_iso = (uint8_t)step(v->trial.auto_iso, turn, 0, 4);
         }
         break;
     case KZ_INFO:

@@ -49,12 +49,14 @@ static void tiff_header(uint8_t *file)
 // The first output pixel in each crop is on phase (0,2). The row
 // pointer skips the optical margin and includes two neighbors per side.
 static void develop_tiff_row(uint8_t *file, unsigned y, const uint16_t *row,
-                             const struct kz_sites plan[36][3], unsigned slot, const uint8_t *curve)
+                             const struct kz_sites plan[36][3], unsigned slot, const uint8_t *curve,
+                             const uint16_t *lift)
 {
     uint8_t *out = file + PIXELS + y * WIDTH * 3;
     for (unsigned x = 0; x < WIDTH; x++) {
         int rgb[3];
         kz_xtrans_rgb(plan[(y + 2) % 6 * 6 + x % 6], row + x, kz_daylight, rgb);
+        look_lifted(lift, rgb);
         uint32_t pixel = look_pixel(&looks[slot], curve, rgb);
         for (unsigned j = 0; j < 3; j++) *out++ = (uint8_t)(pixel >> (8 * j));
     }

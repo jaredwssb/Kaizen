@@ -26,6 +26,7 @@ struct kz_state {
     uint32_t stay;                  /* in: come back after a photo */
     uint32_t returns, trouble;              /* times it came back; exposure_trouble() */
     uint32_t photos;                        /* that got Kaizen's look */
+    uint32_t times;                         /* the light the live picture shows of the sensor's, 512 is 1 */
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
@@ -184,6 +185,7 @@ static void publish(void)
     STATE->changes = exposure.changes;
     STATE->lines = exposure.lines;
     STATE->look = ui.look.on ? 1u + ui.look.shown : 0;
+    STATE->times = exposure.shown;
     STATE->row = ui.menu.row;
     STATE->iso = ui.menu.selected[KZ_ISO];
     STATE->iso_kept = ui.menu.committed[KZ_ISO];
@@ -254,8 +256,7 @@ __attribute__((used)) void kz_loop(void)
                 why = KZ_SHUTTER;
                 since_ms = tick(&now);
             }
-            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness ||
-                         ui.views.kept.auto_iso + 1 != auto_iso)) {
+            if (!why && (ui.views.kept.files != ui.files || ui.views.kept.brightness != ui.brightness)) {
                 why = KZ_SETUP_CHANGED;
                 since_ms = ms;
             }
@@ -266,9 +267,14 @@ __attribute__((used)) void kz_loop(void)
         exposure.thirds = STATE->ui ? ui.dials.compensation : 0;
         exposure.least = 0;
         exposure.most = LIGHT_ANY;
+        exposure.wanted = 512u << (STATE->ui && ui.look.on ? ui_stops(ui.menu.selected) : 0);
         if (STATE->ui)
             ui_light(&ui, &exposure.least, &exposure.most);
-        if (!still_busy) exposure_step(&exposure, now.ms);
+        if (!still_busy) {
+            uint32_t shown = exposure.shown;
+            exposure_step(&exposure, now.ms);
+            if (exposure.shown != shown) look_range(&ui.look, exposure.shown);
+        }
         uint32_t waited = why ? now.ms - since_ms : 0;
         if (why && ui.panel && (why == KZ_SHUTTER || !ui_buttons() || waited >= 3000))
             STATE->unrestored = ui_stop(&ui);

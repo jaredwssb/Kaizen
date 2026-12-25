@@ -1,6 +1,6 @@
 # The Kaizen interface
 
-Follows the owner's decisions of 23 December 2026. Shoot and Q work on a real X-E2 while
+Follows the owner's decisions of 23 and 24 December 2026. Shoot and Q work on a real X-E2 while
 Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified the handoff of Kaizen’s choices.
 
 ## Rules
@@ -15,7 +15,8 @@ Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified t
 5. **A real dial is never repeated on screen.** Shutter speed, aperture,
    compensation and S/C/M focus have their own controls. The screen only shows them.
 6. **A look is a film.** Its color, tone, white balance, sharpness and grain belong
-   to it. The camera offers no controls for them.
+   to it, and so do its dynamic range and how far Auto ISO goes. The camera offers no
+   controls for them.
 7. **Few settings on the camera.** The rest is set up in the companion app.
 
 ## The four places
@@ -30,8 +31,29 @@ Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified t
 - **Q** has three rows: the seven looks; ISO Auto and 200 to 6400 in whole stops;
   self-timer off, 2 s or 10 s. It always opens at Look.
 - **Review** has a grid of twelve, like a contact sheet, and the single photo.
-- **Setup** has six lines: files, screen brightness, the limit of Auto ISO, format the card, connect to
+- **Setup** has five lines: files, screen brightness, format the card, connect to
   the app, about.
+
+## What a look brings along
+
+| Look | Dynamic range | Auto ISO |
+| --- | --- | --- |
+| Daylight | 100 % | 200 to 3200 |
+| Chrome | 200 % | 400 to 3200 |
+| Golden Hour | 200 % | 400 to 3200 |
+| Alpine | 100 % | 200 to 1600 |
+| Pastel | 400 % | 800 to 3200 |
+| Silver | 100 % | 200 to 6400 |
+| Amber | 100 % | 200 to 6400 |
+
+- A wider dynamic range exposes the sensor one or two stops less and lifts all but the
+  lights again. That takes ISO 400 for 200 % and ISO 800 for 400 %. With a lower ISO chosen
+  in Q, the range is as wide as that ISO allows, as in Fuji's software.
+- ISO Auto in Q means what the look says. Any other ISO there counts for every look.
+- With the speed dial at A, no look's Auto goes slower than 1/60 s. This is one value for
+  all looks.
+- For now all of this is fixed in [`looks.py`](../camera/xe2/looks.py). The companion app
+  will change it.
 
 ## How it looks
 
@@ -54,16 +76,16 @@ Timeless and functional, without belonging to a period or style.
 | Shoot line: speed dial, compensation, ISO, timer, look | works on the camera |
 | Q with its three rows, up and down | works on the camera |
 | Looks and compensation in the live picture | work; daylight untested |
-| Look in the photo | emulator only; JPEG, at a dynamic range of 100 % |
+| Look in the photo | emulator only; its color in the JPEG, its dynamic range and Auto ISO in RAW files too |
 | Live exposure preview | Emulator pixels follow the speed dial and an ISO choice at once. Physical behavior remains unverified. |
-| ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings. Auto is the Auto ISO last used in Fuji's menu; Setup changes its limit. |
+| ISO and timer in photos | emulator only; leaving Kaizen saves them as Fuji's settings. Auto takes its lowest and highest ISO from the look. |
 | Aperture | set on manual lenses without contacts; seen in the live picture, never as a number |
 | Focus, battery and photos left | not known to Kaizen yet, so not shown |
 | DRIVE, AE-L, AF-L, Fn1 | pins known from Fuji's software; not used |
 | White balance | belongs to the look; it starts from Fuji's last measurement, Kaizen has no automatic one yet |
 | Taking a photo | Fuji's software does it and Kaizen comes back; emulator only. Kaizen's own full-frame still, as JPEG, DNG or both, works behind a test switch in the emulator, where Fuji's image hardware develops it. |
 | Review | ARM experiment and browser. Play opens the first image, BACK opens the grid, OK zooms to a centered 100% crop from a single photo. The X-E2 emulator reads JPEGs, embedded RAF previews and Kaizen's DNGs from the virtual card. RAW+JPEG pairs occupy one slot. The browser and original Review rehearsal use host images. |
-| Setup | ARM experiment and browser. In the X-E2 emulator, confirming file type changes what Fuji saves, screen brightness updates Fuji’s LCD setting and the Auto ISO limit changes that of Fuji’s Auto in use. The separate card experiment restores all three across simulated restarts. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
+| Setup | ARM experiment and browser. In the X-E2 emulator, confirming file type changes what Fuji saves, and screen brightness updates Fuji’s LCD setting. The separate card experiment restores both across simulated restarts. Browser choices are session-only. Only the browser simulates brightness. About opens. Format and Connect are unavailable. |
 | Companion app | not started |
 
 ## Taking photos
@@ -88,13 +110,15 @@ Physical capture remains untested.
 
 ISO and timer reach the photo as Fuji's own settings. The emulator build corrects
 the initial countdown tick for both delays. The photo engine takes the same values as the live picture, and Kaizen puts them in just before
-Fuji starts it. Only the JPEG gets the look; RAW data stays as it is. The looks
-expect Fuji's dynamic range at 100 %; with 200 or 400 % photos would come out dark.
+Fuji starts it. The JPEG gets the look's color and tone. The dynamic range and the limits of
+Auto ISO reach Fuji as its own settings, so they count for the RAW file as well: it is darker at
+200 and 400 %, and its data says so to a RAW converter. Kaizen writes them over the
+ones of Fuji's Auto ISO that was used last, and over Fuji's dynamic range.
 
 ## Order of work
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
-3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW, LCD +2 and the Auto ISO limit survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
+3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. RAW and LCD +2 survive stock shutdown and cold boot. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame and stores it as JPEG, DNG or both. Live view is back after 0.3 s and the next photo can follow at once. Fuji's image hardware makes the JPEG, which is on the card 0.8 s after the press. "Saving" stands above the settings until everything is on the card. In its place an orange line says when a photo was not taken or not saved, until the next press. Next: on the camera.

@@ -82,23 +82,28 @@ static struct kz_dials ui_top(struct kz_dials was)
     return was;
 }
 
-static uint8_t auto_iso = 5;                /* how far Fuji's Auto goes: from 1 for 400 to 5 for 6400 */
-#ifdef KZ_XE2_EMULATOR
-static uint8_t auto_slowest = 5;            /* the time it does not exceed before that: 0 for 1/4 to 14 for 1/500 s */
-#endif
+/* How many stops less light than the ISO says the sensor gets, for the look's dynamic range. A
+ * chosen ISO can be too low for all of that, and then it is less. Fuji has the same rule. */
+static unsigned ui_stops(const uint8_t choice[KZ_ROWS])
+{
+    unsigned stops = looks[choice[KZ_LOOK]].stops, iso = choice[KZ_ISO];
+    return iso && iso - 1 < stops ? iso - 1 : stops;
+}
 
 /* What the photo can get with these dials and this ISO: one amount of light when neither is
- * automatic. The lens has no contacts, so its aperture is in the live picture already. */
+ * automatic. Auto goes as far as the look says. The lens has no contacts, so its aperture is in
+ * the live picture already. */
 static void ui_light(const struct ui *u, uint32_t *least, uint32_t *most)
 {
     static const uint8_t halves[KZ_SPEED_COUNT] = {     /* the time is 2 ^ -(halves / 2) s; 0: not known */
         [KZ_SPEED_4] = 4, [KZ_SPEED_8] = 6, [KZ_SPEED_15] = 8, [KZ_SPEED_30] = 10, [KZ_SPEED_60] = 12,
         [KZ_SPEED_125] = 14, [KZ_SPEED_180] = 15, [KZ_SPEED_250] = 16, [KZ_SPEED_500] = 18,
         [KZ_SPEED_1000] = 20, [KZ_SPEED_2000] = 22, [KZ_SPEED_4000] = 24 };
+    const uint8_t *range = looks[u->menu.selected[KZ_LOOK]].iso;
     int time = halves[u->dials.speed], iso = u->menu.selected[KZ_ISO], fastest = time ? time : 24;
     uint32_t light = (fastest & 1 ? LIGHT_SECOND * 181 / 128 : LIGHT_SECOND) >> ((fastest + 1) / 2);
-    *least = light << (iso ? iso - 1 : 0);
-    *most = time ? light << (iso ? iso - 1 : auto_iso) : LIGHT_ANY;
+    *least = light << (iso ? iso - 1 : range[0]);
+    *most = time ? light << (iso ? iso - 1 : range[1]) : LIGHT_ANY;
 }
 
 /* Follow the two-wire dial. A click ends at rest, with both wires high. */
@@ -151,7 +156,6 @@ static bool ui_start(struct ui *u, struct clock *c, unsigned look)
     // X-E2 UI_SETP_LCD_BRIGHTNESS stores its menu key in the low nibble.
     int lcd = (*(volatile uint8_t *)0x40cb6906u & 15) - 5;
     u->brightness = u->views.kept.brightness = lcd < -2 ? -2 : lcd > 2 ? 2 : lcd;
-    u->views.kept.auto_iso = auto_iso - 1;
 #endif
     look_start(&u->look);
     if (u->look.on && look) {

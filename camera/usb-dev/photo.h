@@ -2,12 +2,15 @@
  * matrix, tone curve and chroma as the live picture, at other registers. Fuji packs them into RAM
  * for every photo and then copies them to the engine: that copy takes a detour through photo_look,
  * which puts the look into them first. Only from the shutter until Kaizen is back. RAW data stays
- * as it is. Made for a dynamic range of 100 %: Fuji lifts darker RAW data with values replaced here. */
+ * as it is. For a dynamic range of 200 or 400 % Fuji's RAW data is one or two stops darker, and the
+ * engine lifts it by level, here as much as in the live picture. */
 #define PHOTO_COPY_WORD 0xe92d4830u                     /* "push {r4, r5, fp, lr}" at 0x10e3658 */
 #define PHOTO_COPY REG(0x410e3658u)
 #define PHOTO_LIGHT ((volatile uint32_t *)0x15452cc)    /* from register 0xfff44100 */
 #define PHOTO_COLOR ((volatile uint32_t *)0x154630c)    /* 0x3c: from 0xfff44300 */
 #define PHOTO_CHROMA ((volatile uint32_t *)0x1546290)   /* from 0xfff44500 */
+
+#define PHOTO_RANGE REG(0xcdb750)                       /* 1 to 3 for 100, 200 and 400 %, of this photo */
 
 static unsigned photo_slot;
 
@@ -16,8 +19,10 @@ __attribute__((used)) void photo_look(uint32_t parts)
 {
     const struct look *k = &looks[photo_slot];
     const uint32_t *curve = k->words + LOOK_MATRIX, *chroma = curve + LOOK_CURVE;
-    if (parts & 0x100)                                  /* light by level: the same for all */
-        for (int i = 0; i < 11; i++) PHOTO_LIGHT[2 + i] = 512 << 16 | 512;
+    if (parts & 0x100) {                                /* light by level */
+        uint32_t stops = PHOTO_RANGE - 1;
+        for (int i = 0; i < LOOK_LIFT; i++) PHOTO_LIGHT[2 + i] = look_lifts[stops < LOOK_RANGES ? stops : 0][i];
+    }
     if (parts & 2) {
         volatile uint32_t *to = PHOTO_COLOR + 0x3c / 4;
         to[0] = 0x101;                                  /* matrix and one curve */

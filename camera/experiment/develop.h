@@ -86,7 +86,7 @@ static void develop_repair(uint32_t raw, const struct kz_dng *photo)
     struct repair plan[REPAIR_LISTS];
     uint32_t factory = REG(0xbfd92c) & ~PAST_CACHE(0);  // Fuji's pointer to its calibration data
     if (factory & 3 || factory - 0x1800000 >= 0x1800000) return;
-    unsigned n = repair_plan((const uint8_t *)PAST_CACHE(factory), photo, processor_step(photo), plan);
+    unsigned n = repair_plan((const uint8_t *)PAST_CACHE(factory), photo, processor_step(photo->iso), plan);
     for (unsigned i = 0; i < n; i++) {
         if (develop_may(developer.unrepaired)) {
             if (processor_repair(raw + KZ_DNG_RAW, plan + i, SHOTS->per_ms)) continue;
@@ -130,6 +130,7 @@ static void develop_preview(uint32_t raw, unsigned y, unsigned look)
     for (unsigned x = 0; x < KZ_PREVIEW_W; x++, in += 6) {
         int rgb[3];
         develop_cell(in, KZ_RAW_W, developer.gains, rgb);
+        look_lifted(developer.light.lift, rgb);
         uint32_t pixel = look_pixel(&looks[look], developer.light.curve, rgb);
         for (unsigned j = 0; j < 3; j++) *out++ = (uint8_t)(pixel >> 8 * j);
     }
@@ -151,7 +152,7 @@ static bool develop_next(void)
     if (developer.order != s->order) {
         develop_flush();                    // the sensor's data is new, but not in the cache
         kz_dng_gains(&photo, developer.gains);
-        develop_start(&developer.light, &looks[photo.look], developer.gains);
+        develop_start(&developer.light, &looks[photo.look], photo.stops, developer.gains);
         developer.order = s->order;
     }
     if (!s->repaired) {

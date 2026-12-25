@@ -3,8 +3,8 @@
 // Fuji's hardware for a photo, driven without Fuji's software. One block repairs samples of the
 // sensor's mosaic. The still processor makes a picture of it. The JPEG encoder gets that picture through the scaler, which
 // leaves its size alone. For Review the decoder opens a JPEG and the scaler makes it smaller. The order of clocks and registers and all values are those of 4.11 for
-// a photo at dynamic range 100 and Fuji's normal noise reduction and sharpness, except for the
-// white balance and the look. Only while Fuji is stopped and has no photo of its own under way.
+// a photo with Fuji's normal noise reduction and sharpness, except for the
+// white balance, the look and the lift for its dynamic range. Only while Fuji is stopped and has no photo of its own under way.
 // Needs REG(), barrier() and the clock of machine.h, divide() of exposure.h and the looks of color.h.
 #include "../media/dng.h"
 #include "repair.h"
@@ -62,9 +62,8 @@ static const uint32_t processor_setup[] = {
     NEXT(0x4700, 7), 2, 0x230100, 0x3ed03cd, 0x903ec, 2, 0, 0x966432,
     NEXT(0x4720, 3), 0xa47f, 0x7f000080, 0x7f00,
     NEXT(0x4730, 10), 0, 0xf, 0, 0x10001000, 0x10001000, 0xff, 0x404051f, 0x203, 0, 0x380040,
-    // light by level: the same for all
+    // light by level: how much each color counts, then look_lifts, and what follows
     NEXT(0x4100, 2), 1, 0xc0e06,
-    SAME(0x4108, 11), 512 << 16 | 512,
     NEXT(0x4134, 16), 0x65554322, 6, 0x540000, 0x10000ac, 0x1ac0154, 0x2a90200, 0x4000357, 0x6ac0554,
         0xaa90800, 0x10000d57, 0x155712a9, 0x1aa91800, 0x20001d57, 0x2aac2554, 0x35543000, 0x3fff3aaf,
 };
@@ -91,17 +90,19 @@ static const uint32_t processor_tables[] = {
 };
 enum { TABLES_FLAT = 0x5000, TABLES_END = 0x6000 };
 
-// Noise reduction and sharpening, at ISO 200, 400, 800, 1600, 3200 and 6400.
+// Noise reduction and sharpening, at ISO 200, 400, 800, 1600, 3200 and 6400. The first ones follow the
+// noise of the sensor, whose ISO is a wider range's stops lower. The others follow the photo's ISO.
+enum { PROCESSOR_SENSOR = 7 };
 static const struct { uint32_t at, value[PROCESSOR_STEPS]; } processor_noise[] = {
     { 0x4004, { 0x4005002, 0x4005002, 0x4005002, 0x4005002, 0x4006b02, 0x4006b02 } },
     { 0x4008, { 0x58b0097, 0xb210097, 0x16390097, 0x2c220097, 0x3f2c0097, 0x3f2c0097 } },
     { 0x400c, { 0x2c5, 0x58f, 0xb19, 0x160b, 0x1f8e, 0x1f8e } },
-    { 0x4010, { 0x960096, 0x960096, 0x960096, 0x960096, 0x8c008c, 0x8c008c } },
-    { 0x4014, { 0x180096, 0x180096, 0x180096, 0x180096, 0x18008c, 0x18008c } },
     { 0x401c, { 0x29001d, 0x2f003b, 0x350076, 0x3900ec, 0x3900ec, 0x3900ec } },
     { 0x4020, { 0x1d0029, 0x230047, 0x2a0081, 0x3100f4, 0x3100f4, 0x3100f4 } },
     { 0x4024, { 0x190032, 0x1d0053, 0x23008f, 0x2a0101, 0x2a0101, 0x2a0101 } },
     { 0x4028, { 0x16003f, 0x17006a, 0x1a00b1, 0x1f012d, 0x1f012d, 0x1f012d } },
+    { 0x4010, { 0x960096, 0x960096, 0x960096, 0x960096, 0x8c008c, 0x8c008c } },
+    { 0x4014, { 0x180096, 0x180096, 0x180096, 0x180096, 0x18008c, 0x18008c } },
     { 0x4210, { 0x4000a, 0x4000a, 0x4000a, 0x400ff, 0x400ff, 0x400ff } },
     { 0x4504, { 0x630324, 0x630324, 0x940298, 0x940298, 0x940298, 0x940298 } },
     { 0x4508, { 0x7b9000d, 0x7b9000d, 0x7990021, 0x7990021, 0x7990021, 0x7990021 } },
@@ -118,8 +119,11 @@ static const struct { uint32_t at, value[PROCESSOR_STEPS]; } processor_noise[] =
     { 0x4634, { 0x20181818, 0x20181818, 0x20181818, 0x20202020, 0x20202020, 0x20202020 } },
     { 0x4638, { 0, 0, 0, 1, 1, 1 } },
     { 0x4640, { 0, 0, 0, 0x20202020, 0x20202020, 0x20202020 } },
-    { 0x471c, { 0, 0, 0, 0x1010101, 0x1010101, 0x1010101 } },
     { 0x472c, { 0x28, 0x28, 0x28, 0x1e, 0xa, 0xa } },
+};
+// The same at a dynamic range of 100 %, and at more.
+static const uint32_t processor_range[2][PROCESSOR_STEPS] = {
+    { 0, 0, 0, 0x1010101, 0x1010101, 0x1010101 }, { 0, 0x2020202, 0x2020404, 0x4040606, 0x3030404, 0 },
 };
 // The RAW filter in front, from ISO 1600 on. Before that it is off.
 static const uint32_t processor_filter[9] = { 0, 0, 0, 0, 0x2040404, 0xff040404, 0x2070014, 0x508000f, 0x7061464 };
@@ -145,10 +149,10 @@ static bool processor_wait(volatile uint32_t *at, uint32_t mask, uint32_t value,
 }
 
 // Fuji's settings are for ISO 200, 400 and so on. This is the nearest.
-static unsigned processor_step(const struct kz_dng *photo)
+static unsigned processor_step(uint32_t iso)
 {
     unsigned step = 0;
-    while (step < PROCESSOR_STEPS - 1 && photo->iso > 283u << step) step++;
+    while (step < PROCESSOR_STEPS - 1 && iso > 283u << step) step++;
     return step;
 }
 
@@ -213,16 +217,18 @@ static bool processor_develop(uint32_t raw, const struct kz_dng *photo, uint32_t
     STILLS(0x84) = 0x703f000f;                          // nothing is waiting
     for (unsigned i = 0; i < 5; i++) CLOCKS(0x2c) |= on[i];
 
-    unsigned step = processor_step(photo);
+    unsigned step = processor_step(photo->iso), sensor = processor_step(photo->iso >> photo->stops);
     processor_write(processor_setup, sizeof processor_setup);
     for (unsigned i = 0; i < sizeof processor_noise / sizeof *processor_noise; i++)
-        STILLS(processor_noise[i].at) = processor_noise[i].value[step];
+        STILLS(processor_noise[i].at) = processor_noise[i].value[i < PROCESSOR_SENSOR ? sensor : step];
+    STILLS(0x471c) = processor_range[photo->stops != 0][step];
     const struct look *look = &looks[photo->look];
     for (unsigned i = 0; i < 3; i++) {
         const int16_t *m = look->light + 3 * i;
         STILLS(0x4304 + 8 * i) = (m[0] & 0x1fff) | (uint32_t)(m[1] & 0x1fff) << 16;
         STILLS(0x4308 + 8 * i) = m[2] & 0x1fff;
     }
+    for (unsigned i = 0; i < LOOK_LIFT; i++) STILLS(0x4108 + 4 * i) = look_lifts[photo->stops][i];
     for (unsigned i = 0; i < LOOK_CURVE; i++) STILLS(0x4324 + 4 * i) = look->words[LOOK_MATRIX + i];
     for (unsigned i = 0; i < LOOK_CHROMA; i++) STILLS(0x4524 + 4 * i) = look->words[LOOK_MATRIX + LOOK_CURVE + i];
     processor_write(processor_tables, sizeof processor_tables);

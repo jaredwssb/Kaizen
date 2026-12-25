@@ -197,11 +197,13 @@ static bool dng_detail(struct kz_decoder *d, const struct kz_dng *photo)
     const struct kz_image *t = d->tile;
     uint16_t (*rows)[WIDE] = (uint16_t (*)[WIDE])d->pool;
     _Static_assert(sizeof d->pool >= 5 * ROW, "rows");
-    if (t->w > 720 || t->h > KZ_PHOTO_H || photo->look >= sizeof looks / sizeof *looks) return false;
+    if (t->w > 720 || t->h > KZ_PHOTO_H || photo->look >= sizeof looks / sizeof *looks ||
+        photo->stops >= LOOK_RANGES) return false;
     unsigned top = KZ_CROP_Y + (KZ_PHOTO_H - t->h) / 2, left = KZ_CROP_X + (KZ_PHOTO_W - t->w) / 2;
     uint16_t gains[3];
     kz_dng_gains(photo, gains);
     look_curve(&looks[photo->look], d->curve);
+    look_lift(look_lifts[photo->stops], d->lift);
     kz_xtrans_plan(d->sites, WIDE);
     if (!kz_skip(&d->stream, KZ_DNG_RAW - KZ_DNG_HEADER + ((top - 2) * KZ_RAW_W + left - 2) * 2)) return false;
     for (unsigned y = 0; y < t->h; y++) {
@@ -214,6 +216,7 @@ static bool dng_detail(struct kz_decoder *d, const struct kz_dng *photo)
             int light[3];
             kz_xtrans_rgb(d->sites[(KZ_RAW_TOP + top + y) % 6 * 6 + (left + x) % 6], rows[2] + 2 + x,
                           gains, light);
+            look_lifted(d->lift, light);
             uint32_t pixel = look_pixel(&looks[photo->look], d->curve, light);
             to[x] = color(d, (const uint8_t[3]){ (uint8_t)pixel, (uint8_t)(pixel >> 8), (uint8_t)(pixel >> 16) });
         }

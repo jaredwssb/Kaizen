@@ -18,7 +18,7 @@ struct kz_dng {
     uint32_t time[2];           // seconds, as a fraction
     uint16_t iso, boost;        // boost: hundredths of a stop the sensor's gain could not give
     uint16_t white[3];          // red, green and blue gains
-    uint16_t look;
+    uint8_t look, stops;        // stops: that the sensor got less than the ISO says, for the highlights
 };
 void kz_dng_header(uint8_t file[KZ_DNG_HEADER], const struct kz_dng *photo);
 // "2026:12:24 10:30:00". The header leaves the time unknown.

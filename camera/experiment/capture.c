@@ -19,6 +19,7 @@ static struct kz_sites plan[36][3];
 static uint8_t *const file = (uint8_t *)0x220000;
 static struct kz_menu menu;
 static uint8_t curves[SLOTS][1024];
+static uint16_t lift[1024];
 
 // Only a completed confirmation changes the shooting configuration.
 // A frame already being developed owns its original recipe until the last row.
@@ -82,7 +83,7 @@ static void develop_row(void)
     unsigned slot = camera.active;
     // The catalog's active origin (0,62) starts on phase (0,2).
     develop_tiff_row(file, camera.row, sensor + (camera.row + 2) * PITCH + 2,
-                     plan, slot, curves[slot]);
+                     plan, slot, curves[slot], lift);
     __asm__ volatile("" ::: "memory");
     if (board->generation != camera.generation) {
         camera.row = HEIGHT;
@@ -95,6 +96,7 @@ static void develop_row(void)
 void run(void)
 {
     for (unsigned i = 0; i < SLOTS; i++) look_curve(&looks[i], curves[i]);
+    look_lift(look_lifts[0], lift);     // this board has no exposure to change
     kz_xtrans_plan(plan, PITCH);
     camera.row = HEIGHT;
     configure();

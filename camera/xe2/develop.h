@@ -8,15 +8,17 @@
 // value, with the same neighbors and arithmetic as kz_xtrans_rgb() and look_pixel().
 struct kz_develop {
     int32_t gain[3][3];         // of red, green and blue, for the sum of one, two or three samples
-    // The look's matrix by rows: the first two factors as a pair, then the last. The
-    // second set is for red and blue exchanged.
-    struct develop_matrix { uint32_t two[3]; int32_t last[3]; } light[2];
+    // The look's matrix by rows: the first two factors as a pair, then the last. A fourth row
+    // counts the colors for the level of light. The second set is for red and blue exchanged.
+    struct develop_matrix { uint32_t two[4]; int32_t last[4]; } light[2];
     int32_t blue[2], red[2];    // a pair's chroma from its own color and its brightness
     int16_t part[3][1024];      // what each color adds to the brightness after the tone curve, 256 a level
     uint8_t curve[1024];        // as look_curve() makes it
+    uint16_t lift[1024];        // as look_lift() makes it
+    bool lifted;                // or all of that is 1
 };
 
-static void develop_start(struct kz_develop *d, const struct look *look, const uint16_t gains[3])
+static void develop_start(struct kz_develop *d, const struct look *look, unsigned stops, const uint16_t gains[3])
 {
     for (unsigned c = 0; c < 3; c++) {
         int32_t gain = gains[c] > 8191 ? 8191 : gains[c];   // or white overflows below
@@ -31,6 +33,12 @@ static void develop_start(struct kz_develop *d, const struct look *look, const u
         d->light[1].two[i] = pair_make((uint32_t)m[2], (uint32_t)m[1]);
         d->light[1].last[i] = m[0];
     }
+    d->light[0].two[3] = pair_make(3, 7);
+    d->light[0].last[3] = 6;
+    d->light[1].two[3] = pair_make(6, 7);
+    d->light[1].last[3] = 3;
+    look_lift(look_lifts[stops], d->lift);
+    d->lifted = stops != 0;
     look_curve(look, d->curve);
     static const int16_t weights[3] = { 306, 601, 117 };        // of 1024, as in look_pixel()
     for (unsigned c = 0; c < 3; c++)
@@ -50,6 +58,11 @@ static inline int develop_light(uint32_t sum, int32_t gain)
     int v = (int)sum * gain >> 14;
     return v < 0 ? 0 : v > 4095 ? 4095 : v;     // one instruction
 }
+static inline int develop_lifted(int v, int gain)
+{
+    v = v * gain >> 9;
+    return v > 4095 ? 4095 : v;
+}
 static inline unsigned develop_index(int x)
 {
     x >>= 12;
@@ -59,12 +72,18 @@ static inline unsigned develop_index(int x)
 // One pixel. p, g and q are sums of samples, and p is red or blue as the caller has it.
 struct develop_colors { const int32_t *p, *g, *q; const struct develop_matrix *light; };
 static inline __attribute__((always_inline)) int develop_pixel(
-    const struct kz_develop *d, const struct develop_colors *c, int sum[3],
+    const struct kz_develop *d, const struct develop_colors *c, bool lifted, int sum[3],
     uint32_t p, unsigned pn, uint32_t g, unsigned gn, uint32_t q, unsigned qn)
 {
-    uint32_t two = pair_make((uint32_t)develop_light(p, c->p[pn - 1]), (uint32_t)develop_light(g, c->g[gn - 1]));
+    int one = develop_light(p, c->p[pn - 1]), green_light = develop_light(g, c->g[gn - 1]);
+    uint32_t two = pair_make((uint32_t)one, (uint32_t)green_light);
     int last = develop_light(q, c->q[qn - 1]);
     const struct develop_matrix *m = c->light;
+    if (lifted) {
+        int gain = d->lift[(pair_dot(two, m->two[3]) + last * m->last[3]) >> 6];
+        two = pair_make((uint32_t)develop_lifted(one, gain), (uint32_t)develop_lifted(green_light, gain));
+        last = develop_lifted(last, gain);
+    }
     int red = d->part[0][develop_index(pair_dot(two, m->two[0]) + last * m->last[0])];
     int green = d->part[1][develop_index(pair_dot(two, m->two[1]) + last * m->last[1])];
     int blue = d->part[2][develop_index(pair_dot(two, m->two[2]) + last * m->last[2])];
@@ -83,8 +102,9 @@ static inline int develop_chroma(int own, int gray, const int32_t factor[2])
 
 // `in` is the line's first sample, at a column that is a multiple of six. `y` counts
 // from the sensor's first row, `count` is a multiple of six. Reads one sample around.
-static void develop_row(const struct kz_develop *d, const uint16_t *in, unsigned pitch, unsigned y,
-                        unsigned count, int16_t *luma, int16_t *blue, int16_t *red)
+static inline __attribute__((always_inline)) void develop_line(
+    const struct kz_develop *d, bool lifted, const uint16_t *in, unsigned pitch, unsigned y,
+    unsigned count, int16_t *luma, int16_t *blue, int16_t *red)
 {
     // Every third pixel and every third line red and blue change places.
     unsigned odd = y / 3 & 1;
@@ -94,7 +114,7 @@ static void develop_row(const struct kz_develop *d, const uint16_t *in, unsigned
     const uint16_t *up = in - pitch, *down = in + pitch, *end = in + count;
     int sum[3] = { 0, 0, 0 };
 #define PIXEL(c, i, p, pn, g, gn, q, qn) \
-    luma[i] = (int16_t)develop_pixel(d, c, sum, p, pn, g, gn, q, qn);
+    luma[i] = (int16_t)develop_pixel(d, c, lifted, sum, p, pn, g, gn, q, qn);
 #define PAIR(n) \
     blue[n] = (int16_t)develop_chroma(sum[2], sum[1], d->blue); \
     red[n] = (int16_t)develop_chroma(sum[0], sum[1], d->red); \
@@ -117,6 +137,12 @@ static void develop_row(const struct kz_develop *d, const uint16_t *in, unsigned
 #undef PIXEL
 #undef PAIR
 #undef SIX
+}
+static void develop_row(const struct kz_develop *d, const uint16_t *in, unsigned pitch, unsigned y,
+                        unsigned count, int16_t *luma, int16_t *blue, int16_t *red)
+{
+    if (d->lifted) develop_line(d, true, in, pitch, y, count, luma, blue, red);
+    else develop_line(d, false, in, pitch, y, count, luma, blue, red);
 }
 
 // kz_xtrans_cell() for a cell whose row and column are multiples of six, several times faster.

@@ -166,31 +166,31 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
         [KZ_SPEED_4] = 11786, [KZ_SPEED_8] = 5893, [KZ_SPEED_15] = 3136, [KZ_SPEED_30] = 1568,
         [KZ_SPEED_60] = 784, [KZ_SPEED_125] = 392, [KZ_SPEED_180] = 260, [KZ_SPEED_250] = 188,
         [KZ_SPEED_500] = 94, [KZ_SPEED_1000] = 47, [KZ_SPEED_2000] = 23, [KZ_SPEED_4000] = 12 };
-    // Fuji's list of the slowest times for Auto ISO. Longer only without more gain.
-    static const uint16_t slowest[15] = { 11786, 5893, 3136, 1568, 1179, 784, 589, 471, 392, 295, 236, 188, 147, 118, 94 };
-    unsigned speed = u->dials.speed, choice = u->menu.committed[KZ_ISO];
-    uint32_t slow = slowest[auto_slowest];
-    uint32_t iso = choice ? 100u << choice : 200, most = 200u << auto_iso, lines = dial[speed < KZ_SPEED_COUNT ? speed : 0];
+    enum { SLOW = 784 /* FUJI_SLOWEST. Longer only without more gain */ };
+    const struct look *look = &looks[u->menu.committed[KZ_LOOK]];
+    unsigned speed = u->dials.speed, choice = u->menu.committed[KZ_ISO], stops = ui_stops(u->menu.committed);
+    uint32_t least = 200u << look->iso[0], most = 200u << look->iso[1];
+    uint32_t iso = choice ? 100u << choice : least, lines = dial[speed < KZ_SPEED_COUNT ? speed : 0];
     if (!lines && speed != KZ_SPEED_A) return false;                    /* B and T */
     // One second at ISO 200 is LIGHT_SECOND, or 47143 lines. In 1/16 of a line:
-    uint32_t wanted = divide(divide(e->lines * 16 * REST_MOST, e->rest) * 241, 90);
+    uint32_t wanted = divide(exposure_light(e) * 241, 90);
     if (speed == KZ_SPEED_A) {
         lines = divide(wanted * 200, iso * 16);
-        if (!choice && lines > slow) {
+        if (!choice && lines > SLOW) {
             lines = divide(wanted * 200, most * 16);
-            if (lines < slow) lines = slow;
+            if (lines < SLOW) lines = SLOW;
         }
         if (lines < dial[KZ_SPEED_4000]) lines = dial[KZ_SPEED_4000];
         if (lines > dial[KZ_SPEED_4]) lines = dial[KZ_SPEED_4];
     }
     if (!choice) {
         iso = divide(wanted * 25, lines * 2);
-        iso = iso < 200 ? 200 : iso > most ? most : iso;
+        iso = iso < least ? least : iso > most ? most : iso;
     }
     still.lines = lines;
-    still.rest = divide(REST_200 * 200 + iso / 2, iso);
+    still.rest = divide((REST_200 * 200 << stops) + iso / 2, iso);
     still.photo = (struct kz_dng){ { lines * STILL_CLOCKS / 100, PIXEL_KHZ * 10 }, (uint16_t)iso, 0,
-                                   { 0, KZ_GREEN, 0 }, u->menu.committed[KZ_LOOK] };
+                                   { 0, KZ_GREEN, 0 }, u->menu.committed[KZ_LOOK], (uint8_t)stops };
     // What the sensor cannot amplify, the RAW converter has to. A hundredth of a stop is 1 / 144.
     if (still.rest < REST_STILL) {
         for (uint32_t rest = still.rest << 8; rest < REST_STILL << 8; rest += rest / 144) still.photo.boost++;

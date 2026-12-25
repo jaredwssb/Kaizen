@@ -12,6 +12,7 @@ _Static_assert(RAW_COUNT * 2 + TIFF_BYTES <= STRIP * 4, "burst exceeds strip scr
 // acknowledges host consumption, 15 reports activity and 16 reports errors.
 static struct {
     struct kz_sites sites[36][3];
+    uint16_t lift[1024];
     uint32_t start, published, row, look;
     enum { RAW_READY, RAW_READING, RAW_DEVELOPING, RAW_PUBLISHED, RAW_FAILED } state;
     bool held;
@@ -50,6 +51,7 @@ static bool raw_step(struct ui *u, uint32_t ms, uint32_t buttons)
         burst.held = true;
         burst.start = ms;
         burst.look = u->menu.committed[KZ_LOOK];
+        look_lift(u->look.lift, burst.lift);
         TRACE(15) = 1;
         TRACE(16) = 0;
         // A 14-bit sample cannot equal this sentinel. The virtual DMA
@@ -80,7 +82,7 @@ static bool raw_step(struct ui *u, uint32_t ms, uint32_t buttons)
         unsigned y = burst.row++;
         // Sensor origin (2304,1560), centered crop offset (12,2).
         develop_tiff_row(RAW_FILE, y, RAW_BUFFER + (y + 2) * RAW_PITCH + 12,
-                         burst.sites, burst.look, LOOK_CURVES[burst.look]);
+                         burst.sites, burst.look, LOOK_CURVES[burst.look], burst.lift);
         if (burst.row == HEIGHT) {
             TRACE(17) = (uintptr_t)RAW_FILE & 0x3fffffff;
             TRACE(18) = TIFF_BYTES;

@@ -31,10 +31,13 @@ static const uint8_t *tag(const uint8_t *file, unsigned directory, unsigned id)
 int test_dng(void)
 {
     static uint8_t file[KZ_DNG_HEADER], copy[KZ_DNG_HEADER];
-    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2};
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 4, 2};
     struct kz_dng read;
     kz_dng_header(file, &photo);
     assert(kz_dng_read(file, &read) && !memcmp(&read, &photo, sizeof read));
+    // RAW converters have to add the two stops for the highlights as well. Kaizen lifts them by level.
+    const uint8_t *boost = file + at(tag(file, 8, 50730), 4);
+    assert(at(boost, 4) == 270 && at(boost + 4, 4) == 100);
     // 0.7 stops are 1.625 times.
     uint16_t gains[3];
     kz_dng_gains(&photo, gains);

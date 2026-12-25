@@ -3,7 +3,7 @@
 #include "xe2_keys.generated.h"
 
 static struct kz_menu menu;
-static struct kz_views views = {.kept = {.auto_iso = 4}};
+static struct kz_views views;
 static uint16_t album_size;
 
 static void press(uint32_t event)
