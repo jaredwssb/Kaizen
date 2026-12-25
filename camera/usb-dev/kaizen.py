@@ -7,7 +7,6 @@ kaizen.py status                    is Kaizen there, and how is it doing
 kaizen.py read ADDRESS BYTES FILE   copy camera memory to a file
 kaizen.py shot FILE.png             the screen's overlay (menus and icons, without the live picture)
 kaizen.py press CONTROL ...         as if by hand: q left right up down dial ok back shutter
-kaizen.py brightness AVERAGE        aim the live picture's average at 1 to 255; it starts at Fuji's
 kaizen.py stop                      give the camera back to Fuji's software
 """
 import asyncio
@@ -23,14 +22,14 @@ ROOT = HERE.parents[1]
 HOME, STATE, ALIAS = 0x398000, 0x395000, 0x40000000
 FRAME, WIDTH, HEIGHT = 0x40C7C1F4, 720, 480
 COUNTS = 3000
-HELLO, LEAVE, PRESS, BRIGHTNESS = 0x4B5A0000, 0x4B5A0001, 0x4B5A0100, 0x4B5A0200
+HELLO, LEAVE, PRESS = 0x4B5A0000, 0x4B5A0001, 0x4B5A0100
 CONTROLS = {'q': 1, 'ok': 2, 'back': 3, 'left': 4, 'right': 5, 'dial': 6, 'shutter': 7,
             'up': 9, 'down': 10}     # enum kz_control
 PHASES = 'off', 'waiting', 'running', 'gone', 'refused', 'away'
 REASONS = {0: '', 1: 'asked', 2: 'host silent', 3: 'USB reset or unplugged', 4: 'Fn2 button', 5: 'shutter'}
 FIELDS = ('magic silence_ms per_ms go phase reason second ms commands crashes loops worst_loop_us core1_ms '
           'packets_in sent stalls').split()
-UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma target rest changes lines look '
+UI = ('ui menu selected committed steps presses worst_draw_us unrestored luma off rest changes lines look '
       'row iso iso_kept timer timer_kept speed compensation given given_away stay returns trouble photos times').split()
 STATE_BYTES = 0xC8 + 4 * len(UI)
 CHUNK, COPIED = 1 << 20, 4096   # one bulk read: from aligned RAM, from anywhere else
@@ -104,9 +103,6 @@ class Kaizen:
 
     async def press(self, control):
         await self.ask(PRESS + CONTROLS[control])
-
-    async def brightness(self, average):
-        await self.ask(BRIGHTNESS + average)
 
     async def stop(self, sleep=asyncio.sleep):
         if await self.hello() is None:
@@ -191,13 +187,11 @@ async def main(what, *rest):
                 await k.press(control)
             s = await k.state()
             print({name: s[name] for name in UI})
-        elif what == 'brightness':
-            await k.brightness(int(rest[0]))
         elif what == 'stop':
             print(await k.stop())
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'status', 'read', 'shot', 'press', 'brightness', 'stop'):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('start', 'status', 'read', 'shot', 'press', 'stop'):
         raise SystemExit(__doc__)
     asyncio.run(main(*sys.argv[1:]))

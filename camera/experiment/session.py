@@ -6,6 +6,7 @@ firmware inputs. Only the emulated board is accessed.
 import asyncio
 import json
 from io import BytesIO
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -32,6 +33,7 @@ from tools.verify_sd_boot_v1_emulator import hold_contacts
 
 FID = "xe2-411"
 TRACE = 0x395400
+FUJI_SCENE = 0x15D6130  # How bright the scene was when Fuji last measured it
 SETTINGS = 0xcb6788  # Fuji's stored ones, by the offsets of settings.generated.json.
 FORMATS = ("jpeg", "raw", "both")
 SPEEDS = dict(zip("B T 4 8 15 30 60 125 180 250 500 1000 2000 4000 A".split(), range(1, 16)))
@@ -132,6 +134,14 @@ class Camera:
         assert self.word(0x393004) == 100 and self.field("phase") == 2 and self.field("look")
         assert self.word(0xf9ecf4) == 0xeaffff23
 
+    def half(self, address):
+        return int.from_bytes(self.b.read_memory(address, 2), "little", signed=True)
+
+    def brightness(self):
+        """What Kaizen's light says about the scene, on Fuji's scale: 100 per stop, more for a brighter one."""
+        light = self.field("lines") * 4095 / self.field("rest") * self.field("times") / 512
+        return 1410.6 - 100 * math.log2(light)
+
     def mean_y(self):
         """Both Y samples of each pair in the live picture, not what Kaizen says about it."""
         frame = self.b.read_memory(self.word(0xc7c180) & 0x3ffffff0, 720 * 480 * 2)
@@ -173,10 +183,10 @@ class Camera:
         assert self.word(0xcbf170) == FORMATS.index(mode)
         assert self.word(TRACE) == 0 and not self.field("crashes")
 
-    def shutter(self, capture, hold_ms=150, timeout_ms=8000):
+    def shutter(self, capture, hold_ms=150, timeout_ms=8000, half_ms=350):
         returned = self.field("returns")
         self.pin(2, 0)
-        self.advance(350)
+        self.advance(half_ms)
         if capture:
             self.pin(3, 0)
             self.advance(hold_ms)
@@ -626,6 +636,130 @@ def auto_iso():
     changed = [i + 1 for i, both in enumerate(zip(before, limits())) if both[0] != both[1]]
     assert changed == [2], (before, limits())
     print("PASS  Fuji's photos get Auto ISO, the same one as before, and both stop where the look says")
+
+
+def metering(scenes):
+    """Kaizen's Auto gives a scene as much light as Fuji's does. The look, the last photo and what came before do
+    not change that, and exposure compensation adds to it."""
+    import numpy
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills, number = Stills(camera), 0
+    camera.setup("raw")
+    camera.quick_menu(1)
+    camera.dial(-1)
+    camera.key(100)
+    camera.speed("125")
+
+    def live():
+        camera.advance(700)
+        return numpy.log2(camera.field("lines") * camera.field("times") / camera.field("rest"))
+
+    def photos():
+        """In stops, by how much Kaizen's is brighter than Fuji's, and how bright that one is."""
+        nonlocal number
+        number += 2
+        stills.native(False)
+        camera.shutter(True)
+        fuji = camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number - 1:04}.RAF")
+        stills.native(True)
+        own = stills.take(number)
+        light = [numpy.log2(developed(data)[0] + 1.0) for data in (own, fuji)]
+        return float(numpy.median(light[0] - light[1])), float(numpy.median(light[1]))
+
+    if scenes:
+        # Fuji meters for itself after a turned dial, so that comes before.
+        stills.native(False)
+        camera.shutter(True)
+        number = 1
+        album = ROOT / "apps/web/public/features/playback/img"
+        for name in ("16", "74", "177", "dg1", "ol3"):
+            photo = Image.open(album / f"{name}.webp").convert("RGB")
+            wide = min(photo.width, photo.height * 3 // 2)
+            left, top = (photo.width - wide) // 2, (photo.height - wide * 2 // 3) // 2
+            photo = photo.crop((left, top, left + wide, top + wide * 2 // 3)).resize((720, 480))
+            camera.b.set_scene_rgb(720, 480, photo.tobytes(), white_luminance=24)
+            live()
+            shown = camera.brightness()
+            off, _ = photos()
+            # By now Fuji's software has had the scene in its own live picture.
+            alone = (camera.half(FUJI_SCENE) - shown) / 100
+            print(f"Scene {name}: photos {off:+.2f} stops apart, Fuji alone would give {-alone:+.2f}", flush=True)
+            assert abs(off) < 0.15 and abs(alone) < 0.4  # Kaizen follows from an eighth of a stop on.
+        print("PASS  Kaizen gives real scenes the light that Fuji does")
+        return
+
+    usual = live()
+    camera.speed("15")
+    assert live() > usual + 0.5  # At ISO 200 this is too long.
+    stills.native(False)
+    camera.shutter(True)
+    number = 1
+    camera.speed("125")
+    after, looks = live(), []
+    for _ in range(6):
+        camera.quick_menu(0)
+        camera.dial(1)
+        camera.key(100)
+        looks.append(live())
+    print("Live light in stops, after a photo with too much:", round(after - usual, 2),
+          "and with the other looks:", *(f"{x - usual:.2f}" for x in looks), flush=True)
+    assert max(abs(x - usual) for x in (after, *looks)) < 0.15
+    camera.quick_menu(0)
+    camera.dial(-6)
+    camera.key(100)
+    seen = []
+    for dial in ("0", "+1", "-1"):
+        camera.b.session.set_position("exposure_compensation_dial", dial)
+        live()
+        off, light = photos()
+        seen.append(light + off)
+        print(f"Compensation {dial}: {seen[-1] - seen[0]:+.2f} stops, {off:+.2f} against Fuji", flush=True)
+        assert abs(off) < 0.1
+    assert abs(seen[1] - seen[0] - 1) < 0.25 and abs(seen[2] - seen[0] + 1) < 0.25
+    print("PASS  Kaizen meters like Fuji, whatever the look and what came before")
+
+
+def light_changes():
+    """Fuji's next photo gets the light that Kaizen's picture has, however the scene has changed since Fuji
+    last saw it, and whenever the button comes. Fuji also learns only then that the speed dial has turned."""
+    camera = Camera()
+    camera.launch(electronic=True)
+    stills = Stills(camera)
+    stills.native(False)
+    camera.quick_menu(1)
+    camera.dial(-1)
+    camera.key(100)
+    camera.speed("125")
+
+    def scene(light):
+        camera.b.set_scene_rgb(6, 4, bytes(v for i in range(24) for v in [60 + 5 * i] * 3), white_luminance=light)
+        camera.advance(700)
+
+    scene(24)
+    camera.shutter(True)
+    off = []
+    for i, light in enumerate((6, 24, 12, 48, 14, 11, 24, 8, 30, 12, 20, 16)):
+        scene(light)
+        camera.advance(7 * i % 19)  # at another point of Fuji's frame, which takes 18.3 ms
+        shown, returned = camera.brightness(), camera.field("returns")
+        camera.pin(2, 0)
+        camera.advance(150)
+        off.append((camera.half(FUJI_SCENE) - shown) / 100)
+        camera.pin(2, 1)
+        camera.advance(4000, lambda: camera.field("phase") == 2 and camera.field("returns") > returned)
+        camera.advance(100)
+    print("Half-presses, in stops against the picture:", *(f"{x:+.2f}" for x in off), flush=True)
+    # Fuji itself gives dark scenes a little less: about 0.1 stops after a change by two.
+    assert max(map(abs, off)) < 0.15 and abs(sum(off)) / len(off) < 0.05
+
+    for number, (speed, half) in enumerate((("A", 200), ("125", 200), ("A", 0), ("125", 60)), 2):
+        camera.b.session.set_position("shutter_speed_dial", speed)
+        scene(10 * number)
+        camera.shutter(True, half_ms=half)
+        assert camera.media.medium().read(f"DCIM/100_FUJI/DSCF{number:04}.JPG")
+        print(f"Dial at {speed}, full press after {half} ms: photo {number}", flush=True)
+    print("PASS  Changed light and a turned dial reach Fuji before its next photo")
 
 
 def look_range():
@@ -1733,6 +1867,10 @@ if __name__ == "__main__":
             long_exposure()
         elif mode == "restart":
             restart()
+        elif mode in ("metering", "metering-scenes"):
+            metering(mode == "metering-scenes")
+        elif mode == "light-changes":
+            light_changes()
         elif mode == "brightness":
             brightness()
         elif mode == "sequence":

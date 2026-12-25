@@ -6,8 +6,7 @@
 #include "ui.h"
 
 enum { KZ_HELLO = 0x4b5a0000, KZ_LEAVE = 0x4b5a0001,        /* query tags */
-       KZ_PRESS = 0x4b5a0100,        /* + enum kz_control: as if by hand */
-       KZ_BRIGHTNESS = 0x4b5a0200 };                        /* + the picture's average, 1 to 255 */
+       KZ_PRESS = 0x4b5a0100 };      /* + enum kz_control: as if by hand */
 enum kz_phase { KZ_OFF, KZ_WAITING, KZ_RUNNING, KZ_GONE, KZ_REFUSED, KZ_AWAY /* until the photo is taken */ };
 enum kz_reason { KZ_ASKED = 1, KZ_SILENT, KZ_UNPLUGGED, KZ_BUTTON, KZ_SHUTTER, KZ_SETUP_CHANGED,
                  KZ_STORING /* a still of its own */ };
@@ -20,7 +19,8 @@ struct kz_state {
     uint32_t usb_before[8], usb_after[8];
     struct { uint32_t r[13], pc, cpsr, status, address, kind; } crash;
     uint32_t ui, menu, selected, committed, steps, presses, worst_draw, unrestored;
-    uint32_t luma, target, rest, changes, lines, look;      /* the gain is 4095 / rest, the time lines * 21.4 us */
+    /* off: too bright by so many 256ths of a stop. The gain is 4095 / rest, the time lines * 21.4 us */
+    uint32_t luma, off, rest, changes, lines, look;
     uint32_t row, iso, iso_kept, timer, timer_kept, speed, compensation;
     uint32_t given, given_away;     /* enum fuji_give: ISO and timer to Fuji's settings; on another core */
     uint32_t stay;                  /* in: come back after a photo */
@@ -146,9 +146,6 @@ static bool command(struct link *l)
         if (function - KZ_PRESS < 0x100 && STATE->ui) {
             ui.remote = (enum kz_control)(function - KZ_PRESS);
             put(out + 4, 0);
-        } else if (function - KZ_BRIGHTNESS - 1 < 255 && exposure.on) {
-            exposure.target = function - KZ_BRIGHTNESS;
-            put(out + 4, 0);
         } else if (function == KZ_HELLO || function == KZ_LEAVE) {
             put(out + 4, 0);
             put(out + 16, KZ_HELLO);
@@ -180,7 +177,7 @@ static void publish(void)
     STATE->steps = ui.steps;
     STATE->presses = ui.presses;
     STATE->luma = exposure.luma;
-    STATE->target = exposure.target;
+    STATE->off = (uint32_t)exposure.off;
     STATE->rest = exposure.rest;
     STATE->changes = exposure.changes;
     STATE->lines = exposure.lines;
@@ -265,6 +262,8 @@ __attribute__((used)) void kz_loop(void)
                 STATE->worst_draw = took;
         }
         exposure.thirds = STATE->ui ? ui.dials.compensation : 0;
+        exposure.curve = STATE->ui && ui.look.on ? LOOK_CURVES[ui.look.shown] : 0;
+        exposure.lift = ui.look.lift;
         exposure.least = 0;
         exposure.most = LIGHT_ANY;
         exposure.wanted = 512u << (STATE->ui && ui.look.on ? ui_stops(ui.menu.selected) : 0);
@@ -354,7 +353,7 @@ static bool session(bool again)
         if (STATE->second != SECOND_OK)
             return false;
         __asm__ volatile("cpsid i" ::: "memory");
-        if (link_quiet() && (!again || fuji_quiet()))
+        if (link_quiet() && (!again || fuji_quiet()) && (fuji_measured() || tries > 25))
             break;
         __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");     /* let Fuji finish first */
         STATE->second = release_second(STATE->per_ms, 100);
@@ -400,7 +399,7 @@ static bool session(bool again)
         kept_look = ui.menu.committed[KZ_LOOK];
         fuji_leave(&ui);
 #ifdef KZ_XE2_EMULATOR
-        fuji_hold_shutter();
+        fuji_hold_shutter(&ui);
 #endif
         // The shutter can arrive while Fuji publishes a fresh preview or
         // applies Setup. Keep the same photo look for that entire interval.

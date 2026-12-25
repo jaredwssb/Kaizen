@@ -42,6 +42,16 @@ static bool fuji_quiet(void)
     return FUJI_MODE == 3 && !busy && !(ui_buttons() & 0x0c) && (!trouble || trouble > 3);
 }
 
+/* Nor in the middle of measuring the light? What was begun before Kaizen would be finished after it,
+ * and the next half-press would take that old result. Between two frames nothing is under way: four
+ * parts of its recorder rest, and the frame that exposure_tell will change is complete. */
+#define FUJI_AT(n) (((const volatile uint16_t *)0x1619400)[n])
+#define FUJI_FRAME_DONE REG(0x17d966c)
+static bool fuji_measured(void)
+{
+    return FUJI_AT(13) == 2 && FUJI_AT(14) == 1 && FUJI_AT(24) == 1 && FUJI_AT(29) == 1 && FUJI_FRAME_DONE == 2;
+}
+
 static uint32_t fuji_core(void)
 {
     uint32_t core;
@@ -197,6 +207,8 @@ static void fuji_wait(void)
 #define RECORDER_ISO REG(0xcdb6ec)
 #define RECORDER_RANGE REG(0xcdb750)
 static uint32_t fuji_held;              /* the lines */
+static bool fuji_dialed;
+enum { FUJI_ON_A = 35, FUJI_OFF_A = 36 };               /* the mode, with a lens that has no contacts */
 
 static bool fuji_told(void)
 {
@@ -205,14 +217,19 @@ static bool fuji_told(void)
            RECORDER(SLOWEST) == SETTINGS(SLOWEST) && RECORDER(LEAST) == SETTINGS(LEAST) && RECORDER_RANGE == SETTINGS(RANGE);
 }
 
-static void fuji_hold_shutter(void)     /* with Fuji paused, after fuji_leave() */
+static void fuji_hold_shutter(const struct ui *u)       /* with Fuji paused, after fuji_leave() */
 {
-    fuji_held = fuji.state == FUJI_WAITING && fuji.light ? LINES_ON & SHUTTER_LINES : 0;
+    fuji_dialed = FUJI_RECORD_MODE == (u->dials.speed == KZ_SPEED_A ? FUJI_OFF_A : FUJI_ON_A);
+    fuji_held = fuji_dialed || (fuji.state == FUJI_WAITING && fuji.light) ? LINES_ON & SHUTTER_LINES : 0;
     if (fuji_held) LINES_OFF = fuji_held;
 }
 static void fuji_free_shutter(void)     /* with Fuji running, after fuji_wait() */
 {
     if (!fuji_held) return;
+    for (uint32_t i = 0, was = FUJI_RECORD_MODE; i < 40 && fuji_dialed; i++) {
+        fuji_dialed = FUJI_RECORD_MODE == was || RECORDER(0) != SETTINGS(0) || FUJI_REQUESTS[2];
+        if (fuji_dialed) fuji_delay(1);
+    }
     for (int i = 0; i < 20 && fuji.state == FUJI_GIVEN && !fuji_told(); i++) fuji_delay(1);
     LINES_ON = fuji_held;
     fuji_held = 0;

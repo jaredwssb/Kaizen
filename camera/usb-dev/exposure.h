@@ -1,6 +1,7 @@
 /* Brightness of the live picture on an X-E2 4.11 that Kaizen holds. The hardware goes on writing
  * each frame to RAM and showing it, without software. Kaizen meters that picture and changes the
  * sensor's exposure time and gain. The frame rate stays, and Fuji's values go back on leaving. */
+#include "../xe2/meter.h"
 #define SENSOR(o) REG(0xfff10000u + (o))        /* the image input, which also sends to the sensor */
 #define PICTURE_POINTER REG(0x40c7c180u)
 #define FUJI_SENSOR ((const volatile uint32_t *)0x162d26cu)     /* Fuji's copy: register, value, ... */
@@ -15,10 +16,16 @@ enum { REST_LEAST = 259, REST_MOST = 4095, FRAME = 857, LINES_LEAST = 1, LINES_M
        FRAME_MS = 19, METER_EVERY = 110 /* ms, 6 frames */ };
 struct exposure {
     const volatile uint8_t *picture;            /* 720x480, bytes Y Y Cb Cr */
-    uint32_t rest, lines, fuji_rest, fuji_lines, luma, target, changes, trouble;
+    uint32_t rest, lines, fuji_rest, fuji_lines, luma, changes, trouble;
     uint32_t next_rest, gain_at;                /* a gain that waits for the exposure time before it */
-    uint32_t row, sum, next;
-    int thirds;                                 /* of a stop, from the compensation dial */
+    uint32_t row, sum, levels, next;
+    int thirds, off;                            /* of a stop, from the compensation dial. How far off it is */
+    const uint8_t *curve;                       /* of the picture, and its lift: see meter_film */
+    const uint32_t *lift;
+    uint16_t film[256];
+    struct { const uint8_t *curve; uint32_t times; int thirds; } filmed;
+    uint32_t light;                             /* from before Fuji's last turn, or for its next one */
+    uint32_t need;                              /* light for filmed.thirds, whatever the limits, or 0 */
     uint32_t least, most;                       /* light the photo can get */
     /* How much more of it than the sensor gets the picture shows, to leave room for highlights: 512
      * to 2048 for 1 to 4 times. What the sensor has, what the picture has, and where both go. */
@@ -143,7 +150,7 @@ static uint32_t exposure_trouble(void)
 /* With Fuji paused. Stays off if anything is not as expected. */
 static void exposure_start(struct exposure *e)
 {
-    *e = (struct exposure){ .picture = (const volatile uint8_t *)((PICTURE_POINTER & 0x3ffffff0) | 0x40000000u),
+    *e = (struct exposure){ .light = e->light, .picture = (const volatile uint8_t *)((PICTURE_POINTER & 0x3ffffff0) | 0x40000000u),
                             .trouble = exposure_trouble() };
     if (e->trouble)
         return;
@@ -172,15 +179,6 @@ static void exposure_choose(uint32_t light, uint32_t *lines, uint32_t *rest)
  * chose 1/19 s at ISO 1600 where this picture needed 465 lines at gain 15.8. */
 enum { LIGHT_SECOND = 281700, LIGHT_ANY = 0xffffffffu >> 8 };
 
-/* The average to reach. A stop more light raises it by about a third, through the picture's curve. */
-static uint32_t exposure_aim(const struct exposure *e)
-{
-    static const uint8_t times[19] = { 25, 28, 31, 34, 38, 42, 47, 52, 58, 64,      /* 64ths, 2 ^ 0.15 a third */
-                                       71, 79, 87, 97, 108, 119, 133, 147, 163 };
-    uint32_t aim = e->target * times[e->thirds + 9] / 64;
-    return aim > 225 ? 225 : aim;
-}
-
 /* As the picture shows it, so with what it adds to the sensor's. Then the other way round, within
  * what the photo can get. */
 static uint32_t exposure_light(const struct exposure *e)
@@ -200,16 +198,22 @@ static void exposure_give(struct exposure *e, uint32_t light, uint32_t ms)
 /* A little at a time: one row of the picture per call, then at most one change. */
 static void exposure_step(struct exposure *e, uint32_t ms)
 {
-    enum { ROWS = 30, COLUMNS = 45 };
     if (!e->on || !exposure_settled(e, ms))
         return;
+    if (e->light) {                             /* Kaizen is back, most likely before the same scene */
+        exposure_give(e, e->light, ms);
+        e->light = 0;
+        e->filmed.curve = e->curve;
+        e->next = ms + METER_EVERY;
+        return;
+    }
     if (e->times != e->wanted || e->times != e->shown) {
         /* More or less room above the same picture, in eighths of a stop: the sensor's part shows a
          * frame or two later than the picture's, and that much does not flash. */
         if ((int32_t)(ms - e->step_at) < 0)
             return;
         e->shown = e->times;
-        e->row = e->sum = 0;
+        e->row = 0;
         e->next = ms + METER_EVERY;
         if (e->times == e->wanted)
             return;
@@ -228,22 +232,65 @@ static void exposure_step(struct exposure *e, uint32_t ms)
         if (e->changes != changes)
             return;
     }
-    for (int x = 0; x < COLUMNS; x++)
-        e->sum += e->picture[(8 + e->row * 16) * 1440 + 16 + x * 32];
-    if (++e->row < ROWS)
+    if (!e->curve)                              /* Fuji's film: stay as it is */
         return;
-    e->luma = divide(e->sum, ROWS * COLUMNS);
-    e->row = e->sum = 0;
-    e->next = ms + METER_EVERY;                 /* by then the change shows in the picture */
-    if (!e->target)                             /* keep what Fuji aimed for, within reason */
-        e->target = e->luma < 60 ? 60 : e->luma > 130 ? 130 : e->luma;
-    uint32_t aim = exposure_aim(e), light = exposure_light(e);
-    bool off = e->luma * 16 < aim * 15 || e->luma * 16 > aim * 17;
-    if (e->least != e->most && (off || light < e->least - e->least / 32 || light > e->most + e->most / 32)) {
-        if (off)
-            light = divide(light * (aim + 1), e->luma + 1);
-        exposure_give(e, light, ms);
+    if (e->curve != e->filmed.curve) {          /* by then the picture has it */
+        e->filmed.curve = e->curve;
+        e->filmed.times = 0;
+        e->row = 0;
+        e->next = ms + METER_EVERY;
+        return;
     }
+    if (!e->row) {
+        if (e->times != e->filmed.times || e->thirds != e->filmed.thirds)
+            meter_film(e->film, e->curve, e->lift, e->times, e->thirds);
+        if (e->need < 1u << 23)
+            e->need = meter_times(e->need, (e->thirds - e->filmed.thirds) * METER_STOP / 3);
+        e->filmed.times = e->times;
+        e->filmed.thirds = e->thirds;
+        e->sum = e->levels = 0;
+    }
+    for (unsigned x = 0; x < METER_COLUMNS; x++) {
+        uint8_t level = e->picture[(8 + e->row * 16) * 1440 + 16 + x * 32];
+        e->levels += level;
+        e->sum += meter_weight(e->row, x) * e->film[level];
+    }
+    if (++e->row < METER_ROWS)
+        return;
+    e->luma = divide(e->levels, METER_ROWS * METER_COLUMNS);
+    e->off = (int)divide(e->sum, METER_POINTS) - METER_AIM;
+    e->row = 0;
+    e->next = ms + METER_EVERY;                 /* by then the change shows in the picture */
+    uint32_t light = exposure_light(e);
+    bool off = e->off < -METER_STOP / 8 || e->off > METER_STOP / 8;
+    bool past = light < e->least - e->least / 32 || light > e->most + e->most / 32;
+    if (off)
+        light = meter_times(light, -e->off * 5 / 4);        /* dark parts lag behind */
+    e->need = light;
+    if (e->least != e->most && (off || past))
+        exposure_give(e, light, ms);
+}
+
+/* The scene can have changed since Fuji last measured it, and at the half-press Fuji locks the exposure
+ * with that old measurement: its next one comes too late. So it gets Kaizen's, and the photo the light
+ * that the picture has, or would have without the limits of its look. Fuji counts in hundredths of a stop, more for a brighter scene. It adds what it
+ * measured in a frame to that frame's exposure, from a list that moves up with each frame. The change
+ * is to the entry that the old measurement meets, so it is gone after that. And with less than a stop
+ * of difference Fuji would keep the exposure of its own last live picture, if it still had one. */
+#define FUJI_FRAMES(n) (*(volatile int16_t *)(0x17d8c76u + 0x524 * (n)))        /* aperture and time. 3: the newest */
+#define FUJI_SCENE (*(const volatile int16_t *)0x15d6130u)                      /* how bright the scene was */
+#define FUJI_KEPT REG(0x4199f740)                       /* 1: a live picture's exposure that it could keep */
+enum { FUJI_LINE = 141 /* from the light of a line at gain 1 to Fuji's scale */ };
+static void exposure_tell(const struct exposure *e)
+{
+    if (!e->need || e->least == e->most)
+        return;
+    int stops = meter_log(16 * e->fuji_lines) - meter_log(e->need);
+    int scene = FUJI_FRAMES(3) + stops * 25 / 64 + e->filmed.thirds * 100 / 3 - FUJI_LINE, change = scene - FUJI_SCENE;
+    if (change <= -3000 || change >= 3000)
+        return;
+    FUJI_FRAMES(2) = (int16_t)(FUJI_FRAMES(2) + change);
+    FUJI_KEPT = 0;
 }
 
 /* False if Fuji's values could not be put back. */
@@ -251,6 +298,7 @@ static bool exposure_stop(struct exposure *e, struct clock *c)
 {
     if (!e->on)
         return true;
+    e->light = e->need ? e->need : exposure_light(e);
     e->on = e->waiting = false;                 /* a gain still waiting is not wanted any more */
     for (int again = 0; again < 2; again++) {
         for (uint32_t began = tick(c); !exposure_settled(e, tick(c));)
@@ -259,5 +307,6 @@ static bool exposure_stop(struct exposure *e, struct clock *c)
         if (!again)
             exposure_set(e, e->fuji_lines, e->fuji_rest, tick(c));
     }
+    exposure_tell(e);
     return true;
 }

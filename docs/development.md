@@ -160,7 +160,7 @@ beside this repository and ignored build products under `build/kaizen/`.
 - `machine.h`: the clock, and stopping core 1 (`stop_second`, `release_second`).
 - `second.py [HOLD_MS ...]`: runs `second.c`, which stops both cores and uses each
   kernel's own time to show that they stopped and went on. Also `--linked`.
-- `kaizen.py start|status|press|brightness|shot|read|stop`: `kaizen.c` takes both cores and
+- `kaizen.py start|status|press|shot|read|stop`: `kaizen.c` takes both cores and
   USB from Fuji's running software and keeps them, with the shooting line and Q
   (`ui.h`) on the camera's own dials and buttons. The Fn2 button, `stop`,
   unplugging or a silent host gives the camera back, and Fuji's software carries
@@ -273,7 +273,7 @@ and the registered private 4.11 firmware inputs. No physical USB connection
 or removable media are involved. To run just the repeated capture test, use
 `make session-run SESSION_MODES=sequence`. The other modes are `jpeg`, `raw`,
 `both`, `review`, `review-shapes`, `review-others`, `brightness`, `restart`, `long`, `preview`, `auto-iso`,
-`look-range`, `handoff`, `timers`,
+`look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `native-burst`, `electronic`, `burst-low`, `burst-high`, `still`,
 `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`,
 `still-card` and `still-failure`. Each starts with a fresh virtual board.
@@ -365,6 +365,46 @@ hardware. In a scene where a quarter of the picture is white at 100 %, all of th
 and darks and middle tones stay within 2 of 255. The test also presses the shutter right after OK for a new look,
 and gives AUTO1 a slowest speed of 1/250 s, which must not count. The `auto-iso` test checks
 the ISO of Fuji's photos at five shutter speeds.
+
+### Automatic exposure
+
+Kaizen [meters](../camera/xe2/meter.h) the finished live picture nine times a second, at 30 × 45 points.
+For each level of the picture it looks up the light that makes it with the current look, dynamic range and
+compensation. That light counts in stops, and four times in the middle. So a look with more
+contrast does not change the exposure, and neither does what came before. An earlier version aimed for the
+brightness that Fuji's live picture happened to have at each takeover. That drifted by up to 0.9
+stops, and the looks added up to 0.4.
+
+The rule was fitted to Fuji's own choice for 32 photos in the emulator. It differs from
+Fuji by a sixth of a stop as a rule and by half a stop at worst. Evenly gray walls
+and subjects against the light come out 0.5 to 0.7 stops darker than with Fuji alone.
+
+Fuji needs the result too. At the half-press it locks an exposure from what it last measured, and while
+Kaizen has the camera it measures nothing. Before, a photo after a change of light by two
+stops was exactly two stops wrong. On leaving, `exposure_tell` corrects the entry in Fuji's list of frame
+exposures that the old measurement meets. Three things matter there:
+
+- Fuji counts in hundredths of a stop. The list is at `0x17d8c76`, four entries `0x524` bytes apart, and moves up with
+  each frame. The brightness of the scene that comes out is at `0x15d6130`.
+- With less than a stop of difference Fuji keeps the exposure of its last live picture, unless the word at
+  `0x4199f740` is 0.
+- Kaizen takes the camera only while Fuji's measuring tasks rest (`fuji_measured`). Otherwise the
+  measurement that it interrupted comes out after the correction.
+
+So both kinds of photo get the light that the live picture shows, and what a look's limits
+kept from it counts as well. After a new look or a turned dial Fuji's own live picture runs for a few frames
+before the photo, and then Fuji uses its own metering.
+
+The `metering` test checks looks, compensation and the time after a photo with too much light.
+`metering-scenes` takes five of the
+playback photos as scenes, with a photo by Fuji and one by Kaizen of each: at most 0.05 stops apart. At
+five shutter speeds of the `auto-iso` and `look-range` tests, Auto ISO of the two is within a tenth: 365 and 400 at most.
+`light-changes` half-presses after twelve changes of the light, at different moments of Fuji's frame:
+at most 0.12 stops off, because Fuji gives dark scenes a little less. It also turns the speed dial between
+A and a time before a full press. Fuji sets up its live picture again for that and lost a press that came
+meanwhile. The emulator build now holds the press back until Fuji has the new mode, about 40 ms.
+Kaizen's own files wait for that too, so the first ones after such a turn are stored up to 0.1 s later.
+All of this has run in the emulator only.
 
 ### Exposure and continuous drive
 
@@ -542,11 +582,10 @@ Limits:
   build. Before, at most the first change after the start reached Fuji's photos.
 - Fuji's own Auto ISO that was used last and its dynamic range are overwritten with those of the look, and
   Kaizen does not put them back.
-- In Auto, Kaizen's stills are up to half a stop brighter than Fuji's photos, and closer to the live
-  picture: ISO 523 against 400 at 1/60 s.
+- The camera build does not hold back the shutter button. A photo right after turning the speed dial between A
+  and a time can still be lost there, and Fuji gets a new ISO too late.
 - White balance is that of the live picture. Fuji measures again for the photo,
   so the two differ: red and blue 547 and 606 against 595 and 539 at 1/15 s.
-- With automatic exposure, Kaizen chose about 1/25 s where Fuji chose 1/30 s.
 - The virtual sensor has a black level of 0 and delivers frames much faster
   than a real transfer. The virtual board returns full rows in any drive mode,
   so the mode change is only checked by its match with Fuji's commands.
