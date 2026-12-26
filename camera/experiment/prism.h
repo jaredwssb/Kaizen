@@ -1,18 +1,28 @@
 // Standalone emulator experiment. The live feed and the still pipeline are read-only here.
-// The EVF places the 720x480 overlay at the bottom of its 1024x768 panel.
-enum { PRISM_W = 144, PRISM_H = 96, PRISM_EDGE = 3, PRISM_X = (W - PRISM_W) / 2 };
-static struct { unsigned top, shift, best, peak; uint32_t due, best_at; bool visible; } prism;
+// Center the same fifth of each live image, rounded to keep Y Y Cb Cr pairs aligned.
+enum { PRISM_EDGE = 3 };
+struct prism_area { int width, height, top; };
+static const struct prism_area prism_areas[] = {
+    { 144, 96, (H - 96) / 2 },
+    { 204, 136, (682 - 136) / 2 - (FINDER_H - H) },
+};
+static struct { const struct prism_area *area; unsigned shift, best, peak; uint32_t due, best_at; } prism;
+
+static volatile uint32_t *prism_corner(struct ui *u, const struct prism_area *area)
+{
+    return u->panel + area->top * W + (W - area->width) / 2;
+}
 
 static unsigned prism_delta(int a, int b) { return a > b ? a - b : b - a; }
 
 // Estimate edge width independently in short horizontal and vertical runs. A
 // sharp edge makes most of its change in one step. Ignore flat runs, so a large
 // expanse of sky cannot drown out a few useful edges. No lens data is needed.
-static unsigned prism_shift(const volatile uint8_t *src, unsigned stride, uint32_t ms)
+static unsigned prism_shift(const volatile uint8_t *src, unsigned stride, const struct prism_area *area, uint32_t ms)
 {
     unsigned edges = 0, narrow = 0;
     for (unsigned axis = 0; axis < 2; axis++) {
-        unsigned across = axis ? PRISM_H : PRISM_W, along = axis ? PRISM_W : PRISM_H;
+        unsigned across = axis ? area->height : area->width, along = axis ? area->width : area->height;
         for (unsigned row = 0; row < across; row += 3)
             for (unsigned col = 0; col + 8 < along; col += 3) {
                 unsigned x = axis ? row : col, y = axis ? col : row;
@@ -37,7 +47,7 @@ static unsigned prism_shift(const volatile uint8_t *src, unsigned stride, uint32
     // On a soft subject the best detail can be below the usual threshold.
     // Accept a lower peak only after passing it and returning, never just
     // because the first frame was the best seen so far.
-    if (!prism.visible || ms - prism.best_at > 3000 || edges < 12)
+    if (!prism.area || ms - prism.best_at > 3000 || edges < 12)
         prism.best = prism.peak = 0;
     if (score >= prism.best) {
         prism.best = score;
@@ -52,33 +62,33 @@ static void prism_step(struct ui *u, const struct exposure *e, uint32_t ms)
 {
     if (still.state > STILL_COUNTING) return; // never delay the shutter
     bool eye = finder_on();
-    unsigned top = eye ? (682 - PRISM_H) / 2 - (FINDER_H - H) : (H - PRISM_H) / 2;
+    const struct prism_area *area = &prism_areas[eye];
     bool active = !u->prism_off && focus_mode() == FOCUS_BY_HAND && e->on && !finder_moves() &&
                   u->views.view == KZ_LIVE && u->menu.mode == KZ_SHOOTING && !u->opening;
-    if (prism.visible && (!active || prism.top != top)) {
-        // Setup and Review own the entire layer and clear it on their way out.
-        if (u->views.view == KZ_LIVE)
-            for (unsigned y = 0; y < PRISM_H; y++)
-                for (unsigned x = 0; x < PRISM_W; x++) u->panel[(prism.top + y) * W + PRISM_X + x] = 0;
-        prism.visible = false;
+    if (prism.area && (!active || prism.area != area)) {
+        // Setup and Review own the usual panel. Clear the extra EVF rows in either case.
+        volatile uint32_t *old = prism_corner(u, prism.area);
+        for (int y = 0; y < prism.area->height; y++)
+            if (u->views.view == KZ_LIVE || prism.area->top + y < 0)
+                for (int x = 0; x < prism.area->width; x++) old[y * W + x] = 0;
+        prism.area = NULL;
     }
-    if (!active || (prism.visible && (int32_t)(ms - prism.due) < 0)) return;
+    if (!active || (prism.area && (int32_t)(ms - prism.due) < 0)) return;
     prism.due = ms + 33;
     unsigned stride = live.line;
-    const volatile uint8_t *src = e->picture + ((eye ? 682 : H) - PRISM_H) / 2 * stride + stride / 2 - PRISM_W;
-    unsigned shift = prism_shift(src, stride, ms);
+    const volatile uint8_t *src = e->picture + ((eye ? 682 : H) - area->height) / 2 * stride + stride / 2 - area->width;
+    unsigned shift = prism_shift(src, stride, area, ms);
     TRACE(33) = shift;
-    if (!shift && prism.visible && !prism.shift) return; // sharp: the transparent center needs no refresh
-    prism.top = top;
-    prism.visible = true;
+    if (!shift && prism.area && !prism.shift) return; // sharp: the transparent center needs no refresh
+    prism.area = area;
     prism.shift = shift;
     // Alternating triangular facets refract in opposite directions. Read the original
     // Y Y Cb Cr pairs, never the overlaid result. The panel takes R G B A.
     int d = (int)shift;
-    for (int y = 0; y < PRISM_H; y++) {
-        volatile uint32_t *out = u->panel + (top + y) * W + PRISM_X;
-        for (int x = 0; x < PRISM_W; x++) {
-            if (x < PRISM_EDGE || x >= PRISM_W - PRISM_EDGE || y < PRISM_EDGE || y >= PRISM_H - PRISM_EDGE) {
+    for (int y = 0; y < area->height; y++) {
+        volatile uint32_t *out = prism_corner(u, area) + y * W;
+        for (int x = 0; x < area->width; x++) {
+            if (x < PRISM_EDGE || x >= area->width - PRISM_EDGE || y < PRISM_EDGE || y >= area->height - PRISM_EDGE) {
                 out[x] = 0xff;
             } else if (!shift) out[x] = 0;
             else {

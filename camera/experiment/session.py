@@ -2693,15 +2693,18 @@ def cold_prism():
     import numpy as np
 
     def patch(eye=False):
-        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
-        top = 5 if eye else 192
-        return np.frombuffer(bytes(panel), dtype="<u4").reshape(480, 720)[top:top + 96, 288:432]
+        base = camera.word(0xc7c1f4) & 0x3fffffff
+        top, left, height, width = (-15, 258, 136, 204) if eye else (192, 288, 96, 144)
+        panel = camera.b.read_memory(base + top * 720 * 4, 720 * height * 4)
+        return np.frombuffer(bytes(panel), dtype="<u4").reshape(height, 720)[:, left:left + width]
 
     def capture(name, eye=False):
         frame = np.asarray(camera.b.scanout(0 if eye else 1).rgb)
-        y, x = (341, 512) if eye else (240, 360)
-        area = frame[y - 48:y + 48, x - 72:x + 72]
-        border = np.ones((96, 144), dtype=bool)
+        # The picture occupies the top 682 EVF rows. Compare against scene coordinates.
+        h, w = (682, 1024) if eye else (480, 720)
+        area = frame[round(.4 * h):round(.6 * h), round(.4 * w):round(.6 * w)]
+        assert not patch(not eye).any(), "previous display left a second patch"
+        border = np.ones(area.shape[:2], dtype=bool)
         border[3:-3, 3:-3] = False
         assert not area[border].any() and (patch(eye)[border] == 255).all()
         shift = camera.word(TRACE + 132)

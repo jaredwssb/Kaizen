@@ -77,7 +77,7 @@ __attribute__((used)) void cold_main(void)
     FRAME_POINTER = OVERLAY;
     *(volatile uint8_t *)0x40cb6906u = 5;       /* brightness in the middle */
     FUJI_ISO = FUJI_TIMER = FUJI_DRIVE = REG(0x40cbf170u) = 0;
-    for (uint32_t at = OVERLAY; at < OVERLAY + SCREEN * 4; at += 4) REG(PAST_CACHE(at)) = 0;
+    for (uint32_t at = FINDER_OVERLAY; at < OVERLAY + SCREEN * 4; at += 4) REG(PAST_CACHE(at)) = 0;
     if (STORE->recalled == RECALL_DONE) kept_look = STORE->settings.choice[KZ_LOOK];
     STATE->ui = ui_start(&ui, &now, kept_look);
     if (STATE->ui) settings_use(&ui);

@@ -148,6 +148,14 @@ static void finder_picture(uint32_t from, uint32_t line, uint32_t w, uint32_t h,
     FINDER(0x30) = line - w;
 }
 
+// Extend the live overlay upward for the prism without moving the shooting line.
+#ifdef KZ_PRISM
+enum { FINDER_EXTRA = 16 };
+#else
+enum { FINDER_EXTRA = 0 };
+#endif
+enum { FINDER_OVERLAY = OVERLAY - FINDER_EXTRA * W * 4 };
+
 // The live picture and the line below it, or what covers it. While a photo is on its way, what was
 // there stays.
 static void finder_place(const struct ui *u)
@@ -156,7 +164,12 @@ static void finder_place(const struct ui *u)
     if (!finder.on || finder.step) return;
     finder.photo = false;
     finder_picture(LIVE_PICTURE, FINDER_W, FINDER_W, 682, true);
-    FINDER(0x94) = (FINDER_W - W) / 2 << 16 | (covered ? (FINDER_H - H) / 2 : FINDER_H - H);
+    unsigned extra = covered ? 0 : FINDER_EXTRA;
+#ifdef KZ_PRISM
+    FINDER(0xb4) = covered ? OVERLAY : FINDER_OVERLAY;
+    FINDER(0xa4) = (W - 1) << 16 | (H + extra - 1);
+#endif
+    FINDER(0x94) = (FINDER_W - W) / 2 << 16 | (covered ? (FINDER_H - H) / 2 : FINDER_H - H - extra);
     FINDER(0) = covered ? 0xb010106 : 0xb010107;
     FINDER(0x90) = 1;
     barrier();

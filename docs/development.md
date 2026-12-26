@@ -557,9 +557,10 @@ Run `make prism-run` with the same inputs as `make session-run`. This builds a s
 `build/kaizen/session/prism.bin` and runs `cold-prism`. The ordinary builds and the three
 first-start images leave it out. The test saves LCD and EVF captures as `prism-*.png` in the session directory.
 
-In M the live picture has a 144 × 96 pixel rectangle centered on the image. Its black border is three
+In M the patch spans the central fifth of the live image in each direction, rounded to
+144 × 96 pixels on the LCD and 204 × 136 on the EVF. Its black border is three
 pixels wide on both displays. Press the rear dial in live view to hide or restore it. Q, Setup and
-Review keep their usual controls. The EVF has more pixels, so the same rectangle covers less of the image.
+Review keep their usual controls.
 
 The [microprism](../camera/experiment/prism.h) samples the live image about 30 times a second.
 It measures how much of each local brightness change occurs in a single pixel step. As edges
