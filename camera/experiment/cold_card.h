@@ -150,26 +150,30 @@ static void ui_live(struct ui *u)
 // Another card gets the settings too. Photo numbers go on, unless it has higher ones.
 static void card_watch(struct ui *u)
 {
-    static uint32_t absent;
+    enum { REMOVED = 20, INSERTED = 200 };      /* its contacts bounce, and a motor starts beside them */
+    static uint32_t absent, present;
     static bool gone;
     uint32_t ms = tick(u->clock);
     bool changed = false;
     if (!CARD_IS_IN) {
         absent = ms;
-        if (!gone) {
-            // Fail closed on the first sample. Only insertion is debounced.
+        // `present` is old if core 0 did not look for some time. Then this may be another card already.
+        if (!gone && (ms - present >= REMOVED || STORE->erase != STORE->erased)) {
             STORE->locked = 1;
             STORE->sectors = 0;
             STORE->generation++;
             barrier();
             changed = gone = true;
         }
-    } else if (!gone) return;
-    else if (ms - absent >= 200 && still.state == STILL_READY && !STORE->used) {
+    } else if (!gone) {
+        present = ms;
+        return;
+    } else if (ms - absent >= INSERTED && still.state == STILL_READY && !STORE->used) {
         bool taken = card_take(u->clock);
         if (taken) {
             changed = true;
             gone = false;
+            present = ms;
             if (card_start(u->clock)) STORE->asked++;
         }
         card_give();
@@ -189,7 +193,7 @@ static void cold_reports(struct kz_views *v)
     v->report[0] = KZ_MAY;
     v->report[1] = (uint16_t)(TRACE(31) >> 16);
     v->report[2] = (uint16_t)TRACE(31);
-    v->report[3] = (uint16_t)(STATE->crashes + STATE->trouble * 100);
+    v->report[3] = (uint16_t)(STATE->crashes + STATE->trouble * 100 + (STATE->crash.kind && !STATE->crashes ? 50 : 0));
     v->report[4] = (uint16_t)TRACE(21);
     v->report[5] = (uint16_t)TRACE(28);
 }
@@ -204,12 +208,14 @@ static void cold_step(struct ui *u)
     }
     if (u->views.erase_now) {
         u->views.erase_now = false;
-        if (STORE->erase == STORE->erased && CARD_IS_IN && STORE->sectors) {
+        if (STORE->erase != STORE->erased) return;
+        if (!CARD_IS_IN || CARD_IS_LOCKED || !STORE->sectors || STORE->locked) still_notice(u, KZ_NOT_ERASED);
+        else {
             STORE->erase_generation = STORE->generation;
             barrier();
             STORE->erase++;
-        } else still_notice(u, KZ_NOT_ERASED);
-        barrier();
+            barrier();
+        }
     }
     if (u->views.view == KZ_SETUP) cold_reports(&u->views);
 }

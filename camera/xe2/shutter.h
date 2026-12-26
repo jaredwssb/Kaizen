@@ -33,7 +33,7 @@ static bool shutter_plan(const uint8_t *data, uint32_t time, struct curtains *c)
     if (lead < 8 || lead > 80 || last <= lead || last >= SHUTTER_FRAME || late > 800 || more < -400 || more > 400)
         return false;
     last += more;
-    if (last <= lead) return false;
+    if (last <= lead || last >= SHUTTER_FRAME) return false;
     int end = (int)time - late + lead + more;
     c->first = shutter_point((uint32_t)lead);
     c->second = shutter_point((uint32_t)last);

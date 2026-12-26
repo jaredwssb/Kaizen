@@ -1,7 +1,11 @@
 #include "settings.h"
 
 enum { NAME = 8, COUNT = NAME, CHOICES = COUNT + 4, SUM = KZ_RECORD - 4 };
+// The last character is the version. These numbers are on cards: when one gets another meaning or another
+// place, the version has to change too, and kz_settings_read has to know what the older one meant.
 static const char record_name[] = "KAIZEN 2";
+_Static_assert(KZ_LOOK == 0 && KZ_ISO == 1 && KZ_DRIVE == 2 && KZ_ROWS == 3, "places in a record");
+_Static_assert(KZ_ONE == 0 && KZ_BURST == 1 && KZ_IN_2_S == 2 && KZ_IN_10_S == 3 && KZ_DRIVE_COUNT == 4, "drives in a record");
 
 static uint32_t record_get(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void record_put(uint8_t *p, uint32_t v)
@@ -29,11 +33,13 @@ uint32_t kz_settings_read(const uint8_t *records, struct kz_settings *s)
     if (!a && !b) return 0;
     const uint8_t *record = records + (b > a ? KZ_RECORD : 0), *from = record + CHOICES;
     for (unsigned i = 0; i < KZ_ROWS; i++, from++) {
-        unsigned choice = *from;
-        // Version 1 used 1 and 2 for the timers. A short-lived build reused those codes
-        // for Burst and 2 s. Prefer the original timers over an unintended burst.
-        if (record[NAME - 1] == '1' && i == KZ_DRIVE && (choice == 1 || choice == 2)) choice++;
-        if (choice < kz_row_count(i)) s->choice[i] = (uint8_t)choice;
+        // Both v1 layouts agree on One. Only the Burst build wrote 3 (10 s).
+        // Codes 1 and 2 are ambiguous. Never inherit a caller's Burst selection.
+        if (i == KZ_DRIVE && record[NAME - 1] == '1') {
+            s->choice[i] = *from == 3 ? KZ_IN_10_S : KZ_ONE;
+            continue;
+        }
+        if (*from < kz_row_count(i)) s->choice[i] = *from;
     }
     if (from[0] <= 2) s->setup.files = from[0];
     if (from[1] <= 4) s->setup.brightness = (int8_t)(from[1] - 2);

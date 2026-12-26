@@ -10,7 +10,7 @@ enum { PIN_PLAIN, PIN_SPECIAL };
 #define CURTAIN(n) (0xc4u + (n) * 0x14u)        /* the first and the second. Bit 31 is the output, 16 starts it */
 #define SHUTTER_IS_OPEN (PORT(0) >> 9 & 1)
 #define SHUTTER_IS_HELD (PORT(0) >> 6 & 1)      /* falls when the first curtain is across */
-enum { SHUTTER_POWER_MS = 1, SHUTTER_RUN_MS = 8, SHUTTER_MOST_MS = 80, SHUTTER_CALM_MS = 12, SHUTTER_BRAKE_MS = 35,
+enum { SHUTTER_POWER_MS = 1, SHUTTER_SUPPLY_MS = 7, SHUTTER_MOST_MS = 80, SHUTTER_CALM_MS = 12, SHUTTER_BRAKE_MS = 35,
        FLASH_MS = 10 };
 
 static struct {
@@ -66,12 +66,13 @@ static void shutter_step(struct clock *c, uint32_t ms)
     if (shutter.motor == MOTOR_WAITS && waited > SHUTTER_POWER_MS) {
         PIN_SET(3, 7, 1);
         shutter.motor = MOTOR_POWERED;
-    } else if (shutter.motor == MOTOR_POWERED && waited > SHUTTER_RUN_MS) {
+        shutter.since = tick(c);
+    } else if (shutter.motor == MOTOR_POWERED && waited >= SHUTTER_SUPPLY_MS) {
         PIN_SET(3, 4, 1);
         PIN_SET(3, 5, 1);
         motor_set(true, false);
         shutter.motor = MOTOR_RUNS;
-        shutter.since = ms;
+        shutter.since = tick(c);
     } else if (shutter.motor == MOTOR_RUNS && (SHUTTER_IS_OPEN == shutter.opens || waited >= (shutter.opens ? 35u : 12u))) {
         while (SHUTTER_IS_OPEN != shutter.opens && tick(c) - shutter.since < SHUTTER_MOST_MS) {}
         motor_set(true, true);

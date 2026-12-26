@@ -344,8 +344,12 @@ __attribute__((used)) void kz_recover(void)
     STATE->crashes++;
 #ifdef KZ_XE2_COLD
     clocks_release(0);                     /* the interrupted update will never resume */
-    // A crash during startup (including shutter recovery) cannot resume in the input loop.
-    if (STATE->phase != KZ_RUNNING || STATE->crashes > 4 || !ui.clock) power_drop();
+    if (STATE->crashes > 4) power_drop();
+    if (STATE->phase != KZ_RUNNING) {                   /* a start cannot go on. The lamp still says how far it came */
+        shutter_rest();
+        for (uint32_t left = 100000000; SWITCH_IS_ON && left; left--) {}
+        power_drop();
+    }
     if (STATE->crashes > 3) {
         exposure.on = false;                            /* without a last clean of the sensor */
         power_off(&ui, &exposure);

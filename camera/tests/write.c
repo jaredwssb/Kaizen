@@ -140,6 +140,52 @@ static struct kz_settings wish(unsigned i)
     return (struct kz_settings){ { (uint8_t)(i % 7), (uint8_t)(i / 7 % 7), (uint8_t)(i % 3) }, { (uint8_t)((i + 1) % 3), (int8_t)(i % 5) - 2 }, 0 };
 }
 
+// Records as they are on cards, byte by byte, so that no later Kaizen takes one for something else.
+static void old_record(uint8_t *record, char version, uint8_t count, const uint8_t choices[7])
+{
+    uint32_t hash = 0x811c9dc5u;
+    memset(record, 0, KZ_RECORD);
+    memcpy(record, "KAIZEN ", 7);
+    record[7] = (uint8_t)version;
+    record[8] = count;
+    memcpy(record + 12, choices, 7);
+    for (unsigned i = 0; i < KZ_RECORD - 4; i++) hash = (hash ^ record[i]) * 0x01000193u;
+    set(record + KZ_RECORD - 4, 4, hash);
+}
+static void kept_records(void)
+{
+    static const char *const drives[] = { "One", "Burst", "2 s", "10 s" };
+    uint8_t records[2 * KZ_RECORD], made[KZ_RECORD];
+    for (uint8_t drive = 0; drive < 5; drive++) {
+        const uint8_t choices[7] = { 5, 4, drive, 2, 1, 0x39, 0x30 };       // Silver, 1600, RAW and JPEG, a bit darker, 12345
+        for (char version = '1'; version <= '2'; version++)
+            for (unsigned place = 0; place < 2; place++) {
+                struct kz_settings seen = { { 0, 0, KZ_IN_10_S }, { 0, 0 }, 0 };
+                memset(records, 0, sizeof records);
+                old_record(records + place * KZ_RECORD, version, 7, choices);
+                assert(kz_settings_read(records, &seen) == 7 && seen.last == 12345 && seen.setup.files == 2 && seen.setup.brightness == -1);
+                assert(!strcmp(kz_choice_name(KZ_LOOK, seen.choice[KZ_LOOK]), "Silver") && !strcmp(kz_choice_name(KZ_ISO, seen.choice[KZ_ISO]), "1600"));
+                const char *expected = version == '1' ? (drive == 3 ? "10 s" : "One") : drive > 3 ? "10 s" : drives[drive];
+                assert(!strcmp(kz_choice_name(KZ_DRIVE, seen.choice[KZ_DRIVE]), expected));
+                if (version == '1' || drive > 3) continue;
+                kz_settings_write(made, &seen, 7);
+                assert(!memcmp(made, records + place * KZ_RECORD, KZ_RECORD));
+            }
+        // The first change replaces the older record. If that is cut off, the older one still counts.
+        struct kz_settings now = wish(4), seen = now;
+        old_record(records, '1', 7, choices);
+        kz_settings_write(records + KZ_RECORD, &now, 8);
+        assert(kz_settings_read(records, &seen) == 8 && kz_same_settings(&seen, &now) && seen.choice[KZ_DRIVE] == KZ_BURST);
+        records[KZ_RECORD + 100] ^= 1;
+        assert(kz_settings_read(records, &seen) == 7 && seen.choice[KZ_LOOK] == 5 && seen.choice[KZ_DRIVE] == (drive == 3 ? KZ_IN_10_S : KZ_ONE));
+        // One from later, or from somebody else.
+        for (const char *version = "03 "; *version; version++) {
+            old_record(records, *version, 7, choices);
+            assert(!kz_settings_read(records, &seen));
+        }
+    }
+}
+
 // What Kaizen remembers, next to photos. Returns how many cards were pulled out.
 static unsigned settings(void)
 {
@@ -147,22 +193,7 @@ static unsigned settings(void)
     struct kz_settings s = wish(4), seen;
     uint32_t n;
     unsigned cut = 0;
-    // Old cards used this byte for a self-timer. Check both record slots and a torn upgrade.
-    for (unsigned timer = 0; timer <= 3; timer++) {
-        uint8_t records[2 * KZ_RECORD] = { 0 }, *old = records + KZ_RECORD;
-        memcpy(old, "KAIZEN 1", 8);
-        old[8] = 1;
-        old[14] = (uint8_t)timer;
-        uint32_t hash = 0x811c9dc5u;
-        for (unsigned i = 0; i < KZ_RECORD - 4; i++) hash = (hash ^ old[i]) * 0x01000193u;
-        set(old + KZ_RECORD - 4, 4, hash);
-        unsigned expected = timer == 0 ? KZ_ONE : timer == 1 ? KZ_IN_2_S : KZ_IN_10_S;
-        assert(kz_settings_read(records, &seen) == 1 && seen.choice[KZ_DRIVE] == expected);
-        kz_settings_write(records, &s, 2);
-        assert(kz_settings_read(records, &seen) == 2 && seen.choice[KZ_DRIVE] == KZ_BURST);
-        records[12] ^= 1;
-        assert(kz_settings_read(records, &seen) == 1 && seen.choice[KZ_DRIVE] == expected);
-    }
+    kept_records();
     format(false, 65000);
     start(0);
     assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1 }, { 2, 2 }, 0 }) && !writes);
@@ -715,6 +746,12 @@ int test_write(void)
     assert(!check() && files == 99);
     assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 1 && w.folder == 104);
     assert(kz_write_file(&w, n, "JPG", data, 5000) == KZ_WRITTEN && !check() && files == 100);
+
+    // A foreign 999 folder need not prevent the next file in an existing Fuji folder.
+    memcpy(cluster(3) + 32, "999CANON   ", 11);
+    start(1);
+    assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 2 && w.folder == 104);
+    assert(kz_write_file(&w, n, "JPG", data, 5000) == KZ_WRITTEN && !check() && files == 101);
 
     // A full card takes nothing and stays as it was.
     format(true, 0xffffffff);

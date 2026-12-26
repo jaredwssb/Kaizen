@@ -59,6 +59,9 @@ int test_shutter(void)
         uint32_t off = between(&c) - (time - 22) * SHUTTER_CLOCKS / 8 + 1600;
         assert(off <= 3200 && c.lines <= SHUTTER_LINES);
     }
+    put(0x1b18, SHUTTER_LINES - 1);
+    put(0x1b69, 0x8000 - 8);
+    assert(!shutter_plan(factory, 0, &c)); // correction puts the second curtain outside the frame
     put(0x1b69, 0x100);
     assert(!shutter_plan(factory, 1392, &c));
     puts("PASS  Shutter: Fuji's twelve speeds, all times between, no end, and a real camera's adjustment (host)");

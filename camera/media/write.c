@@ -349,6 +349,10 @@ static void see_folder(const uint8_t *entry, uint32_t *found)
     found[2] = get(entry + 28, 4);
     found[3] = same(entry + 3, "_FUJI   ", 8);
 }
+static void see_fuji(const uint8_t *entry, uint32_t *found)
+{
+    if (same(entry + 3, "_FUJI   ", 8)) see_folder(entry, found);
+}
 static void see_photo(const uint8_t *entry, uint32_t *found)
 {
     uint32_t n = number(entry + 4, 4);
@@ -391,11 +395,18 @@ enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *next)
     struct walk to;
     uint32_t photos[2] = { 0, 0 }, highest[4] = { 0, 0, 0, 0 }, last = 0;
     enum kz_written result;
-    bool full = false;
+    bool full = false, foreign_limit = false;
     if (!mount(w)) return KZ_CARD_LOST;
     if (!walk(w, (const uint32_t[2]){ w->volume.root, 0 }, &to, see_photos, photos)) return KZ_CARD_LOST;
     if (!photos[0] && (result = new_folder(w, w->volume.root, &to, "DCIM       ", photos))) return result;
     if (!walk(w, photos, &to, see_folder, highest)) return KZ_CARD_LOST;
+    // A foreign folder at the DCF limit still leaves existing Fuji folders usable.
+    if (highest[0] == 999 && !highest[3]) {
+        foreign_limit = true;
+        highest[0] = 0;
+        if (!walk(w, photos, &to, see_fuji, highest)) return KZ_CARD_LOST;
+        if (!highest[3]) return KZ_CARD_FULL;
+    }
     if (highest[3]) {
         struct walk in;
         if (!walk(w, highest + 1, &in, see_photo, &last)) return KZ_CARD_LOST;
@@ -405,7 +416,7 @@ enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *next)
     if (!highest[3] || last >= NUMBERS || full) {
         char text[] = "100_FUJI   ";
         uint32_t n = highest[0] ? highest[0] + 1 : 100, tens = n % 100;
-        if (n > 999) return KZ_CARD_FULL;
+        if (foreign_limit || n > 999) return KZ_CARD_FULL;
         if (last >= NUMBERS || w->last >= NUMBERS) last = 0;
         else if (!full) last = w->last;
         text[0] = (char)('0' + n / 100);

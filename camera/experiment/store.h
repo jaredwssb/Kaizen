@@ -152,12 +152,14 @@ static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
     uint32_t began = tick(c);
     for (unsigned tries = 1;; tries++) {
 #ifdef KZ_XE2_COLD
-        if (!CARD_IS_IN || !STORE->sectors || (write && count && (STORE->locked || CARD_IS_LOCKED))) return false;
+        if (!STORE->sectors || (write && count && (STORE->locked || CARD_IS_LOCKED))) return false;
 #endif
-        if (card_once(c, u, lba, count, ram, write)) return true;
-        if (!CARD_IS_IN || (!card_slower(c) && (tries >= TRIES || tick(c) - began >= LONG))) return false;
+        bool there = CARD_IS_IN;
+        if (there && card_once(c, u, lba, count, ram, write)) return true;
+        if (!(there && card_slower(c)) && (tries >= TRIES || tick(c) - began >= LONG)) return false;
         for (uint32_t failed = tick(c); tick(c) - failed < PAUSE;)
             if (u) ui_dial(u);
+        if (!CARD_IS_IN) return false;          /* not just a bounce */
     }
 }
 
@@ -274,6 +276,8 @@ static bool store_next(void)
         if (files == !kind || s->stored & 1u << kind) continue;     // 0 is the JPEG alone, 1 the DNG alone
         result = kz_write_file(&writer, n, kind ? "DNG" : "JPG", (const uint8_t *)(kind ? raw : jpeg), kind ? KZ_DNG_BYTES : bytes);
         if (result) break;
+        // A saved high number must not roll us into a new folder on every restart.
+        if (n < STORE->last) STORE->answered--;
         STORE->last = n;
         s->stored |= 1u << kind;
         TRACE(20)++;

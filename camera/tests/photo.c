@@ -139,6 +139,10 @@ int test_photo(void)
         assert(opened(file, (unsigned)(end - file)) && jpeg.width == W && jpeg.height == H && jpeg.across == 2 && jpeg.down == 1);
         memset(shown, 0, sizeof shown);
         assert(kz_jpeg_draw(&jpeg, 0, 0, 0, W, H, draw, NULL));
+        // A damaged table turns otherwise normal coefficients into impossible ones.
+        assert(opened(file, (unsigned)(end - file)));
+        for (unsigned i = 0; i < 64; i++) jpeg.table[jpeg.quant[0]][i] = 255;
+        assert(!kz_jpeg_draw(&jpeg, 0, 0, 0, W, H, draw, NULL));
         double error = 0;
         for (unsigned y = 0; y < H; y++)
             for (unsigned x = 0; x < W; x++) {

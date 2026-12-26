@@ -195,7 +195,8 @@ static bool cold_tables(struct clock *c)
 
 // Blocks 0x37a to 0x3ff change places to wear evenly. Beside its pages each has the number it
 // stands for, twice, with a bit that makes the ones in it even. Fuji's software keeps the whole of what the factory
-// measured in this camera there. If that is missing, there is a shorter one near the start.
+// measured in this camera there. If that is missing, there is a shorter one near the start. A number without a block
+// stands for an empty one, as in Fuji's software: the lists of bad pixels do not fill all of theirs.
 static uint32_t flash_number(uint32_t note)
 {
     uint32_t number[2] = { (note & 0xff) << 8 | (note >> 8 & 0xff), (note >> 8 & 0xff00) | note >> 24 };
@@ -228,8 +229,10 @@ static bool cold_factory(struct clock *c)
         bool ok = true;
         for (uint32_t at = 0; ok && at < bytes; at += FLASH_PAGE) {
             uint32_t n = at / FLASH_BLOCK, block = whole ? place[n] : SHORT + n;
-            ok = block && flash_page(c, block * FLASH_PAGES + at % FLASH_BLOCK / FLASH_PAGE, TO + at);
-            if (!at) ok &= block && mark[0] == 0x55 && mark[1] == 0xaa;
+            if (block) ok = flash_page(c, block * FLASH_PAGES + at % FLASH_BLOCK / FLASH_PAGE, TO + at);
+            else if (at < SHORT_BYTES) ok = false;      /* the shorter one has these */
+            else for (uint32_t i = 0; i < FLASH_PAGE; i += 4) REG(PAST_CACHE(TO + at + i)) = 0xffffffff;
+            if (!at) ok = ok && mark[0] == 0x55 && mark[1] == 0xaa;
         }
         if (!ok) continue;
         for (uint32_t at = bytes; at < BYTES; at += 4) REG(PAST_CACHE(TO + at)) = 0;

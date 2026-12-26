@@ -118,7 +118,11 @@ static bool tables(struct kz_jpeg *j, int length, bool quant)
         int id = byte(j);
         if (quant) {
             if (id < 0 || id > 3 || length < 65) return false;
-            for (unsigned i = 0; i < 64; i++) j->table[id][i] = (uint16_t)byte(j);
+            for (unsigned i = 0; i < 64; i++) {
+                int q = byte(j);
+                if (q <= 0) return false;
+                j->table[id][i] = (uint16_t)q;
+            }
             length -= 65;
         } else {
             uint8_t count[16];
@@ -261,7 +265,11 @@ static inline bool block(struct kz_jpeg *j, unsigned part, enum use use_as, uint
     if (size) j->before[part] += value(b.now << (all - size), size);
     use(j, &b, all);
     int first = j->before[part];
-    if (first < -2048 || first > 2047) return false;
+    // An 8-bit block has norm at most 8 * 128. Rounding to the nearest
+    // quantization step adds at most 128. Bound both passes of the integer
+    // transform and the quarter-size sums even with damaged entropy data.
+    enum { LIMIT = 8 * 128 + 128 };
+    if (first < -2048 || first > 2047 || first * quant[0] < -LIMIT || first * quant[0] > LIMIT) return false;
     if (use_as == FULL) {
         for (unsigned i = 0; i < 64; i++) out[i] = 0;
         out[0] = first * quant[0];
@@ -283,7 +291,7 @@ static inline bool block(struct kz_jpeg *j, unsigned part, enum use use_as, uint
         }
         use(j, &b, all);
         k += (e >> 9 & 31) - 1;
-        if (k > 63) return false;
+        if (k > 63 || v * quant[k] < -LIMIT || v * quant[k] > LIMIT) return false;
         if (use_as == FULL) out[zigzag[k]] = v * quant[k];
         else if (use_as == QUARTER && weight[k]) {
             unsigned at = zigzag[k];

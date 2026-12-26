@@ -5,6 +5,8 @@
 
 enum { STILL_LINES = 3374, STILL_CLOCKS = 700, PIXEL_KHZ = 33000,
        MODE_COUNT = 90, STILL_MODE = 0x0c, STILL_RECEIVER = 2,
+       // The second curtain can take one short frame before the full readout. Allow another for latency.
+       MECHANICAL_WAIT_MS = (STILL_LINES + 2 * SHUTTER_LINES) * SHUTTER_CLOCKS / PIXEL_KHZ + 1,
        REST_200 = 2899, REST_STILL = 260 /* Fuji's gain at ISO 200 and its most: 4095 / rest */,
        BURST_LIVE_MS = FRAME_MS + 6 /* so that one live picture shows between two photos */ };
 /* The sensor's modes: 90 pairs of register and value, always the same registers. */
@@ -396,6 +398,7 @@ static enum still_failure still_begin(struct ui *u, struct exposure *e)
         if (STILL_TABLE[2 * i] != LIVE_TABLE[2 * i]) return STILL_UNKNOWN;
     if (STILL_TABLE[0] || STILL_TABLE[1] != STILL_MODE || LIVE_TABLE[1] != 0xec ||
         STILL_TABLE[2 * MODE_COUNT - 2] != 0xff) return STILL_UNKNOWN;
+    if (shutter.broken && (u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T)) return STILL_SHUTTER;
     if (!still_exposure(u, e)) return STILL_UNKNOWN;
     const uint8_t *factory = factory_data();
     if (still.mechanical && (!factory || !SHUTTER_IS_OPEN || !SHUTTER_IS_HELD ||
@@ -424,7 +427,7 @@ static bool still_return(struct ui *u, struct exposure *e, uint32_t ms)
     if (shutter.flashing) shutter_flash(shutter.flash + FLASH_MS);
     for (uint32_t began = tick(u->clock); SHUTTER_IS_HELD && !SHUTTER_IS_OPEN && tick(u->clock) - began < 10;) {}
     motor_set(false, false);
-    if (!SHUTTER_IS_HELD && !SHUTTER_IS_OPEN) shutter_move(true, ms);
+    if (!SHUTTER_IS_HELD && !SHUTTER_IS_OPEN) shutter_move(true, tick(u->clock));
     else {
         shutter.broken |= !SHUTTER_IS_OPEN;
         PIN_SET(3, 7, 0);
@@ -578,7 +581,8 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         }
         if (ms - still.pressed < delay) return true;
         if (finder_moves() || lens_busy() || !exposure_settled(e, ms)) {
-            if (ms - still.pressed - delay < 3000) return true;
+            // A lens looks everywhere for the focus before it gives up. Nothing else takes that long.
+            if (ms - still.pressed - delay < (lens_busy() ? 10000u : 3000u)) return true;
             // Nothing has moved yet. Never restore an uninitialized still configuration.
             TRACE(21) = STILL_BUSY;
             still.state = STILL_READY;
@@ -587,20 +591,22 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         }
         still.captured = ms;
         // Without its shutter, the camera can still take the photos that do not need it.
-        still.mechanical = KZ_MAY >= MAY_SHUTTER &&
-                           ((!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T);
+        still.mechanical = KZ_MAY >= MAY_SHUTTER && !shutter.broken &&
+                           (!TRACE(19) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T);
         TRACE(21) = failed = still_begin(u, e);
-        if (failed == STILL_BUSY || failed == STILL_UNKNOWN) {
+        if (failed == STILL_BUSY || failed == STILL_UNKNOWN || failed == STILL_SHUTTER) {
             still.state = STILL_READY;      /* nothing has changed yet */
             still_notice(u, KZ_NOT_TAKEN);
             return true;
         }
         still.state = still.mechanical ? STILL_CLOSING : STILL_SETTLING;
-        if (still.mechanical && !failed) shutter_move(false, ms);
+        if (still.mechanical && !failed) shutter_move(false, tick(u->clock));
         break;
     case STILL_CLOSING:
         shutter_step(u->clock, ms);
-        if (shutter.motor != MOTOR_BRAKES || ms - shutter.since < SHUTTER_CALM_MS) return true;
+        // The brake transition can wait for the switch and stamp a later time than ms.
+        ms = tick(u->clock);
+        if ((shutter.motor != MOTOR_BRAKES && shutter.motor != MOTOR_OFF) || ms - shutter.since < SHUTTER_CALM_MS) return true;
         if (shutter.broken) {
             failed = STILL_SHUTTER;
             break;
@@ -652,7 +658,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
             shutter_flash(ms);
         }
         if (STILL_LAST == 0xffff) {
-            if (ms - still.since < (still.mechanical ? 150 : 3 * still.frame_ms)) return true;
+            if (ms - still.since < (still.mechanical ? MECHANICAL_WAIT_MS : 3 * still.frame_ms)) return true;
             failed = STILL_NO_FRAME;
         } else if (still.state == STILL_EARLY) {
             STILL_LAST = 0xffff;
@@ -696,6 +702,6 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
             still.state = STILL_RETURNING;
         }
     }
-    still.since = ms;
+    still.since = tick(u->clock);
     return true;
 }

@@ -1361,7 +1361,8 @@ def cold_burst():
         times, pictures = stills.burst(ms)
         apart = [b - a for a, b in zip(times, times[1:])]
         print(f"{kind}: {len(times)} photos in {ms / 1000:.1f} s, one every {sum(apart) / len(apart):.0f} ms, {pictures} live pictures", flush=True)
-        assert len(times) >= ms / 175 and max(apart) < 180 and pictures >= 2 * len(times) - 2, (times, pictures)
+        # Include the full brake settling time. The last shot can finish after release.
+        assert len(times) * 180 >= ms and max(apart) < 180 and pictures >= 2 * len(times) - 2, (times, pictures)
         stills.saved(len(times) * files)
         alike([camera.jpeg(n) for n in range(count + 1, count + len(times) + 1)])
         count += len(times)
@@ -2119,6 +2120,38 @@ def cold_crash():
         pass
     assert camera.b.failure and str(camera.b.failure["message"]).startswith("supply off:"), camera.b.failure
     check_card(camera.media.medium(), lost=None)
+
+    # The other core. Nobody develops any more, but the camera goes on, says so in About, and does not stay on forever.
+    camera = Cold()
+    stills = Stills(camera)
+    stills.hardware(1)
+    stills.taken()
+    camera.advance(300)
+    crash, at = kaizen.STATE + 0x80 + 17 * 4, camera.b.native.reg_read(1, '"Pc"')
+    kept = bytes(camera.b.read_memory(at, 4))
+    camera.b.write_memory(at, b"\0\0\0\xef")
+    while not camera.word(crash):
+        camera.b.run(5)
+    camera.b.write_memory(at, kept)
+    camera.advance(500)
+    assert not camera.field("crashes") and camera.live_frames(200) > 3
+    stills.taken()
+    camera.key(100)
+    for _ in range(3):
+        camera.key(400, 8)
+    camera.key(100)
+    camera.advance(300)
+    panel = bytes(camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4))
+    Image.frombytes("RGBA", (720, 480), panel, "raw", "ABGR").convert("RGB").save(OUT / "cold-crash-about.png")
+    start = camera.b.virtual_ticks
+    try:
+        camera.advance(200000)
+    except Exception:
+        if not camera.b.failure:
+            raise
+    seconds = (camera.b.virtual_ticks - start) / 12e6
+    print(f"Off {seconds:.0f} s after the last button with core 1 gone", flush=True)
+    assert camera.b.failure and str(camera.b.failure["message"]).startswith("supply off:") and 178 < seconds < 186
 
     # In the middle of a photo. The motor and the magnets go off, live view comes back, and so does the shutter.
     PORTS = 0xfff89000
@@ -2914,6 +2947,55 @@ def cold_swap():
     print("PASS  Card removal cancels both stages of erase and a held press cannot bypass the lock")
 
 
+def cold_contacts():
+    """The switch beside the card opens for a moment, as when something knocks on the camera. That is no other card. And
+    OK on "Erase all" again while it is at it."""
+    camera = Cold()
+    stills, shown = Stills(camera), Mounted(camera)
+
+    def bounce(ms):
+        while camera.media.state()["busy"]:     # the virtual card allows that only between two transfers
+            camera.b.run(400)
+        camera.media.board.native.card_contacts(camera.media.name, False, False)
+        end = camera.b.virtual_ticks + ms * 12000
+        while camera.b.virtual_ticks < end:
+            camera.b.run(4000)
+        camera.media.board.native.card_contacts(camera.media.name, True, False)
+
+    bounce(5)                               # with nothing to do
+    camera.advance(400)
+    camera.setup("both")
+    stills.taken()
+    for _ in range(12):                     # while the photo is stored
+        camera.advance(60)
+        bounce(4)
+    stills.saved(2)
+    camera.key(890, 6)
+    camera.screen(1, "cold-contacts")
+    bounce(5)
+    camera.advance(300)
+    assert camera.word(TRACE) == 1          # Review stays
+    camera.key(890, 6)
+    camera.advance(300)
+    # Out for longer than that.
+    bounce(40)
+    camera.advance(600)
+    stills.take(2, ("JPG", "DNG"))
+    check_card(camera.media.medium())
+
+    camera.setup("jpeg")
+    stills.hardware(1)                      # core 1 is busy with that until after both
+    stills.taken()
+    erase(camera)
+    erase(camera)
+    camera.advance(100)
+    assert shown.noticed() is None
+    stills.saved(1)
+    camera.advance(1500)
+    assert shown.noticed() is None and [name for name in camera.names() if name.endswith(("JPG", "DNG"))] in ([], ["DSCF0003.JPG"])
+    print("PASS  A contact that bounces costs no photo, and a second erase waits for the first")
+
+
 def cold_faults():
     """Inject stalled devices into a test image. Let the compiler locate the private state."""
     from build import link_arm
@@ -2923,12 +3005,12 @@ def cold_faults():
         source.write_text(f'#include "{Path(__file__).with_name("cold.c")}"\n' + """
             const uint32_t addresses[] = { 0x42abcdef, 0xfe12bcd1,
                 (uint32_t)&exposure.waiting, (uint32_t)&exposure.gain_at,
-                (uint32_t)&store_memory.used, (uint32_t)&clocks_memory };
+                (uint32_t)&store_memory.used, (uint32_t)&clocks_memory, (uint32_t)&lens.is.scan, (uint32_t)&store_memory.last };
         """)
         data = link_arm(source, 0x398000)
         program.write_bytes(data)
         at = data.index(struct.pack("<II", 0x42abcdef, 0xfe12bcd1))
-        waiting, gain_at, used, lock = struct.unpack_from("<4I", data, at + 8)
+        waiting, gain_at, used, lock, scan, last = struct.unpack_from("<6I", data, at + 8)
         camera = Cold(program=program)
         camera.b.write_memory(gain_at, struct.pack("<I", 60000))
         camera.b.write_memory(waiting, bytes([1]))
@@ -2957,6 +3039,33 @@ def cold_faults():
         assert 3 <= power_off(camera) < 6
         assert not written(camera.b)
 
+        # A slow lens that finds nothing looks everywhere, and the photo waits for that.
+        camera = Cold(program=program, lens="prime")
+        lens, stills = Mounted(camera), Stills(camera)
+        camera.advance(900)
+        camera.b.session.set_position("focus_mode_selector", "S")
+        camera.b.set_scene_rgb(6, 4, bytes([128]) * 72)
+        camera.b.write_memory(scan, struct.pack("<i", 600))
+        camera.advance(600)
+        start = camera.b.virtual_ticks
+        stills.press()
+        camera.advance(9000, lambda: camera.word(TRACE + 84) or camera.word(TRACE + 80) == 1)
+        print(f"A photo {(camera.b.virtual_ticks - start) / 12000:.0f} ms after the press, with a slow lens", flush=True)
+        assert camera.b.virtual_ticks - start > 3500 * 12000 and not camera.word(TRACE + 84)
+        lens.check()
+
+        # A saved 9999 must not make a new folder on every start.
+        camera = Cold(program=program)
+        camera.b.write_memory(last, struct.pack("<I", 9999))
+        choose_drive(camera, 2)
+        camera.advance(500)
+        assert struct.unpack_from("<H", camera.media.medium().read("KAIZEN.SET"), 512 + 17)[0] == 9999
+        camera = Cold(camera)
+        Stills(camera).take(1, ("JPG",))
+        camera.advance(500)
+        camera = Cold(camera)
+        Stills(camera).take(2, ("JPG",))
+
         # A dead peer holding the clock lock cannot leave the magnets energized forever.
         camera = Cold(program=program)
         camera.b.write_memory(lock + 4, struct.pack("<I", 1))
@@ -2967,7 +3076,7 @@ def cold_faults():
             if not camera.b.failure:
                 raise
         assert camera.b.failure and camera.b.failure["message"].startswith("supply off:"), camera.b.failure
-    print("PASS  Stalled exposure, abandoned clock requests and shutdown with a busy card")
+    print("PASS  Stalled exposure, a slow lens, abandoned clock requests and shutdown with a busy card")
 
 
 def cold_safety():
@@ -2987,7 +3096,15 @@ def cold_safety():
     assert bytes(camera.b.read_memory(0x2068000 + 5 * 0x20000, 8)) == bytes(8)
     stills = Stills(camera)
     camera.speed("4")
+    watch(camera.b, (0xfff89040, 0xfff89044), (0xfff890c0, 0xfff890c4), (0xfff1038c, 0xfff10390))
     stills.press()
+    events = written(camera.b)
+    supply = next(t for t, a, v in events if a == 0xfff890c0 and v == 0x800080)
+    run = next(t for t, a, v in events if a == 0xfff89040 and v == 0x20002)
+    brake = next(t for t, a, v in events if a == 0xfff89040 and v == 0x40004)
+    opened = next(t for t, a, v in events if t > brake and a == 0xfff1038c and v == 0x10002)
+    # Allow one millisecond for the firmware's whole-ms clock.
+    assert run - supply >= 6 and opened - brake >= 11, (supply, run, brake, opened)
     assert not camera.word(TRACE + 88)
     camera.b.write_memory(TRACE + 84, struct.pack("<I", 5))  # previous write failed mid-exposure
     camera.advance(3000, lambda: camera.word(TRACE + 80) == 1)
@@ -3247,6 +3364,27 @@ def cold_broken():
         print(f"Without the {name}: off after {seconds:.1f} s, lamp green {not level & 4}, orange {not level & 1}", flush=True)
         assert (not level & 4, not level & 1) == lamp and seconds < 2
         assert camera.names() in (["FM_EXR2.BIN"], ["FM_EXR2.BIN", "KAIZEN.SET"]), camera.names()
+    # A crash on the way: the first word to the screen's panel. The lamp stays orange.
+    from build import link_arm
+
+    with TemporaryDirectory() as directory:
+        source, program, boards = Path(directory) / "crash.c", Path(directory) / "crash.bin", []
+        source.write_text(f'#include "{Path(__file__).with_name("cold.c")}"\nconst uint32_t sends[] = {{ 0x42abcdef, (uint32_t)&serial_send }};\n')
+        data = bytearray(link_arm(source, 0x398000))
+        at = struct.unpack_from("<I", data, data.index(struct.pack("<I", 0x42abcdef)) + 4)[0] - 0x398000
+        data[at:at + 4] = struct.pack("<I", 0xef000000)
+        program.write_bytes(data)
+        try:
+            Cold(program=program, watched=[(LAMP, LAMP + 4)], flash=lambda board: (boards.append(board), ([], []))[1])
+            raise AssertionError("It started")
+        except TimeoutError:
+            camera = Cold.__new__(Cold)
+            camera.b = boards[0]
+    assert camera.field("crashes") == 1 and camera.field("phase") == 1
+    seconds = power_off(camera)
+    lamp = [value for _, _, value in written(camera.b)]
+    print(f"After a crash: off after {seconds:.1f} s, lamp {[hex(value) for value in lamp]}", flush=True)
+    assert lamp[-3:] == [0x40004, 0x10000, 0xffff0000] and seconds < 1
     # The battery has gone during an exposure, so the shutter is closed: neither open nor held. The motor has to open it, with
     # the same steps as after a photo. The virtual shutter always starts open, and complains when the motor goes on from there.
     PORTS, boards = 0xfff89000, []
@@ -3301,8 +3439,8 @@ def cold_ram():
 
 def cold_flash():
     """Flash with bad blocks, and the factory's data the way a used camera has them: in one record of 33 blocks
-    that lie anywhere. The virtual camera has only its short copy."""
-    block, size = 0x20000, 0x420000
+    that lie anywhere. One that has always been empty has no block. The virtual camera has only its short copy."""
+    block, size, EMPTY = 0x20000, 0x420000, 12
     record = bytearray()
 
     def worn(board):
@@ -3310,6 +3448,7 @@ def cold_flash():
         record[:] = bytes(flash.read(7 * block, 0x42000)).ljust(size, b"\0")
         for n in range(3, 33):
             record[(n + 1) * block - 0x100:(n + 1) * block - 0xf0] = b"block %02d of 33  " % n
+        record[EMPTY * block:(EMPTY + 1) * block] = b"\xff" * block
         data, spare = [], []
 
         def note(number, good=True):
@@ -3326,14 +3465,15 @@ def cold_flash():
         put(bad, b"\xee" * block, 0x29 + 5, good=False)
         put(unfinished, b"\xdd" * block, 0x29 + 6, last=0x29 + 7)
         for n, place in enumerate(one for one in places if one not in (bad, unfinished)):
-            put(place, record[n * block:(n + 1) * block], 0x29 + n)
+            if n != EMPTY:
+                put(place, record[n * block:(n + 1) * block], 0x29 + n)
         # And one among the software, which goes on in the block after it.
         data.append((0x11 * block, bytes(flash.read(0x10 * block, 0x30 * block))))
         spare.append((0x10 * 64, note(0x7fff, good=False)))
         return data, spare
 
     camera = Cold(flash=worn)
-    assert bytes(camera.b.read_memory(0x2068000, size)) == record
+    assert bytes(camera.b.read_memory(0x2068000, size)) == record, "the short copy" if camera.word(0xbfd92c) else "nothing"
     assert not camera.field("trouble") and abs(camera.field("luma") - LUMA) < 5
     Stills(camera).take(1, ("JPG",))
     camera.jpeg(1)
@@ -3860,6 +4000,23 @@ def settings():
     assert tags[34855] == 100 << choice[1] and fresh.b.virtual_ticks - start > 2 * 12_000_000
     assert "DSCF0002.JPG" not in fresh.media.medium().tree() and fresh.kept() == (*choice, 1, 2)
     check_card(fresh.media.medium())
+    # The first Burst build and the older timer build both wrote 1. The
+    # reader must not guess, and changing Drive must leave the old slot intact.
+    old = bytearray(512)
+    struct.pack_into("<8sI5B", old, 0, b"KAIZEN 1", 7, 4, 3, 1, 2, 2)
+    checksum = 0x811c9dc5
+    for byte in old[:-4]:
+        checksum = ((checksum ^ byte) * 0x01000193) & 0xffffffff
+    struct.pack_into("<I", old, 508, checksum)
+    legacy = Camera(files={"KAIZEN.SET": bytes(512) + bytes(old)})
+    legacy.launch()
+    assert tuple(legacy.field(name) for name in ("committed", "iso_kept", "drive_kept")) == (4, 3, 0)
+    choose_drive(legacy, "burst")
+    records = legacy.media.medium().read("KAIZEN.SET")
+    assert records[512:] == old and records[:8] == b"KAIZEN 2" and records[12:17] == bytes((4, 3, 1, 2, 2))
+    upgraded = Camera(previous=legacy)
+    upgraded.launch()
+    assert upgraded.field("drive_kept") == DRIVES["burst"]
     print("PASS  Look, ISO, timer, files and brightness are on the card, survive the power switch and count for the next photo")
 
 
@@ -3992,6 +4149,8 @@ if __name__ == "__main__":
             cold_flash()
         elif mode == "cold-swap":
             cold_swap()
+        elif mode == "cold-contacts":
+            cold_contacts()
         elif mode == "cold-safety":
             cold_safety()
         elif mode == "cold-faults":

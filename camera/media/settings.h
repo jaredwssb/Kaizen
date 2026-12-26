@@ -19,7 +19,7 @@ static inline bool kz_same_settings(const struct kz_settings *a, const struct kz
     return kz_same_preferences(a->setup, b->setup);
 }
 // The count of the newest record that is whole. 0 if there is none, and then `s` stays as it is.
-// So does each choice that this Kaizen does not have.
+// So does each choice that this Kaizen does not have, except that an ambiguous or invalid version 1 drive becomes One.
 uint32_t kz_settings_read(const uint8_t *records, struct kz_settings *s);
 // Fills a record. Number `count` goes to place count % 2.
 void kz_settings_write(uint8_t *record, const struct kz_settings *s, uint32_t count);

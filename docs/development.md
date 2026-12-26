@@ -273,7 +273,7 @@ or removable media are involved. To run just the repeated capture test, use
 `look-range`, `metering`, `metering-scenes`, `light-changes`, `handoff`, `timers`,
 `settings`, `electronic`, `burst-low`, `burst-high`, `still`, `still-burst`,
 `still-shutter`, `still-shutter-slow`, `still-endless`, `still-review`, `still-jpeg`, `still-hardware-low`, `still-hardware-high`, `still-repair`, `still-long`, `still-press`, `still-leave`, `still-off`, `off`,
-`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-prepare`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom`, `cold-focus-steps`, `cold-long`, `cold-fast`, `cold-burst`, `cold-ram`, `cold-broken`, `cold-retry`, `cold-swap`, `cold-safety`, `cold-faults` and `cold-first`. Each starts with a fresh virtual board.
+`still-card`, `still-locked`, `still-failure`, `cold`, `cold-card`, `cold-crash`, `cold-flash`, `cold-balance`, `cold-power`, `cold-exfat`, `cold-erase`, `cold-prepare`, `cold-finder`, `cold-lens`, `cold-focus`, `cold-focus-zoom`, `cold-focus-steps`, `cold-long`, `cold-fast`, `cold-burst`, `cold-ram`, `cold-broken`, `cold-retry`, `cold-swap`, `cold-contacts`, `cold-safety`, `cold-faults` and `cold-first`. Each starts with a fresh virtual board.
 
 The [runner](../camera/experiment/session.py) starts stock recording mode,
 selects manual focus, enables release without a lens and loads an experimental
@@ -345,10 +345,11 @@ The file has two records of one sector each, written in turn, with a count and a
 whole record counts. If the power goes while one is written, the other one still has the choices from before.
 The first change makes the file. After that a change writes one sector and leaves the file system alone.
 
-New records use `KAIZEN 2`. In `KAIZEN 1`, the original timer codes 1 and 2 mean two and ten seconds.
-The first Burst build reused those codes for Burst and two seconds without changing the version. There is
-no way to distinguish those records. Kaizen keeps the original timer meanings to avoid surprise bursts.
-After upgrading from that build, check Drive in Q and select the desired setting again. Code 3 still means ten seconds.
+New records use `KAIZEN 2`. Two builds wrote different Drive choices under `KAIZEN 1`.
+Code 0 means One in both. Only the Burst build wrote code 3, for the ten-second timer.
+Codes 1 and 2 are ambiguous, so Kaizen selects One for either and keeps the other settings.
+The next settings change writes version 2 to the alternate sector. If that write is interrupted,
+the reader can still use the intact version 1 record. Host tests exercise both slots and all four codes.
 
 Core 1 looks for the file when Kaizen starts, and writes it when a choice is kept, before
 waiting photos. Without a file, the resident starts with Fuji's values. Standalone starts in single drive. A choice that a later
@@ -469,16 +470,17 @@ the boot ROM, the sensor's tables and the factory's data, which are different fo
 
 Flash has bad blocks, and Fuji moves its data around to spare them. The `cold-flash` test starts a camera with a bad block among the
 software and the factory's data in 33 blocks in any order, next to a bad and an unfinished one. The virtual camera itself has only
-the short copy of that data. If any of the 33 blocks is missing, the loader tries the short copy
-and clears the rest of the buffer. The standalone build also clears the drive selection before loading settings.
+the short copy of that data. One of the 33 without a block has always been empty and is read as such, as by Fuji's software. If one of
+the first three is missing, which the short copy has too, Kaizen takes that and clears the rest of the buffer. The standalone build also
+clears the drive selection before loading settings.
 
 `cold-safety` checks partial calibration, leftover drive state, a previous write error during another exposure,
 self-timer timestamps and shutdown with the shutter held. The error report can change on either core.
 Only the current capture's own result decides whether the frame goes to development.
 
 `cold-faults` uses a separate test image to stall an exposure update, interrupt a clock change and keep
-the SD host busy during shutdown. After three seconds waiting for capture readiness, the camera cancels
-the request. Shutdown skips the final SD command if the writer has kept the bus for three seconds.
+the SD host busy during shutdown. After three seconds waiting for capture readiness, or ten for a lens that still looks for the
+focus, the camera cancels the request. Shutdown skips the final SD command if the writer has kept the bus for three seconds.
 A crash releases the interrupted core's clock request. If the other core never releases its request,
 standalone Kaizen drops power without accessing the disputed clock. Pending writes can be lost.
 
@@ -487,9 +489,11 @@ and starts the next card, which gets the settings too. The shutter button leads 
 from every screen, and the same press takes the photo.
 
 `cold-swap` replaces a card during erase confirmation, after confirmation while the writer is busy, and
-during a half-press. The first observed removal cancels the selection and changes the card generation.
+during a half-press. Removal cancels the selection and changes the card generation.
 The writer checks the generation before erasing and after acquiring the bus for each transfer.
-Only insertion waits for the contacts to settle. A write also checks the physical lock before sending its command.
+A pending erase is canceled on the first sign of removal. Each write checks the physical lock.
+For ordinary transfers a card counts as removed after 20 ms without its contact, or at once if nobody had looked for that long, and as inserted after 200 ms
+with it. In `cold-contacts` the contact opens for 4 ms again and again. A transfer waits 50 ms for it, and no photo is lost.
 
 A card that offers 50 MHz gets it, and any other one 25, by the same questions as from Fuji's software and with the factory's
 strengths for the card's signals. The `cold-fast` test compares what both send to a card of each kind, and the clock they go on
@@ -752,8 +756,10 @@ The next one starts when a place in RAM is free and one live picture has shown, 
 scene stays visible and the light is measured again for each photo. B and T take one photo, and a self-timer and Burst are
 choices of the same row, so there is never both. A lost photo, a card that is gone and the power switch end the burst.
 
-A frame of 34 MB takes the sensor 25 ms, but until its JPEG is made it needs one of four
-places in RAM, or of eight where Kaizen started the camera. How long a burst goes on without a pause therefore depends on
+The emulator delivers a 34 MB frame in about 25 ms. With the motor and brake delays included,
+JPEG shots at 1/125 s start about 179 ms apart in the emulator. Real sensor readout and burst speed
+still need measurement. Until its JPEG is made each frame needs one of four places in RAM, or eight
+when Kaizen started the camera. How long a burst goes on without a pause therefore depends on
 core 1. It makes the picture with Fuji's hardware first and shrinks that for Review and the thumbnail, instead of
 developing them from the samples. In the emulator that takes 83 ms per photo, 477 before. When no place is
 free it stores the oldest photo at once, so a burst goes on at the speed of the card.
@@ -811,7 +817,9 @@ After Fn2 and the power switch, Kaizen finishes everything first. It [switches t
 
 The [card writer](../camera/media/write.c) knows FAT32 and [exFAT](#exfat). It takes the highest number in
 the highest numbered folder, or Fuji's last one if that is higher, and goes on from there. After 9999,
-or if that folder is not one of Fuji's, it makes a new one. It only ever adds: a file's data goes first, then its
+or if that folder belongs to another camera, it makes a new one. When numbering wraps, Kaizen
+saves the lower number so a restart can continue in the same folder. If another camera has folder 999,
+Kaizen can still use an existing Fuji folder with room. It only ever adds: a file's data goes first, then its
 clusters in both copies of the FAT, and its name last. Its host test pulls the card at 110
 different moments. No earlier photo was damaged and no broken one showed up; what may
 stay behind are clusters that belong to no file. A full card, a locked one and one that fails
@@ -860,10 +868,14 @@ one does. Then the motor opens the shutter again. The [motor and magnets](../cam
 
 - The motor runs until a contact says that the shutter is closed (18.8 ms in the emulator) or open (43.8 ms).
   Kaizen looks at the contact without a pause and brakes. After 80 ms it stops in any case, says "Photo not
-  taken" and uses the electronic shutter from then on.
+  taken" and uses the electronic shutter from then on. Bulb and Time require the mechanical shutter
+  and remain unavailable after a motor failure. The motor waits seven clock ticks after its supply comes on.
+  The first curtain waits twelve ticks after braking. Each tick is one millisecond.
 - Two timing outputs of the sensor's receiver let the curtains go, at a line and a clock of
   a sensor frame. Up to about 1/100 s both go in the same frame. For longer times the second
-  one goes some frames of 24.97 ms later. The frame after that reads the sensor.
+  one goes some frames of 24.97 ms later. The frame after that reads the sensor. At 33 MHz,
+  3374 lines of 1482 clocks take about 152 ms. The timeout includes two additional short frames
+  for the second curtain and transfer latency.
 - The factory measured the curtains of each camera. Kaizen takes the same four values as Fuji. The virtual
   camera's adjustment is zero, so the host test also calculates with that of a real X-E2S. If the
   data cannot be right, Kaizen takes no photo.

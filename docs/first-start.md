@@ -38,6 +38,7 @@ If it stays in one color for more than five seconds, the start ended there:
 
 - Orange: the factory's data was not found, so the screen stays dark.
 - Orange and green: the sensor's tables were not found, or the sensor did not start.
+- Either of them, and the camera goes off by itself after some seconds or at once with the power switch: Kaizen crashed there.
 
 Then the power switch should still work. If it does not, the camera hangs. The most likely reason is a device that was
 read without its clock, which stops the processor for good. If it hangs right after the green, look at `cold_rest` in
@@ -57,8 +58,8 @@ Each build may do one thing more than the one before it. Go on only when a step 
 
 In step 1 the shutter button says "Photo not taken". That is right.
 
-Check Drive in Q after upgrading from the first Burst build. It used the same settings version as the
-earlier timers. Kaizen reads ambiguous choices as timers. Select Burst again if needed.
+If you used an older build, check Drive in Q. Two versions saved different choices under the same
+codes. Kaizen resets those ambiguous choices to One. Select your preferred drive once to save it.
 
 Wait for the orange lamp to go out before changing cards. Removal cancels an erase selection and
 invalidates a queued erase. During a transfer, removal can still damage the file being written.
@@ -75,7 +76,7 @@ Setup, About ends with six numbers. A photo of that screen is the best report.
 | 1 | The step this build is for | 1 to 4 |
 | 2 | How far the start came: 1 factory data, 2 tables, 4 sensor, added up | 7 |
 | 3 | Milliseconds until the sensor ran | about 75 in the emulator |
-| 4 | Crashes, plus 100 times what is wrong with the [exposure](../camera/usb-dev/exposure.h) | 0 |
+| 4 | Crashes, plus 100 times what is wrong with the [exposure](../camera/usb-dev/exposure.h). 50 is a crash of the other core, which develops and stores | 0 |
 | 5 | Why the last photo failed: `enum still_failure` in [develop.h](../camera/experiment/develop.h) | 0 |
 | 6 | Why the lens failed: `lens_fails` in [lens.h](../camera/experiment/lens.h). An adapter gives 4 | 0 or 4 |
 

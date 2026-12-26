@@ -30,7 +30,7 @@ static bool nobody_there(const struct ui *u, uint32_t ms)
     static uint32_t since, last, steps, presses;
     static uint8_t speed;
     static int8_t compensation;
-    bool busy = ms - last > 50 || ui_buttons() || store_waits();        /* or a photo or a file came between */
+    bool busy = ms - last > 50 || ui_buttons();         /* or Review or a card came between */
     last = ms;
     if (busy || u->steps != steps || u->presses != presses || u->dials.speed != speed || u->dials.compensation != compensation) {
         steps = u->steps;
