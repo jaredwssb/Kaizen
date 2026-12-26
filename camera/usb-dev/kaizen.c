@@ -240,6 +240,9 @@ static void cold_step(struct ui *u), cold_watch(struct ui *u);
 static void finder_step(struct ui *u, struct exposure *e, uint32_t ms);
 static void lens_step(struct ui *u, struct exposure *e, uint32_t ms);
 static void cold_rest(const struct ui *u);
+#ifdef KZ_PRISM
+static void prism_step(struct ui *u, const struct exposure *e, uint32_t ms);
+#endif
 #endif
 
 __attribute__((used)) void kz_loop(void)
@@ -332,6 +335,9 @@ __attribute__((used)) void kz_loop(void)
         if (STATE->reason)
             return;
 #ifdef KZ_XE2_COLD
+#ifdef KZ_PRISM
+        if (STATE->ui) prism_step(&ui, &exposure, tick(&now));
+#endif
         cold_rest(&ui);
 #endif
     }

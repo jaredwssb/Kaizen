@@ -26,6 +26,9 @@ struct ui {
     uint8_t files;
     int8_t brightness;
     bool scan;
+#ifdef KZ_PRISM
+    bool prism_off;
+#endif
 #endif
     struct kz_strip strip;
     struct look_state look;
@@ -219,6 +222,12 @@ static void finder_dark(struct ui *u) { (void)u; }
 static void ui_control(struct ui *u, enum kz_control control)
 {
     uint32_t token;
+#ifdef KZ_PRISM
+    if (control == KZ_DIAL_PRESS && !u->opening && u->views.view == KZ_LIVE && u->menu.mode == KZ_SHOOTING) {
+        u->prism_off = !u->prism_off;
+        return;
+    }
+#endif
 #ifdef KZ_XE2_EMULATOR
     if (!u->opening && playback_key(u, control)) return;
 #endif

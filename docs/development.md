@@ -551,6 +551,26 @@ and 0.38 s with Fuji. The LCD's light is back after 0.26 and 0.37 s. The test al
 lets the eye come and go during Q, Setup, Review, the self-timer, a photo, twelve times in a row, after a crash and before the power switch.
 It needs the emulator from the submodule in `mod-source`, which has the eye sensor's input and the viewfinder's panel.
 
+### Manual focus experiment
+
+Run `make prism-run` with the same inputs as `make session-run`. This builds a separate
+`build/kaizen/session/prism.bin` and runs `cold-prism`. The ordinary builds and the three
+first-start images leave it out. The test saves LCD and EVF captures as `prism-*.png` in the session directory.
+
+In M the live picture has a 144 × 96 pixel rectangle centered on the image. Its black border is three
+pixels wide on both displays. Press the rear dial in live view to hide or restore it. Q, Setup and
+Review keep their usual controls. The EVF has more pixels, so the same rectangle covers less of the image.
+
+The [microprism](../camera/experiment/prism.h) samples the live image about 30 times a second.
+It measures how much of each local brightness change occurs in a single pixel step. As edges
+sharpen, triangular pieces of the image shift less. At alignment the interior becomes transparent.
+On softer subjects, sweep through focus and back so the camera can recognize the best recent reading.
+The overlay only reads the live picture and writes to the display layer. It needs no lens electronics.
+
+This is a visual cue. Texture, motion, noise and changes of subject can mislead the estimate.
+A blank subject provides no visible edges to align. The patch cannot tell which direction to turn
+the ring. The displacement and thresholds are experimental and have only been tested in emulation.
+
 ### An XF lens
 
 [`lens.h`](../camera/experiment/lens.h) gives a lens with contacts its supplies, asks it what it is and drives its iris and

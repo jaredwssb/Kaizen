@@ -9,6 +9,9 @@
 #include "lens.h"
 #include "cold_power.h"
 #include "cold_card.h"
+#ifdef KZ_PRISM
+#include "prism.h"
+#endif
 
 // The vectors of both cores are at 0, and take their targets from the eight words behind them.
 static void cold_vectors(void)

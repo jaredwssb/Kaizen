@@ -93,6 +93,7 @@ clean:
 	rm -rf build/kaizen
 
 help:
+	@echo "make prism-run        Test the manual-focus microprism on the emulated X-E2"
 	@echo "make session-run      X-E2 capture and Review with local 4.11 reference inputs"
 	@echo "make check            Host tests and target checks (default, offline)"
 	@echo "make test             Compile and run only the camera tests"
@@ -133,6 +134,14 @@ SESSION := $(OUT)/session
 SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness settings restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers electronic burst-low burst-high \
 	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-burst still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-long cold-burst cold-fast cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-prepare cold-finder cold-lens cold-focus cold-focus-zoom cold-focus-steps \
 	cold-first cold-ram cold-broken cold-retry cold-swap cold-contacts cold-safety cold-faults
+.PHONY: prism-run prism-build
+prism-build:
+	@mkdir -p $(SESSION)
+	$(PYTHON) camera/usb-dev/build.py --linked=0x398000 -DKZ_PRISM=1 camera/experiment/cold.c $(SESSION)/prism.bin
+
+prism-run: prism-build
+	cd "$(REFERENCE_ROOT)" && .venv/bin/python -B "$(CURDIR)/camera/experiment/session.py" cold-prism
+
 .PHONY: session-run session-build
 session-build:
 	@mkdir -p $(SESSION)

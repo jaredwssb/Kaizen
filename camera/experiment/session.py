@@ -2688,6 +2688,112 @@ def cold_lens():
     print("PASS  An XF lens works without Fuji's software: aperture by its ring or the light, and it is in the photos' tags")
 
 
+def cold_prism():
+    """An optional live overlay. Only the test knows the virtual subject's distance."""
+    import numpy as np
+
+    def patch(eye=False):
+        panel = camera.b.read_memory(camera.word(0xc7c1f4) & 0x3fffffff, 720 * 480 * 4)
+        top = 5 if eye else 192
+        return np.frombuffer(bytes(panel), dtype="<u4").reshape(480, 720)[top:top + 96, 288:432]
+
+    def capture(name, eye=False):
+        frame = np.asarray(camera.b.scanout(0 if eye else 1).rgb)
+        y, x = (341, 512) if eye else (240, 360)
+        area = frame[y - 48:y + 48, x - 72:x + 72]
+        border = np.ones((96, 144), dtype=bool)
+        border[3:-3, 3:-3] = False
+        assert not area[border].any() and (patch(eye)[border] == 255).all()
+        shift = camera.word(TRACE + 132)
+        assert ((patch(eye)[~border] & 255) == (255 if shift else 0)).all()
+        Image.fromarray(frame).save(OUT / f"prism-{name}.png")
+        return shift
+
+    def toggle():
+        camera.pin(10, 0)
+        camera.advance(80)
+        camera.pin(10, 1)
+        camera.advance(200)
+
+    program = OUT / "prism.bin"
+    camera = Cold(program=program, lens="prime")
+    lens = Mounted(camera)
+    camera.advance(900)
+    camera.b.session.set_position("focus_mode_selector", "S")
+    lens.scene(700)
+    lens.press()
+    lens.release()
+    assert not patch().any()
+    # AF can settle a few steps either side. Center the sweep on the actual ring position.
+    place = lens.place()
+    camera.b.session.set_position("focus_mode_selector", "M")
+    for eye, display in enumerate(("lcd", "evf")):
+        lens.native.set_proximity("control_bus0", 0x44, eye)
+        camera.advance(600)
+        shifts = []
+        for offset, tag in zip((-90, -30, 0, 30, 90), ("near", "approaching", "aligned", "beyond", "far")):
+            lens.scene(place + offset, 300)
+            shifts.append(capture(f"{display}-{tag}", eye))
+        print(display, "facet displacement in pixels", shifts, flush=True)
+        assert shifts[0] > shifts[1] > shifts[2] == 0 < shifts[3] < shifts[4]
+        assert camera.live_frames(400) >= 12
+        toggle()
+        assert not patch(eye).any()
+        toggle()
+        assert capture(display + "-back", eye) > 0
+        camera.quick_menu(0)
+        assert not patch(eye).any()
+        camera.key(650)
+        camera.advance(300)
+        assert capture(display + "-after-q", eye) > 0
+    lens.native.set_proximity("control_bus0", 0x44, 0)
+    camera.advance(600)
+    lens.scene(place, 300)
+    assert not capture("aligned")
+    lens.native.turn_lens_focus_ring("x_mount_lens", 30)
+    camera.advance(600)
+    assert capture("ring") > 0
+    lens.check()
+
+    # A visibly broken patch must not change the decoded pixels of either file.
+    camera.setup("both")
+    camera.advance(900)
+    assert capture("before-shot") > 0
+    stills = Stills(camera)
+    jpg, raw = stills.take(1, ("JPG", "DNG"))
+    toggle()
+    assert not patch().any()
+    other, negative = stills.take(2, ("JPG", "DNG"))
+    assert np.array_equal(developed(raw)[0], developed(negative)[0])
+    assert np.array_equal(np.asarray(Image.open(BytesIO(jpg))), np.asarray(Image.open(BytesIO(other))))
+    toggle()
+    camera.key(890, 6)
+    verify(camera.screen(1, "prism-review", 2), camera.jpeg(2))
+    camera.key(890, 6)
+    camera.advance(500)
+    capture("after-review")
+    assert not camera.field("crashes")
+
+    # Soft detail may need a pass through focus before the peak is known.
+    photo = Image.open(ROOT / "apps/web/public/features/playback/img/iv4.webp").convert("RGB")
+    camera.b.set_scene_rgb(*photo.size, photo.tobytes(), white_luminance=24)
+    place = lens.place()
+    lens.scene(place + 200, 3400)
+    for offset in (-100, 0, 100):
+        lens.scene(place + offset, 350)
+    assert capture("soft-past") > 0
+    lens.scene(place, 350)
+    assert not capture("soft-return"), camera.word(TRACE + 128)
+
+    # No contacts or focus position available.
+    camera = Cold(program=program)
+    camera.advance(900)
+    capture("manual")
+    toggle()
+    assert not patch().any() and not camera.field("crashes")
+    print("PASS  Rectangular microprism on LCD and EVF, manual ring, menus and unaffected JPEG and DNG")
+
+
 def cold_focus(other=None):
     """Autofocus on the middle of the live picture with the shutter button, following at C, and the ring at M."""
     camera = Cold(lens=other or "prime")
@@ -4133,6 +4239,8 @@ if __name__ == "__main__":
             cold_finder()
         elif mode == "cold-lens":
             cold_lens()
+        elif mode == "cold-prism":
+            cold_prism()
         elif mode == "cold-focus":
             cold_focus()
         elif mode in ("cold-focus-zoom", "cold-focus-steps"):
