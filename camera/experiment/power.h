@@ -138,7 +138,7 @@ static void power_off(struct ui *u, struct exposure *e)
     LCD_LIGHT(0);
     BACKLIGHT = 0;
     shutter_rest();
-    card_take(c);                               /* core 1 ends what it is writing, and starts nothing new */
+    bool exclusive = card_take(c);             /* even on timeout, block new transfers until shutdown */
     finder_dark(u);
     for (uint32_t began = tick(c); !exposure_settled(e, tick(c)) && tick(c) - began < 20 + FRAME_MS;) {}
     bool live = still_may(u, e) && still_pause(), switched = !SWITCH_IS_ON;
@@ -161,7 +161,7 @@ static void power_off(struct ui *u, struct exposure *e)
 #ifdef KZ_XE2_COLD
     lens_leaves(u);
 #endif
-    if (STORE->sectors) card_move(c, 0, 0, 0, 0, true);     /* the card may still be busy inside */
+    if (exclusive && STORE->sectors) card_move(c, 0, 0, 0, 0, true);     /* the card may still be busy inside */
     PIN_DRIVE(11, 2, 1);
     serial_send(c, &shoe, (const uint16_t[]){ 1, 2 }, 2);
     PIN_DRIVE(11, 2, 0);

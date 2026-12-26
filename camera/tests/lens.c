@@ -127,6 +127,21 @@ static void searches(void)
         {100, 1800, 3000, 6000, 60, 40, false, 250000}, {-100, 3900, 5000, 30000, 300, 20, false, 4000}, {0, 700, 900, 5000, 30, 10, false, 1 << 28}, {0, 90, 150, 1000, 10, 10, false, 90000},
     };
     struct focus f;
+    // The motor can stop before the frame at the limit has arrived.
+    focus_begin(&f, 1500, 100, 1800, 3000);
+    f.go.now = false;
+    focus_picture(&f, 300, 100);
+    focus_picture(&f, 220, 200);
+    focus_rests(&f);
+    focus_picture(&f, 160, 400);
+    focus_picture(&f, 100, 800);
+    assert(f.state == FOCUS_NEARS && (f.end == 100 || f.past <= 100));
+    focus_begin(&f, 1500, 100, 1800, 3000);
+    f.go.now = false;
+    for (int i = 0; i < FOCUS_MOST; i++) focus_picture(&f, 1500 - i, 100 + i);
+    focus_rests(&f);
+    focus_picture(&f, 100, 300);
+    assert(f.go.now);
     for (unsigned i = 0; i < sizeof benches / sizeof *benches; i++) {
         const struct bench *b = benches + i;
         int most = 0, longest = 0, sum = 0, missed = 0, whole = b->last - b->first;

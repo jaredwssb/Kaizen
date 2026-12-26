@@ -125,7 +125,10 @@ static inline void focus_picture(struct focus *f, int at, uint32_t sharp)
         return;
     }
     if (f->state != FOCUS_LOOKS && f->state != FOCUS_CLOSELY) return;
-    if (f->count == FOCUS_MOST) return;
+    if (f->count == FOCUS_MOST) {
+        if (f->ends) focus_passed(f, true);
+        return;
+    }
     if (!f->count || sharp > f->sharp[f->best]) f->best = f->count;
     if (sharp > f->most) f->most = sharp;
     if (sharp < f->least) f->least = sharp;
@@ -143,10 +146,11 @@ static inline void focus_rests(struct focus *f)
     if (f->go.now) return;
     switch (f->state) {
     case FOCUS_LOOKS:
-        if (f->count > 1) focus_passed(f, true);
-        else f->ends = 2;                               // it was near the end already
+    case FOCUS_CLOSELY:
+        // Ready can precede the last picture by a frame. Include the endpoint
+        // even on a long scan, or the fine pass can stop short of it.
+        f->ends = 2;
         break;
-    case FOCUS_CLOSELY: f->ends = 2; break;
     case FOCUS_NEARS:
         focus_go(f, FOCUS_CLOSELY, f->past, f->scan / 4);
         f->most = 0;

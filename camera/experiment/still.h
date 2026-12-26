@@ -40,7 +40,8 @@ static struct {
     uint32_t next_ms, next_part, frame, frame_rest, carry;  /* a frame in counts of the clock, and 33000ths of one */
     bool begun /* live view is not what it was */, crashed /* since then */, mechanical, dozes /* the sensor */, ends, let_go /* the button, since the shutter opened */;
     uint32_t input[INPUTS], reader[READERS], receiver /* its clock */, pictures /* that ran */;
-    uint32_t pressed, since, frame_ms, lines, rest, on /* the switch */;
+    bool failed, stop_burst, battery_end;
+    uint32_t pressed, captured, since, frame_ms, lines, rest, on /* the switch */;
     unsigned slot, waiting /* stills not stored yet, as shown, or KZ_ERASING */;
     uint32_t up;                            /* when the button was last down */
     struct kz_dng photo;
@@ -468,7 +469,7 @@ static void still_open(struct clock *c, uint32_t ms)
     still_run();
     INPUT(0x388) = 0;
     still.frames = 0;
-    still.opened = ms;
+    still.captured = still.opened = ms;
     still.ends = still.let_go = still.dozes = false;
     shutter.flash = 0;
 }
@@ -503,7 +504,7 @@ static bool still_ends(const struct ui *u, uint32_t buttons, uint32_t ms)
     bool down = buttons & 8;
     if (!down) still.let_go = true;
     return (u->dials.speed == KZ_SPEED_B && u->menu.committed[KZ_DRIVE] < KZ_IN_2_S ? !down : down && still.let_go) ||
-           ms - still.opened > 3600000 || still_off(ms);
+           still.battery_end || ms - still.opened > 3600000 || still_off(ms);
 }
 
 // Core 1 gets the frame. Live view is back, and the next still can follow.
@@ -534,6 +535,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
     if (STORE->notice) {
         still_notice(u, (enum kz_notice)STORE->notice);
         STORE->notice = 0;
+        still.stop_burst = true;
         still.goes_on = false;              /* the card takes no more */
     }
     for (unsigned i = 0; u->views.view == KZ_LIVE && i < SHOT_MOST; i++)
@@ -548,7 +550,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         if (!(buttons & 8)) still.held = still.goes_on = false;
         if (TRACE(19) == 2 || u->views.view != KZ_LIVE || u->menu.mode != KZ_SHOOTING || u->opening || !(buttons & 12))
             return false;
-        if (still_off(ms)) return true;
+        if (still_off(ms) || still.battery_end) return true;
         still.ours = true;
         still.up = ms;
         if (!(buttons & 8) || (still.held && !still.goes_on)) return true;
@@ -556,6 +558,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         // The next one of a burst waits for a place in RAM, and until the live picture has been seen again.
         if (still.goes_on && (slot < 0 || (int32_t)(ms - still.next) < 0)) return true;
         still.held = true;
+        still.stop_burst = still.failed = false;
         still.goes_on = false;
         still_notice(u, slot < 0 ? KZ_NOT_TAKEN : KZ_NO_NOTICE);
         if (slot < 0) return true;
@@ -569,11 +572,20 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
     if (!failed) switch (still.state) {
     case STILL_COUNTING:
         /* BACK stops the timer, and so does the power switch */
-        if (buttons & 0x40 || (ms - still.pressed < delay && still_off(ms))) {
+        if (buttons & 0x40 || still.battery_end || still_off(ms)) {
             still.state = STILL_READY;
             return true;
         }
-        if (ms - still.pressed < delay || finder_moves() || lens_busy() || !exposure_settled(e, ms)) return true;
+        if (ms - still.pressed < delay) return true;
+        if (finder_moves() || lens_busy() || !exposure_settled(e, ms)) {
+            if (ms - still.pressed - delay < 3000) return true;
+            // Nothing has moved yet. Never restore an uninitialized still configuration.
+            TRACE(21) = STILL_BUSY;
+            still.state = STILL_READY;
+            still_notice(u, KZ_NOT_TAKEN);
+            return true;
+        }
+        still.captured = ms;
         // Without its shutter, the camera can still take the photos that do not need it.
         still.mechanical = KZ_MAY >= MAY_SHUTTER &&
                            ((!TRACE(19) && !shutter.broken) || u->dials.speed == KZ_SPEED_B || u->dials.speed == KZ_SPEED_T);
@@ -663,9 +675,9 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         still.seconds = 0;
         exposure_again(e, ms);
         TRACE(22) = ms - still.pressed;
-        if (!TRACE(21)) {
-            still_taken(u, still.pressed);
-            still.goes_on = u->menu.committed[KZ_DRIVE] == KZ_BURST && u->dials.speed != KZ_SPEED_B && u->dials.speed != KZ_SPEED_T;
+        if (!still.failed) {
+            still_taken(u, still.captured);
+            still.goes_on = !still.stop_burst && u->menu.committed[KZ_DRIVE] == KZ_BURST && u->dials.speed != KZ_SPEED_B && u->dials.speed != KZ_SPEED_T;
             still.next = ms + BURST_LIVE_MS;
         }
         still.state = STILL_READY;
@@ -676,6 +688,7 @@ static bool still_step(struct ui *u, struct exposure *e, uint32_t ms)
         return true;
     }
     if (failed) {
+        still.failed = true;
         TRACE(21) = failed;
         still_notice(u, KZ_NOT_TAKEN);
         if (still.state != STILL_RETURNING && still.state != STILL_READY) {

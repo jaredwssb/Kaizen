@@ -2,6 +2,8 @@
 // does it when nothing is left to develop or no place is left in RAM. Review reads the card on core 0 in between.
 #include "../media/calendar.h"
 #include "../media/write.h"
+#define CARD_IS_IN (!(PORT(12) >> 7 & 1))
+#define CARD_IS_LOCKED (PORT(12) >> 6 & 1)
 #define SD(o) REG(0xfff50000u + (o))
 #define SD16(o) (*(volatile uint16_t *)(0xfff50000u + (o)))
 // What Fuji found when it started the card: its address on the bus and its size, and then the
@@ -22,11 +24,13 @@ static struct store {
     uint32_t notice;                // enum kz_notice, for core 0
     uint8_t date[6];                // when Kaizen's clock was 0
     uint32_t asked, answered;       // to keep the settings, by core 0 and by core 1
+    uint32_t generation, erase_generation; // a removal invalidates outstanding operations
     uint32_t erase, erased;         // and to erase the card
     uint32_t recalled;              // RECALL_NOT_YET until core 1 has looked for them
     struct kz_settings settings;    // to keep, or as they were on the card
 } __attribute__((aligned(32))) store_memory;
 #define STORE ((volatile struct store *)((uint32_t)&store_memory | 0x40000000u))
+static uint32_t writer_generation;
 static struct kz_writer writer;     // core 1's
 
 // Core 1 gives way: what it does can wait, and nobody waits for it.
@@ -104,7 +108,7 @@ static bool card_once(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
     SD(0x38) = 0;
     SD(0x34) = 0x01ff000b;
     if (!count) status = card_ready(c) ? DONE : 0;
-    else if (!write || card_ready(c)) {
+    else if (!write || (card_ready(c) && CARD_IS_IN && !CARD_IS_LOCKED && !STORE->locked)) {
         SD(0) = ram | PAST_CACHE(0);
         SD(4) = count << 16 | 0x200;
         SD(8) = lba;
@@ -135,7 +139,6 @@ static bool card_once(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
     barrier();
     return ok;
 }
-#define CARD_IS_IN (!(PORT(12) >> 7 & 1))
 #ifdef KZ_XE2_COLD
 static bool card_slower(struct clock *c);       /* cold_card.h */
 #else                                           /* the clock is Fuji's */
@@ -147,12 +150,15 @@ static bool card_move(struct clock *c, struct ui *u, uint32_t lba, uint32_t coun
 {
     enum { TRIES = 4, PAUSE = 50, LONG = 1000 };
     uint32_t began = tick(c);
-    for (unsigned tries = 1; !card_once(c, u, lba, count, ram, write); tries++) {
+    for (unsigned tries = 1;; tries++) {
+#ifdef KZ_XE2_COLD
+        if (!CARD_IS_IN || !STORE->sectors || (write && count && (STORE->locked || CARD_IS_LOCKED))) return false;
+#endif
+        if (card_once(c, u, lba, count, ram, write)) return true;
         if (!CARD_IS_IN || (!card_slower(c) && (tries >= TRIES || tick(c) - began >= LONG))) return false;
         for (uint32_t failed = tick(c); tick(c) - failed < PAUSE;)
             if (u) ui_dial(u);
     }
-    return true;
 }
 
 // The writer's window is in core 1's cache, the photos are not. Only they are left unfinished.
@@ -166,7 +172,8 @@ static bool store_run(struct clock *c, uint32_t sector, uint32_t count, uint32_t
         if (photo && STORE->leave) return false;
         card_use();
         STORE->changed |= write;
-        bool ok = card_move(c, 0, sector, some, ram, write);
+        // Check after acquiring the bus. A replacement can have the same geometry.
+        bool ok = STORE->generation == writer_generation && card_move(c, 0, sector, some, ram, write);
         STORE->used = 0;
         barrier();
         if (!ok) return false;
@@ -181,6 +188,8 @@ static bool store_write(void *c, uint32_t sector, uint32_t count, const uint8_t 
 
 static void store_open(struct clock *c, volatile const uint8_t *date)
 {
+    writer_generation = STORE->generation;
+    barrier();
     writer.read = store_read;
     writer.write = store_write;
     writer.device = c;
@@ -212,9 +221,10 @@ static bool store_erase(void)
     uint32_t asked = STORE->erase;
     struct clock c = start_clock(SHOTS->per_ms);
     if (asked == STORE->erased || STORE->leave) return false;
+    barrier();
     STORE->storing = 1;
     store_open(&c, STORE->date);
-    if (STORE->locked || kz_erase(&writer)) STORE->notice = KZ_NOT_ERASED;
+    if (STORE->locked || STORE->erase_generation != writer_generation || kz_erase(&writer)) STORE->notice = KZ_NOT_ERASED;
     else STORE->answered--;                 // the last number goes into the settings
     STORE->last = writer.last;
     STORE->storing = 0;

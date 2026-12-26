@@ -47,8 +47,8 @@ static void power_watch(struct ui *u)
 {
     static uint32_t since;
     uint32_t ms = tick(u->clock);
-    bool off = battery_ends(u, ms);
-    off |= nobody_there(u, ms);
+    still.battery_end = battery_ends(u, ms);
+    bool off = nobody_there(u, ms) || still.battery_end;
     if (!off) since = ms;
-    else if (!store_waits() || ms - since > 60000) power_off(u, &exposure);
+    else if (still.state == STILL_READY && (!store_waits() || ms - since > 60000)) power_off(u, &exposure);
 }

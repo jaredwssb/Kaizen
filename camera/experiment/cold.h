@@ -228,7 +228,7 @@ static bool cold_factory(struct clock *c)
         bool ok = true;
         for (uint32_t at = 0; ok && at < bytes; at += FLASH_PAGE) {
             uint32_t n = at / FLASH_BLOCK, block = whole ? place[n] : SHORT + n;
-            if (block) ok = flash_page(c, block * FLASH_PAGES + at % FLASH_BLOCK / FLASH_PAGE, TO + at);
+            ok = block && flash_page(c, block * FLASH_PAGES + at % FLASH_BLOCK / FLASH_PAGE, TO + at);
             if (!at) ok &= block && mark[0] == 0x55 && mark[1] == 0xaa;
         }
         if (!ok) continue;

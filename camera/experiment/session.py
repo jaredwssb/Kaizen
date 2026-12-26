@@ -227,7 +227,7 @@ class Camera:
     def kept(self):
         """What the card has: look, ISO, timer, files and brightness of the newest record."""
         data = self.media.medium().read("KAIZEN.SET")
-        records = [data[at:at + 512] for at in (0, 512) if data[at:at + 8] == b"KAIZEN 1"]
+        records = [data[at:at + 512] for at in (0, 512) if data[at:at + 8] in (b"KAIZEN 1", b"KAIZEN 2")]
         return tuple(max(records, key=lambda r: struct.unpack_from("<I", r, 8))[12:17])
 
     def shutter(self, capture, hold_ms=150, timeout_ms=8000, half_ms=350):
@@ -2868,6 +2868,156 @@ def erase(camera, turn=1):
     assert not camera.word(TRACE)
 
 
+def cold_swap():
+    """A card change cancels the selection and the queued request, even with the shutter held."""
+    def replace(camera, locked=False):
+        camera.card(False, 150)
+        camera.b.native.card_insert(camera.media.name, exfat({"NOTES.TXT": b"keep"}), False, False)
+        camera.media = Exfat.for_board(camera.b)
+        camera.b.native.card_contacts(camera.media.name, True, locked)
+        camera.advance(600)
+
+    camera = Cold()
+    camera.key(100)
+    for _ in range(2):
+        camera.key(400, 8)
+    camera.dial(1)
+    camera.advance(200)
+    replace(camera)
+    camera.key(100)
+    camera.advance(2000)
+    assert "NOTES.TXT" in camera.names() and not camera.word(TRACE)
+
+    camera = Cold()
+    stills = Stills(camera)
+    stills.hardware(1)                       # keep the writer occupied until after the swap
+    stills.taken()
+    erase(camera)
+    replace(camera)
+    assert not camera.word(TRACE + 80)
+    stills.saved(1)
+    camera.advance(500)
+    assert "NOTES.TXT" in camera.names() and "DSCF0001.JPG" in camera.names()
+
+    camera = Cold()
+    camera.pin(2, 0)
+    camera.advance(100)
+    replace(camera, True)
+    before = camera.media.medium().revision
+    watch(camera.b, (0xfff5000c, 0xfff50010))
+    camera.pin(2, 1)
+    camera.advance(300)
+    Stills(camera).press()
+    camera.advance(4000, lambda: camera.word(TRACE + 84) == 5)
+    assert not any(value >> 24 & 63 in (24, 25) for _, _, value in written(camera.b))
+    assert camera.media.medium().revision == before and camera.names() == ["NOTES.TXT"]
+    print("PASS  Card removal cancels both stages of erase and a held press cannot bypass the lock")
+
+
+def cold_faults():
+    """Inject stalled devices into a test image. Let the compiler locate the private state."""
+    from build import link_arm
+
+    with TemporaryDirectory() as directory:
+        source, program = Path(directory) / "addresses.c", Path(directory) / "test.bin"
+        source.write_text(f'#include "{Path(__file__).with_name("cold.c")}"\n' + """
+            const uint32_t addresses[] = { 0x42abcdef, 0xfe12bcd1,
+                (uint32_t)&exposure.waiting, (uint32_t)&exposure.gain_at,
+                (uint32_t)&store_memory.used, (uint32_t)&clocks_memory };
+        """)
+        data = link_arm(source, 0x398000)
+        program.write_bytes(data)
+        at = data.index(struct.pack("<II", 0x42abcdef, 0xfe12bcd1))
+        waiting, gain_at, used, lock = struct.unpack_from("<4I", data, at + 8)
+        camera = Cold(program=program)
+        camera.b.write_memory(gain_at, struct.pack("<I", 60000))
+        camera.b.write_memory(waiting, bytes([1]))
+        stills = Stills(camera)
+        stills.press()
+        camera.advance(3500)
+        assert camera.word(TRACE + 84) == 1 and not camera.word(TRACE + 88)
+        camera.b.write_memory(waiting, bytes([0]))
+        camera.advance(300)
+        stills.take(1, ("JPG",))
+
+        # A fault in the update abandons this core's request. The worker can still develop.
+        camera.b.write_memory(lock, struct.pack("<I", 1))
+        camera.crash()
+        camera.advance(100)
+        assert not camera.word(lock)
+        stills.taken()
+        camera.advance(3000, lambda: camera.word(TRACE + 80) == 2)
+        camera.advance(200)
+        assert camera.field("crashes") == 1 and not camera.word(TRACE + 84)
+        camera.jpeg(2)
+
+        # A stuck writer owns the SD host throughout shutdown. No concurrent status command.
+        camera.b.write_memory(used, struct.pack("<I", 1))
+        watch(camera.b, (0xfff5000c, 0xfff50010))
+        assert 3 <= power_off(camera) < 6
+        assert not written(camera.b)
+
+        # A dead peer holding the clock lock cannot leave the magnets energized forever.
+        camera = Cold(program=program)
+        camera.b.write_memory(lock + 4, struct.pack("<I", 1))
+        try:
+            Stills(camera).press()
+            camera.advance(1000)
+        except Exception:
+            if not camera.b.failure:
+                raise
+        assert camera.b.failure and camera.b.failure["message"].startswith("supply off:"), camera.b.failure
+    print("PASS  Stalled exposure, abandoned clock requests and shutdown with a busy card")
+
+
+def cold_safety():
+    """Startup leftovers, capture timestamps, overlapping failures and power with a held shutter."""
+    def partial(board):
+        block = 0x20000
+        first = bytes(board.native.nand_medium("nand").read(7 * block, block))
+        number = 0x29 << 1
+        number |= number.bit_count() & 1
+        note = (number.to_bytes(2, "big") * 2).ljust(64, bytes([255]))
+        board.write_memory(0xcbf114, struct.pack("<I", 1))
+        board.write_memory(0x2068000 + 5 * block, b"missing!")
+        return [(0x37a * block, first)], [(0x37a * 64 + i, note) for i in range(64)]
+
+    camera = Cold(flash=partial)
+    assert camera.word(TRACE + 124) >> 16 == 7 and camera.field("drive_kept") == 0
+    assert bytes(camera.b.read_memory(0x2068000 + 5 * 0x20000, 8)) == bytes(8)
+    stills = Stills(camera)
+    camera.speed("4")
+    stills.press()
+    assert not camera.word(TRACE + 88)
+    camera.b.write_memory(TRACE + 84, struct.pack("<I", 5))  # previous write failed mid-exposure
+    camera.advance(3000, lambda: camera.word(TRACE + 80) == 1)
+    stills.stored = 1
+    assert camera.word(TRACE + 84) == 5
+    choose_drive(camera, 10)
+    stills.press()
+    camera.advance(11000)
+    stills.saved(1)
+    choose_drive(camera, 0)
+    stills.take(3, ("JPG",))
+    times = [datetime.strptime(camera.jpeg(i).getexif().get_ifd(34665)[36867], "%Y:%m:%d %H:%M:%S") for i in (2, 3)]
+    assert 0 <= (times[1] - times[0]).total_seconds() < 6, times
+    camera.pin(2, 0)
+    camera.advance(150)
+    assert power_off(camera) < 2
+    camera = Cold()
+    camera.pin(2, 0)
+    samples = list(camera.b.session.adc_samples("adc"))
+    samples[5] = 500
+    camera.b.session.set_adc_samples("adc", samples)
+    try:
+        camera.advance(14000)
+    except Exception:
+        if not camera.b.failure:
+            raise
+    assert camera.b.failure and camera.b.failure["message"].startswith("supply off:")
+    print("PASS  Partial calibration, stale drive, overlapping failures, timer dates and held-button shutdown")
+
+
 def cold_erase():
     """The card is empty after two deliberate steps in Setup. It still starts Kaizen, and the numbers go on."""
     camera = Cold()
@@ -3101,7 +3251,7 @@ def cold_broken():
     # the same steps as after a photo. The virtual shutter always starts open, and complains when the motor goes on from there.
     PORTS, boards = 0xfff89000, []
     try:
-        Cold(contacts=((0, 6, 0), (0, 9, 0)), watched=[(PORTS + 0x40, PORTS + 0x44), (PORTS + 0xc0, PORTS + 0xc4)],
+        Cold(contacts=((0, 6, 0), (0, 9, 0), (0, 2, 0)), watched=[(PORTS + 0x40, PORTS + 0x44), (PORTS + 0xc0, PORTS + 0xc4)],
              flash=lambda board: (boards.append(board), ([], []))[1])
         raise AssertionError("The shutter stays closed")
     except Exception as error:
@@ -3484,10 +3634,12 @@ def by_mac(medium, files):
                 except OSError:                 # only a hole is left
                     break
                 end = os.lseek(image.fileno(), at, os.SEEK_HOLE)
-                image.seek(at)
-                for at in range(at, end, 1 << 20):
-                    after.write_sectors(at // 512, image.read(min(1 << 20, end - at)))
+                # Keep sparse-file seeks independent of Python's buffered read position.
+                for pos in range(at, end, 1 << 20):
+                    after.write_sectors(pos // 512, os.pread(image.fileno(), min(1 << 20, end - pos), pos))
                 at = end
+        for name, data in files.items():
+            assert bytes(after.read(name)) == data, f"Image import lost {name}"
         return after
 
 
@@ -3838,6 +3990,12 @@ if __name__ == "__main__":
             cold_erase()
         elif mode == "cold-flash":
             cold_flash()
+        elif mode == "cold-swap":
+            cold_swap()
+        elif mode == "cold-safety":
+            cold_safety()
+        elif mode == "cold-faults":
+            cold_faults()
         elif mode == "cold-broken":
             cold_broken()
         elif mode == "cold-ram":

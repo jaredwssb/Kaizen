@@ -15,19 +15,39 @@ static uint32_t core_here(void) { return (uint32_t)__builtin_frame_address(0) - 
 
 static struct clocks_lock { uint32_t wants[2], waits; } __attribute__((aligned(32))) clocks_memory;
 
+#define CLOCK_LOCK ((volatile struct clocks_lock *)PAST_CACHE((uint32_t)&clocks_memory))
+#ifdef KZ_XE2_COLD
+static void power_drop(void);
+#endif
+
+static void clocks_release(uint32_t core)
+{
+    barrier();
+    CLOCK_LOCK->wants[core] = 0;
+    barrier();
+}
+
 static void clocks_change(uint32_t at, uint32_t off, uint32_t on)
 {
-    volatile struct clocks_lock *lock = (volatile struct clocks_lock *)PAST_CACHE((uint32_t)&clocks_memory);
+    volatile struct clocks_lock *lock = CLOCK_LOCK;
     uint32_t core = core_here();
     lock->wants[core] = 1;
     barrier();
     lock->waits = core;
     barrier();
-    while (lock->wants[!core] && lock->waits == core) {}
+    // The protected operation is one register update. Bound even a wait with a dead
+    // timer. Never steal a live peer's lock or touch a device without its clock.
+    for (unsigned left = 100000; lock->wants[!core] && lock->waits == core; left--) {
+        if (left) continue;
+        clocks_release(core);
+#ifdef KZ_XE2_COLD
+        power_drop();          // no clock or bus lock needed, all pins go passive
+#else
+        __builtin_trap();      // the resident's exception path returns control to Fuji
+#endif
+    }
     CLOCKS(at) = (CLOCKS(at) & ~off) | on;
-    barrier();
-    lock->wants[core] = 0;
-    barrier();
+    clocks_release(core);
 }
 static void clocks_on(uint32_t at, uint32_t bits) { clocks_change(at, 0, bits); }
 static void clocks_off(uint32_t at, uint32_t bits) { clocks_change(at, bits, 0); }

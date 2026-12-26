@@ -44,6 +44,7 @@ __attribute__((used)) void cold_main(void)
 {
     for (uint32_t *p = __bss_start; p < __bss_end; p++) *p = 0;
     for (uint32_t at = 0x390000; at < 0x398000; at += 4) REG(PAST_CACHE(at)) = 0;     /* what the host and core 1 look at */
+    clocks_release(1);                     /* uncached alias, before the first clock change */
     cold_vectors();
     cold_lines();
     STATE->per_ms = PER_MS;
@@ -72,14 +73,18 @@ __attribute__((used)) void cold_main(void)
     // Where the modules look for what Fuji's software leaves them.
     FRAME_POINTER = OVERLAY;
     *(volatile uint8_t *)0x40cb6906u = 5;       /* brightness in the middle */
-    FUJI_ISO = FUJI_TIMER = REG(0x40cbf170u) = 0;
+    FUJI_ISO = FUJI_TIMER = FUJI_DRIVE = REG(0x40cbf170u) = 0;
     for (uint32_t at = OVERLAY; at < OVERLAY + SCREEN * 4; at += 4) REG(PAST_CACHE(at)) = 0;
     if (STORE->recalled == RECALL_DONE) kept_look = STORE->settings.choice[KZ_LOOK];
     STATE->ui = ui_start(&ui, &now, kept_look);
     if (STATE->ui) settings_use(&ui);
     ui.views.erases = KZ_MAY >= MAY_LENS;
     // The battery can have gone during an exposure. The shutter is closed then, as at the end of each one.
-    if (KZ_MAY >= MAY_SHUTTER && !SHUTTER_IS_HELD && !SHUTTER_IS_OPEN) shutter_move(true, tick(&now));
+    if (KZ_MAY >= MAY_SHUTTER && !SHUTTER_IS_HELD && !SHUTTER_IS_OPEN) {
+        // Finish recovery before any UI, card or shutter input can delay the brake.
+        shutter_move(true, tick(&now));
+        while (shutter.motor != MOTOR_OFF) shutter_step(&now, tick(&now));
+    }
     exposure_start(&exposure);
     STATE->trouble = exposure.trouble;
     BACKLIGHT = backlight(&ui);

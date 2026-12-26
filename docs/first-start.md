@@ -57,6 +57,12 @@ Each build may do one thing more than the one before it. Go on only when a step 
 
 In step 1 the shutter button says "Photo not taken". That is right.
 
+Check Drive in Q after upgrading from the first Burst build. It used the same settings version as the
+earlier timers. Kaizen reads ambiguous choices as timers. Select Burst again if needed.
+
+Wait for the orange lamp to go out before changing cards. Removal cancels an erase selection and
+invalidates a queued erase. During a transfer, removal can still damage the file being written.
+
 If the battery goes during an exposure, the shutter stays closed and live view is black. Kaizen opens it at its next start
 from step 3 on. If it does not, one start of Fuji's software does.
 
@@ -70,7 +76,7 @@ Setup, About ends with six numbers. A photo of that screen is the best report.
 | 2 | How far the start came: 1 factory data, 2 tables, 4 sensor, added up | 7 |
 | 3 | Milliseconds until the sensor ran | about 75 in the emulator |
 | 4 | Crashes, plus 100 times what is wrong with the [exposure](../camera/usb-dev/exposure.h) | 0 |
-| 5 | Why the last photo failed: `enum still_failure` in [still.h](../camera/experiment/still.h) | 0 |
+| 5 | Why the last photo failed: `enum still_failure` in [develop.h](../camera/experiment/develop.h) | 0 |
 | 6 | Why the lens failed: `lens_fails` in [lens.h](../camera/experiment/lens.h). An adapter gives 4 | 0 or 4 |
 
 RAM has survived the power switch on this camera. After a start that failed, a start of Fuji's with the USB card may still

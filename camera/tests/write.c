@@ -147,6 +147,22 @@ static unsigned settings(void)
     struct kz_settings s = wish(4), seen;
     uint32_t n;
     unsigned cut = 0;
+    // Old cards used this byte for a self-timer. Check both record slots and a torn upgrade.
+    for (unsigned timer = 0; timer <= 3; timer++) {
+        uint8_t records[2 * KZ_RECORD] = { 0 }, *old = records + KZ_RECORD;
+        memcpy(old, "KAIZEN 1", 8);
+        old[8] = 1;
+        old[14] = (uint8_t)timer;
+        uint32_t hash = 0x811c9dc5u;
+        for (unsigned i = 0; i < KZ_RECORD - 4; i++) hash = (hash ^ old[i]) * 0x01000193u;
+        set(old + KZ_RECORD - 4, 4, hash);
+        unsigned expected = timer == 0 ? KZ_ONE : timer == 1 ? KZ_IN_2_S : KZ_IN_10_S;
+        assert(kz_settings_read(records, &seen) == 1 && seen.choice[KZ_DRIVE] == expected);
+        kz_settings_write(records, &s, 2);
+        assert(kz_settings_read(records, &seen) == 2 && seen.choice[KZ_DRIVE] == KZ_BURST);
+        records[12] ^= 1;
+        assert(kz_settings_read(records, &seen) == 1 && seen.choice[KZ_DRIVE] == expected);
+    }
     format(false, 65000);
     start(0);
     assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1 }, { 2, 2 }, 0 }) && !writes);

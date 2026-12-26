@@ -15,7 +15,6 @@ static void cold_date(struct clock *c, volatile uint8_t *date)
     for (unsigned i = 0; i < 6; i++) date[i] = d[i];
 }
 
-#define CARD_IS_LOCKED (PORT(12) >> 6 & 1)       /* the slider on its side */
 static bool card_command(struct clock *c, uint32_t command, uint32_t argument)
 {
     uint32_t began = tick(c), status;
@@ -151,26 +150,35 @@ static void ui_live(struct ui *u)
 // Another card gets the settings too. Photo numbers go on, unless it has higher ones.
 static void card_watch(struct ui *u)
 {
-    static uint32_t steady;
+    static uint32_t absent;
     static bool gone;
     uint32_t ms = tick(u->clock);
-    if (CARD_IS_IN != gone) {
-        steady = ms;
-        return;
-    }
-    if (ms - steady < (gone ? 200 : 20)) return;        /* its contacts bounce */
-    if (!gone) {
-        gone = true;
-        STORE->sectors = 0;
-        STORE->locked = 1;
-    } else {
+    bool changed = false;
+    if (!CARD_IS_IN) {
+        absent = ms;
+        if (!gone) {
+            // Fail closed on the first sample. Only insertion is debounced.
+            STORE->locked = 1;
+            STORE->sectors = 0;
+            STORE->generation++;
+            barrier();
+            changed = gone = true;
+        }
+    } else if (!gone) return;
+    else if (ms - absent >= 200 && still.state == STILL_READY && !STORE->used) {
         bool taken = card_take(u->clock);
-        if (taken) gone = false;
-        if (taken && card_start(u->clock)) STORE->asked++;
+        if (taken) {
+            changed = true;
+            gone = false;
+            if (card_start(u->clock)) STORE->asked++;
+        }
         card_give();
-        if (!taken) return;
     }
-    if (u->views.view >= KZ_PHOTO && u->views.view <= KZ_DETAIL) ui_live(u);
+    if (u->views.erase || u->views.erase_now) {
+        u->views.erase = u->views.erase_now = false;
+        u->redraw = true;
+    }
+    if (changed && u->views.view >= KZ_PHOTO && u->views.view <= KZ_DETAIL) ui_live(u);
 }
 
 // What About says: what this build may do, how far the start came (7 is all the way) and its ms, crashes, and why the last
@@ -196,12 +204,20 @@ static void cold_step(struct ui *u)
     }
     if (u->views.erase_now) {
         u->views.erase_now = false;
-        STORE->erase++;
+        if (STORE->erase == STORE->erased && CARD_IS_IN && STORE->sectors) {
+            STORE->erase_generation = STORE->generation;
+            barrier();
+            STORE->erase++;
+        } else still_notice(u, KZ_NOT_ERASED);
         barrier();
     }
     if (u->views.view == KZ_SETUP) cold_reports(&u->views);
-    if (shutter.motor != MOTOR_OFF) shutter_step(u->clock, tick(u->clock));       /* from the start. Those of photos are over */
+}
+
+// Runs even with the button held. Never delay the curtains to initialize a new card.
+static void cold_watch(struct ui *u)
+{
     card_watch(u);
     power_watch(u);
-    if (TRACE(31) >> 16 == 7) lamp(false, store_waits());       /* or it still says where the start ended */
+    if (TRACE(31) >> 16 == 7) lamp(false, store_waits());
 }

@@ -236,7 +236,7 @@ static void picture_fresh(void)
 #endif
 
 #ifdef KZ_XE2_COLD
-static void cold_step(struct ui *u);
+static void cold_step(struct ui *u), cold_watch(struct ui *u);
 static void finder_step(struct ui *u, struct exposure *e, uint32_t ms);
 static void lens_step(struct ui *u, struct exposure *e, uint32_t ms);
 static void cold_rest(const struct ui *u);
@@ -258,6 +258,7 @@ __attribute__((used)) void kz_loop(void)
 #ifdef KZ_XE2_EMULATOR
         picture_seen(tick(&now));
 #ifdef KZ_XE2_COLD
+        if (STATE->ui) cold_watch(&ui);
         if (STATE->ui) finder_step(&ui, &exposure, tick(&now));
         if (STATE->ui) lens_step(&ui, &exposure, tick(&now));
         static uint32_t switched;                       /* without a screen it still has to work */
@@ -270,7 +271,7 @@ __attribute__((used)) void kz_loop(void)
         if (still_busy) ui.candidate = ui.held = ui_buttons() & 12;
         develop_service(STATE->per_ms);
         // No photo is left behind, unless the card takes more than a minute.
-        if (STATE->ui && !why && !still_busy && still_off(tick(&now)) && (!store_waits() || now.ms - still.on > 60000))
+        if (STATE->ui && !why && still.state == STILL_READY && still_off(tick(&now)) && (!store_waits() || now.ms - still.on > 60000))
             power_off(&ui, &exposure);
 #else
         const bool still_busy = false, unfinished = false;
@@ -342,7 +343,9 @@ __attribute__((used)) void kz_recover(void)
     uint8_t *out = LINK_OUT(&usb);
     STATE->crashes++;
 #ifdef KZ_XE2_COLD
-    if (STATE->crashes > 4 || (STATE->crashes > 3 && !ui.clock)) power_drop();       /* not even that went well */
+    clocks_release(0);                     /* the interrupted update will never resume */
+    // A crash during startup (including shutter recovery) cannot resume in the input loop.
+    if (STATE->phase != KZ_RUNNING || STATE->crashes > 4 || !ui.clock) power_drop();
     if (STATE->crashes > 3) {
         exposure.on = false;                            /* without a last clean of the sensor */
         power_off(&ui, &exposure);
