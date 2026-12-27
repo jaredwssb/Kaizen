@@ -520,10 +520,12 @@ static void still_taken(const struct ui *u, uint32_t ms)
     for (unsigned i = 0; i < 6; i++) s->date[i] = date[i];
     s->photo = still.photo;
     s->files = u->views.kept.files;
-    s->order = ++SHOTS->taken;
+    s->order = ++SHOTS->serial;
+    s->seed = ++SHOTS->taken;
+    s->queued = 0;
     s->repaired = s->preview = s->rows = s->coarse = s->bytes = s->number = s->stored = 0;
     barrier();
-    s->state = SHOT_TAKEN;
+    s->state = s->files != 1 && looks[s->photo.look].halation ? SHOT_STAGE : SHOT_TAKEN;
 }
 
 // True while the still has the buttons.

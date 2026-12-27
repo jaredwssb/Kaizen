@@ -381,6 +381,62 @@ static bool ex_holds(unsigned file, const uint8_t *data)
 }
 static bool read_one(void *device, uint32_t sector, uint8_t *to) { return read_run(device, sector, 1, to); }
 
+// Recreate the writer between each phase, including between the two final
+// files and after a failed unlink. Number rollover puts job two in another folder.
+static void queue_test(const uint8_t *data, bool ex, bool fragmented)
+{
+    enum { SIZE = 32 * KZ_SECTOR };
+    struct kz_pending p;
+    uint8_t copy[SIZE];
+    uint32_t n, stored;
+    if (ex) ex_format(true);
+    else format(true, 65000);
+    if (fragmented) {
+        for (unsigned c = 10; c < 150; c += 2) {
+            if (ex) ex_take(c);
+            else link_both(c, 0x0fffffff);
+        }
+    }
+    unsigned lost = ex ? ex_check() : check();
+    start(9998);
+    assert(!kz_stage_begin(&w, &n, SIZE + 5000) && n == 9999);
+    allowed = writes + 10;
+    assert(kz_write_file(&w, n, "KZQ", data, SIZE) == KZ_CARD_LOST);
+    start(9998);
+    assert(kz_pending_read(&w, &p, copy, SIZE) && !p.number);
+    assert(!kz_stage_begin(&w, &n, SIZE + 5000) && n == 9999 && !kz_write_file(&w, n, "KZQ", data, SIZE));
+    assert(!kz_stage_begin(&w, &n, SIZE + 5000) && n == 1 && !kz_write_file(&w, n, "KZQ", data + 512, SIZE));
+    start(0);
+    assert(!kz_pending_read(&w, &p, copy, SIZE - 512));
+    assert(kz_pending_read(&w, &p, copy, SIZE) && p.folder == 103 && p.number == 9999 && !memcmp(copy, data, SIZE));
+    assert(p.straight == (ex && !fragmented));
+    assert(kz_pending_open(&w, &p, &stored) && !stored);
+    allowed = writes + 1;
+    assert(kz_write_file(&w, p.number, "JPG", data, 5000) == KZ_CARD_LOST);
+    start(0);
+    assert(kz_pending_open(&w, &p, &stored) && !stored);
+    assert(!kz_write_file(&w, p.number, "JPG", data, 5000));
+    start(0);
+    assert(!kz_pending_finish(&w, &p, 3));
+    assert(kz_pending_open(&w, &p, &stored) && stored == 1);
+    assert(kz_pending_matches(&w, p.number, 0, data, 5000));
+    assert(!kz_pending_matches(&w, p.number, 0, data + 1, 5000));
+    assert(!kz_pending_matches(&w, p.number, 0, data, 4999));
+    assert(!kz_write_file(&w, p.number, "DNG", data, SIZE));
+    allowed = writes;
+    assert(!kz_pending_finish(&w, &p, 3));
+    start(0);
+    assert(kz_pending_read(&w, &p, copy, SIZE) && p.number == 9999 && !memcmp(copy, data, SIZE));
+    assert(kz_pending_open(&w, &p, &stored) && stored == 3);
+    assert(kz_pending_finish(&w, &p, 3) && !kz_pending_finish(&w, &p, 3));
+    assert(kz_pending_read(&w, &p, copy, SIZE) && p.folder == 104 && p.number == 1 && !memcmp(copy, data + 512, SIZE));
+    assert(kz_pending_open(&w, &p, &stored) && !stored);
+    assert(!kz_write_file(&w, p.number, "JPG", data, 5000) && kz_pending_finish(&w, &p, 1));
+    assert(kz_pending_read(&w, &p, copy, SIZE) && !p.number);
+    assert((ex ? ex_check() : check()) == lost && files == 3);
+    if (!ex) assert(at(card + (PART + 1) * 512 + 488, 4) == 65000 - (used - 4));
+}
+
 // Returns how many cards were pulled out.
 static unsigned ex_test(const uint8_t *data, uint32_t bytes)
 {
@@ -707,6 +763,9 @@ int test_write(void)
     assert(card);
     for (unsigned i = 0; i < BYTES; i++) data[i] = (uint8_t)(i * 2654435761u >> 24);
 
+    for (unsigned i = 0; i < 4; i++) queue_test(data, i & 1, i & 2);
+    puts("PASS  Pending photos on FAT32 and exFAT, interrupted writes, recovery and retirement (host)");
+
     // An empty card gets its folders. The number goes on from the last card's.
     format(false, 65000);
     start(41);
@@ -752,6 +811,14 @@ int test_write(void)
     start(1);
     assert(kz_write_begin(&w, &n) == KZ_WRITTEN && n == 2 && w.folder == 104);
     assert(kz_write_file(&w, n, "JPG", data, 5000) == KZ_WRITTEN && !check() && files == 101);
+
+    // The mosaic alone would fit, but it would leave no room to finish.
+    format(true, 0xffffffff);
+    for (uint32_t c = 6; c < CLUSTERS + 2 - 10; c++) link_both(c, 0x0fffffff);
+    start(0);
+    assert(!kz_stage_begin(&w, &n, 8192));
+    assert(kz_write_file(&w, n, "KZQ", data, 16384) == KZ_CARD_FULL && !writes);
+    assert(!kz_write_begin(&w, &n) && !kz_write_file(&w, n, "JPG", data, 8192));
 
     // A full card takes nothing and stays as it was.
     format(true, 0xffffffff);

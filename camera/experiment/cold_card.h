@@ -120,6 +120,7 @@ static bool card_start(struct clock *c)
     if (!sectors) return false;
     STORE->locked = KZ_MAY < MAY_STORE || CARD_IS_LOCKED;
     STORE->sectors = sectors;
+    STORE->scan = 1;
     barrier();
     return true;
 }

@@ -843,17 +843,32 @@ core 1. It makes the picture with Fuji's hardware first and shrinks that for Rev
 developing them from the samples. When two or more places are occupied, the worker gives the oldest
 ready photo priority for writing to the card. This frees space for the next exposure during a burst.
 
-When a look includes halation, core 0 signals capture activity to core 1. The JPEG worker
-checks every eight rows. It can pause with the next row, highlight history and partially
-processed picture in RAM while the shutter runs. Card writes and halation share this worker.
-Only a finished JPEG goes to the card. If Fuji takes control and can reuse the picture buffer,
-Kaizen rebuilds the interrupted hardware JPEG from its retained mosaic.
+For JPEG or JPEG plus DNG with halation, core 1 first saves a temporary
+`DSCFnnnn.KZQ` in the photo's own DCIM folder. It holds the original 4992 × 3300
+sensor mosaic and one sector with the capture settings, date, grain seed and look.
+The file reserves the photo number. As soon as the directory entry is on the card,
+capture can reuse the RAM slot. DNG alone and looks without halation use the direct path.
 
-Holding Burst gives capture priority through the short intervals between exposures. If all
-slots fill, the worker finishes a photo and writes it so another exposure can start. This
-can delay the ninth photo on a standalone boot or the fifth alongside Fuji. The delay depends
-on the scene. Run `make session-run SESSION_MODES=cold-halation` to check that an interruption
-preserves the entire JPEG byte for byte and that a held burst drains a full queue.
+When shooting and saving are idle, Kaizen loads one pending source and runs the usual
+native-resolution development and JPEG encoder. It can pause at eight-row boundaries
+for another burst. It removes the source only after all requested files have directory
+entries. Review can show a developed preview or a completed photo. A source still
+waiting on the card has no preview.
+
+At startup and after card insertion Kaizen searches Fuji folders in number order.
+An interrupted photo starts again from its mosaic. If a final file already exists,
+its size and first sector must match before Kaizen accepts it. An incompatible
+recipe or damaged header stops processing and leaves the source on the card.
+Finish the queue before changing the compiled looks. As with other card writes,
+power loss during allocation or cleanup can leave orphaned clusters.
+
+Each source costs 32,947,712 bytes. Sustaining one exposure every 179 ms requires
+about 184 MB/s of writes before filesystem overhead. Slower cards can still fill
+the RAM slots. Staging checks for space for the final files as well. If staging
+fails, the camera tries to develop and save the photo directly from RAM.
+
+Run `make session-run SESSION_MODES=cold-halation` to check byte-identical output
+after interruption and recovery of nine pending exposures after a simulated power loss.
 
 `cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
 switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji

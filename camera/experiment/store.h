@@ -1,5 +1,5 @@
 // X-E2 4.11 emulator only. Kaizen's photos go on the card without Fuji's software. Core 1
-// does it when nothing is left to develop or no place is left in RAM. Review reads the card on core 0 in between.
+// stages pending mosaics first, then develops and saves photos. Review reads the card on core 0 in between.
 #include "../media/calendar.h"
 #include "../media/write.h"
 #define CARD_IS_IN (!(PORT(12) >> 7 & 1))
@@ -20,6 +20,7 @@ static struct store {
     uint32_t wanted, used;          // the card: by core 0, by core 1
     uint32_t storing, leave;        // core 1 is at it. It has to stop where that does no harm
     uint32_t sectors, address, locked, last;
+    uint32_t scan;                  // check for pending photographs at the next idle interval
     uint32_t changed;               // since Fuji last looked
     uint32_t notice;                // enum kz_notice, for core 0
     uint8_t date[6];                // when Kaizen's clock was 0
@@ -227,7 +228,11 @@ static bool store_erase(void)
     STORE->storing = 1;
     store_open(&c, STORE->date);
     if (STORE->locked || STORE->erase_generation != writer_generation || kz_erase(&writer)) STORE->notice = KZ_NOT_ERASED;
-    else STORE->answered--;                 // the last number goes into the settings
+    else {
+        STORE->answered--;                 // the last number goes into the settings
+        STORE->scan = 0;
+        STORE->generation++;               // invalidate a source already loaded from this card
+    }
     STORE->last = writer.last;
     STORE->storing = 0;
     STORE->erased = asked;
@@ -249,6 +254,120 @@ static void store_recall(void)
     develop_flush();
 }
 
+// One sector in the unused preview area, immediately followed by the untouched
+// DMA mosaic. Version 1 uses the X-E2 little-endian ABI. Keep the selected
+// recipe too, so a changed look table cannot silently change an old photograph.
+enum { QUEUE_AT = KZ_DNG_RAW - KZ_SECTOR, QUEUE_BYTES = KZ_DNG_BYTES - QUEUE_AT };
+struct queue_header {
+    uint32_t magic, version, folder, number, seed, files;
+    uint8_t date[6];
+    struct kz_dng photo;
+    struct look recipe;
+    uint32_t check;
+};
+_Static_assert(sizeof(struct queue_header) <= KZ_SECTOR && QUEUE_BYTES % KZ_SECTOR == 0, "queue layout");
+static struct kz_pending pending;                 // only one source is developed at a time
+static uint32_t pending_generation;
+
+static uint32_t queue_check(const struct queue_header *h)
+{
+    uint32_t sum = 0;
+    const uint8_t *p = (const uint8_t *)h;
+    for (unsigned i = 0; i < __builtin_offsetof(struct queue_header, check); i++) sum = sum * 257 + p[i];
+    return sum;
+}
+
+static bool queue_valid(const struct queue_header *h)
+{
+    const struct kz_dng *p = &h->photo;
+    if (h->magic != 0x31515a4b || h->version != 1 || h->folder != pending.folder || h->number != pending.number ||
+        (h->files != 0 && h->files != 2) || h->check != queue_check(h) || p->look >= sizeof looks / sizeof *looks ||
+        p->stops >= LOOK_RANGES || p->frame >= KZ_FRAMES || !p->time[1] || !p->iso || p->lens.name[32] ||
+        !looks[p->look].halation) return false;
+    for (unsigned i = 0; i < sizeof h->recipe; i++)
+        if (((const uint8_t *)&h->recipe)[i] != ((const uint8_t *)&looks[p->look])[i]) return false;
+    return true;
+}
+
+static bool store_stage(void)
+{
+    int slot = shot_oldest(SHOT_STAGE);
+    if (slot < 0 || STORE->leave) return false;
+    volatile struct shot *s = &SHOTS->each[slot];
+    struct clock c = start_clock(SHOTS->per_ms);
+    STORE->storing = 1;
+    store_open(&c, s->date);
+    uint32_t n;
+    enum kz_written result = STORE->locked ? KZ_CARD_LOST : kz_stage_begin(&writer, &n, JPEG_STEP + (s->files == 2 ? KZ_DNG_BYTES : 0));
+    if (!result) {
+        uint32_t at = shot_raw(slot) + QUEUE_AT;
+        develop_flush();
+        struct queue_header *h = (struct queue_header *)PAST_CACHE(at);
+        for (unsigned i = 0; i < KZ_SECTOR; i++) ((uint8_t *)h)[i] = 0;
+        h->magic = 0x31515a4b;
+        h->version = 1;
+        h->folder = writer.folder;
+        h->number = n;
+        h->seed = s->seed;
+        h->files = s->files;
+        for (unsigned i = 0; i < 6; i++) h->date[i] = s->date[i];
+        h->photo = s->photo;
+        h->recipe = looks[h->photo.look];
+        h->check = queue_check(h);
+        barrier();
+        result = kz_write_file(&writer, n, "KZQ", (const uint8_t *)at, QUEUE_BYTES);
+    }
+    if (!result) {
+        if (n < STORE->last) STORE->answered--;
+        STORE->last = n;
+        STORE->scan = 1;
+        TRACE(37)++;
+        barrier();
+        s->state = SHOT_NONE;
+    } else if (!STORE->leave) {
+        // The card may still have room for just a JPEG. Keep the RAM source
+        // and try the normal path, with its usual error reporting.
+        s->state = SHOT_TAKEN;
+    }
+    STORE->storing = 0;
+    return true;
+}
+
+static bool store_load(void)
+{
+    int slot = shot_oldest(SHOT_LOADING);
+    if (slot < 0 || STORE->leave) return false;
+    volatile struct shot *s = &SHOTS->each[slot];
+    struct clock c = start_clock(SHOTS->per_ms);
+    STORE->storing = 1;
+    store_open(&c, STORE->date);
+    pending_generation = writer_generation;
+    uint32_t at = shot_raw(slot) + QUEUE_AT;
+    develop_flush();
+    bool ok = kz_pending_read(&writer, &pending, (uint8_t *)at, QUEUE_BYTES);
+    develop_flush();
+    const struct queue_header *h = (const struct queue_header *)PAST_CACHE(at);
+    if (ok && pending.number && queue_valid(h) && pending_generation == STORE->generation) {
+        s->photo = h->photo;
+        s->files = h->files;
+        s->seed = h->seed;
+        s->number = pending.number;
+        s->queued = 1;
+        for (unsigned i = 0; i < 6; i++) s->date[i] = h->date[i];
+        TRACE(38)++;
+        barrier();
+        s->state = SHOT_TAKEN;
+    } else {
+        if (!STORE->leave && pending_generation == STORE->generation) {
+            STORE->scan = 0;
+            if (pending.number) STORE->notice = KZ_NOT_SAVED;
+        }
+        s->state = SHOT_NONE;
+    }
+    STORE->storing = 0;
+    return true;
+}
+
 // The oldest still that is developed. False if there is none, or if it has to wait.
 static bool store_next(void)
 {
@@ -267,26 +386,43 @@ static bool store_next(void)
         for (uint32_t i = bytes; i & (KZ_SECTOR - 1) && i < JPEG_STEP; i++) *(volatile uint8_t *)PAST_CACHE(jpeg + i) = 0;
     }
     barrier();
-    enum kz_written result = STORE->locked ? KZ_CARD_LOST : kz_write_begin(&writer, &n);
+    enum kz_written result = KZ_CARD_LOST;
+    if (!STORE->locked && s->queued) {
+        uint32_t stored;
+        if (pending_generation == writer_generation && kz_pending_open(&writer, &pending, &stored)) {
+            n = pending.number;
+            s->stored = stored;
+            result = KZ_WRITTEN;
+        }
+    } else if (!STORE->locked) result = kz_write_begin(&writer, &n);
     if (!result) {
         if (s->stored) n = s->number;       // the other file of a pair
         s->number = n;
     }
     for (unsigned kind = 0; !result && kind < 2; kind++) {
-        if (files == !kind || s->stored & 1u << kind) continue;     // 0 is the JPEG alone, 1 the DNG alone
-        result = kz_write_file(&writer, n, kind ? "DNG" : "JPG", (const uint8_t *)(kind ? raw : jpeg), kind ? KZ_DNG_BYTES : bytes);
+        if (files == !kind) continue;     // 0 is the JPEG alone, 1 the DNG alone
+        uint32_t at = kind ? raw : jpeg, size = kind ? KZ_DNG_BYTES : bytes;
+        if (s->stored & 1u << kind) {
+            if (s->queued && !kz_pending_matches(&writer, n, kind, (const uint8_t *)PAST_CACHE(at), size)) result = KZ_CARD_LOST;
+            continue;
+        }
+        result = kz_write_file(&writer, n, kind ? "DNG" : "JPG", (const uint8_t *)at, size);
         if (result) break;
         // A saved high number must not roll us into a new folder on every restart.
-        if (n < STORE->last) STORE->answered--;
-        STORE->last = n;
+        if (!s->queued) {
+            if (n < STORE->last) STORE->answered--;
+            STORE->last = n;
+        }
         s->stored |= 1u << kind;
         TRACE(20)++;
     }
+    if (s->queued && !result && !kz_pending_finish(&writer, &pending, files == 2 ? 3 : 1)) result = KZ_CARD_LOST;
     if (result && STORE->leave) {           // later, from its beginning
         STORE->storing = 0;
         return false;
     }
     if (result) {
+        if (s->queued && pending_generation == writer_generation) STORE->scan = 0;
         TRACE(21) = STILL_CARD;
         STORE->notice = s->stored ? KZ_RAW_NOT_SAVED : KZ_NOT_SAVED;        // the JPEG goes first
     }
@@ -309,9 +445,10 @@ static void develop_work(void)
     }
     SHOTS->parked = 0;
     while (!SHOTS->stop) {
+        if (store_stage()) continue;
         if (shot_count() >= 2 && store_next()) continue;
         if (!SHOTS->parked && develop_next()) continue;
-        if (!store_erase() && !store_settings() && !store_next()) break;
+        if (!store_erase() && !store_settings() && !store_next() && !store_load()) break;
     }
     develop_flush();
 }
@@ -332,13 +469,19 @@ static void develop_begin(uint32_t per_ms, void (*work)(void))
 #endif
 }
 
-static void develop_service(uint32_t per_ms, bool shooting)
+static void develop_service(uint32_t per_ms, bool shooting, bool idle)
 {
     SHOTS->shooting = shooting;
-    if (develop_busy() || !store_waits()) return;
+    if (develop_busy()) return;
+    if (!store_waits()) {
+        if (shooting || !idle || !STORE->scan || STORE->locked || !STORE->sectors) return;
+        int slot = shot_free();
+        if (slot < 0) return;
+        SHOTS->each[slot] = (struct shot){ .order = ++SHOTS->serial, .state = SHOT_LOADING };
+    }
     // Let the second core sleep until capture ends or a card write needs it.
     if (shooting && SHOTS->parked && STORE->asked == STORE->answered &&
-        STORE->erase == STORE->erased && shot_oldest(SHOT_READY) < 0) return;
+        STORE->erase == STORE->erased && shot_oldest(SHOT_READY) < 0 && shot_oldest(SHOT_STAGE) < 0 && shot_oldest(SHOT_LOADING) < 0) return;
     develop_begin(per_ms, develop_work);
 }
 
@@ -424,6 +567,7 @@ static void store_meet(void)
     for (unsigned i = 0; i < 6; i++) STORE->date[i] = date[i];
     STORE->address = FUJI_CARD_ADDRESS;
     STORE->sectors = FUJI_CARD_SECTORS;
+    STORE->scan = 1;
     STORE->locked = !volume || REG(volume + VOLUME_TROUBLE) & 0x17;
     STORE->last = volume ? *(volatile uint16_t *)(volume + VOLUME_LAST) : 0;
     STORE->wanted = STORE->used = 0;

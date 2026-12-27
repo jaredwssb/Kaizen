@@ -33,7 +33,7 @@ struct kz_state {
 };
 #define STATE ((volatile struct kz_state *)0x40395000u)
 #define CRASH 0x40395080u
-#define STACK_TOP 0x3f0000
+#define STACK_TOP 0x3f8000  /* grows down from SENSOR_LIST, see the link check in build.py */
 #ifdef KZ_XE2_COLD
 enum { KZ_ALONE = 1 };              /* started by itself: nobody to give the camera back to, no USB */
 #else
@@ -276,10 +276,11 @@ __attribute__((used)) void kz_loop(void)
         // must not take what it saw then for a steady press of its own later.
         if (still_busy) ui.candidate = ui.held = ui_buttons() & 12;
         // The short live interval between burst frames still belongs to
-        // capture. With no free slot, finish the oldest photo so we can continue.
+        // capture. A pending card write can free a slot without running the filter.
         bool shooting = STATE->ui && !why && (still.state != STILL_READY ||
-                        (still.goes_on && !still.battery_end && SWITCH_IS_ON && shot_free() >= 0));
-        develop_service(STATE->per_ms, shooting);
+                        (still.goes_on && !still.battery_end && SWITCH_IS_ON &&
+                         (shot_free() >= 0 || shot_oldest(SHOT_STAGE) >= 0)));
+        develop_service(STATE->per_ms, shooting, STATE->ui && !why && SWITCH_IS_ON && !still.battery_end && ui.views.view == KZ_LIVE);
         // No photo is left behind, unless the card takes more than a minute.
         if (STATE->ui && !why && still.state == STILL_READY && still_off(tick(&now)) && (!store_waits() || now.ms - still.on > 60000))
             power_off(&ui, &exposure);

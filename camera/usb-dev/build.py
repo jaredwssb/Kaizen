@@ -47,7 +47,10 @@ def link_arm(source: Path, at: int | None = None, defines: tuple[str, ...] = ())
     lld = shutil.which('ld.lld') or mise / 'installs/conda-lld/latest/bin/ld.lld'
     with tempfile.TemporaryDirectory() as d:
         obj, script, out = Path(d) / 'a.o', Path(d) / 'a.ld', Path(d) / 'a.bin'
-        script.write_text(SCRIPT.format(at=at or 0x391000, check='' if at else NO_BSS))
+        check = '' if at else NO_BSS
+        if at == 0x398000:  # Reserve at least 16 KiB below STACK_TOP for core 0.
+            check = 'ASSERT(__bss_end <= 0x3f4000, "Kaizen data overlaps the main stack")'
+        script.write_text(SCRIPT.format(at=at or 0x391000, check=check))
         subprocess.run(['clang', '--target=armv7r-none-eabi', '-mcpu=cortex-r4', '-marm', '-mfloat-abi=soft', '-Os', '-fno-strict-aliasing',
                         '-std=c11', '-ffreestanding', '-fno-builtin', '-Wall', '-Werror', *defines, '-c', source, '-o', obj],
                        check=True)

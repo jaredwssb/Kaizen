@@ -91,22 +91,24 @@ static enum kz_written find_room(struct kz_writer *w, uint32_t wanted, unsigned 
 {
     uint32_t at = usable(w, w->from) ? w->from : 2;
     unsigned n = 0;
-    for (uint32_t looked = 2; looked <= w->volume.last && wanted; looked++) {
+    uint32_t spare = w->spare;
+    for (uint32_t looked = 2; looked <= w->volume.last && (wanted || spare); looked++) {
         const uint8_t *link = w->volume.ex ? map_at(w, at) : link_at(w, at);
         if (!link) return KZ_CARD_LOST;
         if (w->volume.ex ? !(*link >> (at - 2) % 8 & 1) : !(get(link, 4) & 0x0fffffffu)) {
-            if (n && w->runs[n - 1].first + w->runs[n - 1].count == at) w->runs[n - 1].count++;
+            if (!wanted) spare--;
+            else if (n && w->runs[n - 1].first + w->runs[n - 1].count == at) w->runs[n - 1].count++;
             else if (n == KZ_RUNS) return KZ_CARD_FULL;
             else {
                 w->runs[n].first = at;
                 w->runs[n++].count = 1;
             }
-            wanted--;
+            if (wanted) wanted--;
         }
         at = at == w->volume.last ? 2 : at + 1;
     }
     *count = n;
-    return wanted ? KZ_CARD_FULL : KZ_WRITTEN;
+    return wanted || spare ? KZ_CARD_FULL : KZ_WRITTEN;
 }
 // Makes one chain of them.
 static bool take_room(struct kz_writer *w, unsigned count)
@@ -161,10 +163,24 @@ static uint32_t first_of(const uint8_t *entry) { return get(entry + 20, 2) << 16
 
 // Reads a folder. `each` sees every entry in use. Remembers where a new one can go, or the folder's last cluster.
 struct walk {
+    struct kz_pending job;
+    unsigned pending;
     uint32_t sector, offset, tail;
     uint32_t end, room;             // exFAT: the sector where the folder ends, 0 if that is further on, and how many fit
 };
 typedef void (*see_entry)(const uint8_t *, uint32_t *);
+
+static bool same(const uint8_t *, const char *, unsigned);
+static uint32_t number(const uint8_t *, unsigned);
+static void pending_entry(struct walk *to, const uint8_t *e, uint32_t sector, unsigned offset, bool straight)
+{
+    if (e[11] & DIRECTORY || !same(e + 8, "KZQ", 3) || !same(e, "DSCF", 4)) return;
+    uint32_t n = number(e + 4, 4);
+    if (!n) return;
+    to->pending++;
+    if (!to->job.number || n < to->job.number)
+        to->job = (struct kz_pending){ 0, n, sector, offset, first_of(e), get(e + 28, 4), straight };
+}
 
 // The entries of a file stay within a sector, which the card writes as a whole or not at all.
 static bool walk_ex(struct kz_writer *w, const uint32_t *place, struct walk *to, see_entry each, uint32_t *found)
@@ -183,7 +199,12 @@ static bool walk_ex(struct kz_writer *w, const uint32_t *place, struct walk *to,
                 if (!end && !block[i]) end = s;
                 if (!end && block[i] & 0x80) {
                     free = 0;
-                    if (kz_ex_take(&set, block + i)) each(set.entry, found);
+                    if (kz_ex_take(&set, block + i)) {
+                        each(set.entry, found);
+                        if (i >= 64 && block[i - 64] == KZ_EX_FILE && block[i - 63] == 2 &&
+                            block[i - 32] == KZ_EX_PLACE && block[i] == KZ_EX_NAME)
+                            pending_entry(to, set.entry, s, i - 64, set.straight);
+                    }
                     continue;
                 }
                 if (!end) set.left = 0;
@@ -195,7 +216,7 @@ static bool walk_ex(struct kz_writer *w, const uint32_t *place, struct walk *to,
                     to->end = end;
                 }
             }
-            if (end && to->room > 1) return true;
+            if (end && to->room >= 3 + 2 * to->pending) return true;
         }
         if (left) {
             if (!--left) return true;
@@ -213,7 +234,7 @@ static bool walk_ex(struct kz_writer *w, const uint32_t *place, struct walk *to,
 static bool walk(struct kz_writer *w, const uint32_t *place, struct walk *to, see_entry each, uint32_t *found)
 {
     uint32_t cluster = place[0];
-    *to = (struct walk){ 0, 0, 0, 0, 0 };
+    *to = (struct walk){ 0 };
     if (w->volume.ex) return walk_ex(w, place, to, each, found);
     for (unsigned clusters = 0; clusters < 4096; clusters++) {      // or it goes round in a circle
         if (!usable(w, cluster)) return false;
@@ -227,7 +248,10 @@ static bool walk(struct kz_writer *w, const uint32_t *place, struct walk *to, se
                     to->offset = i;
                 }
                 if (!block[i]) return true;
-                if (block[i] != 0xe5 && !(block[i + 11] & LABEL)) each(block + i, found);
+                if (block[i] != 0xe5 && !(block[i + 11] & LABEL)) {
+                    each(block + i, found);
+                    pending_entry(to, block + i, s, i, false);
+                }
             }
         }
         to->tail = cluster;
@@ -370,6 +394,7 @@ static bool one_sector(void *writer, uint32_t sector, uint8_t *to)
 // The file system, and where exFAT has its map, which has to be in one piece.
 static bool mount(struct kz_writer *w)
 {
+    w->spare = 0;
     forget(w);
     if (!kz_mount(&w->volume, one_sector, w, w->sectors, w->block)) return false;
     if (!w->volume.ex) return true;
@@ -390,7 +415,7 @@ static bool mount(struct kz_writer *w)
     return true;
 }
 
-enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *next)
+static enum kz_written begin(struct kz_writer *w, uint32_t *next, unsigned room)
 {
     struct walk to;
     uint32_t photos[2] = { 0, 0 }, highest[4] = { 0, 0, 0, 0 }, last = 0;
@@ -411,7 +436,7 @@ enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *next)
         struct walk in;
         if (!walk(w, highest + 1, &in, see_photo, &last)) return KZ_CARD_LOST;
         if (w->last > last) last = w->last;
-        full = w->volume.ex && in.room < 2;             // a photo can have two files
+        full = w->volume.ex && in.room < room + 2 * in.pending;  // leave room for every pending pair
     }
     if (!highest[3] || last >= NUMBERS || full) {
         char text[] = "100_FUJI   ";
@@ -430,6 +455,15 @@ enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *next)
     w->place[1] = highest[2];
     *next = last + 1;
     return KZ_WRITTEN;
+}
+
+enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *next) { return begin(w, next, 2); }
+enum kz_written kz_stage_begin(struct kz_writer *w, uint32_t *next, uint32_t output_bytes)
+{
+    enum kz_written result = begin(w, next, 3);
+    // Allow for rounding of both files and for a directory extension on FAT32.
+    if (!result) w->spare = (output_bytes >> __builtin_ctz(w->volume.per_cluster * KZ_SECTOR)) + 3;
+    return result;
 }
 
 enum kz_written kz_write_file(struct kz_writer *w, uint32_t n, const char *extension, const uint8_t *data, uint32_t bytes)
@@ -458,6 +492,151 @@ enum kz_written kz_write_file(struct kz_writer *w, uint32_t n, const char *exten
     stamp(w, entry, first);
     store_le(entry + 28, 4, bytes);
     return enter(w, &to, entry);
+}
+
+// Search Fuji folders in DCF order, including older folders after number rollover.
+static void next_folder(const uint8_t *entry, uint32_t *found)
+{
+    uint32_t n = number(entry, 3);
+    if (!(entry[11] & DIRECTORY) || !same(entry + 3, "_FUJI   ", 8) ||
+        n <= found[0] || n >= found[1]) return;
+    found[1] = n;
+    found[2] = first_of(entry);
+    found[3] = get(entry + 28, 4);
+}
+
+static void outputs(const uint8_t *entry, uint32_t *found)
+{
+    if (entry[11] & DIRECTORY || !same(entry, "DSCF", 4) || number(entry + 4, 4) != found[0]) return;
+    unsigned kind = same(entry + 8, "JPG", 3) ? 0 : same(entry + 8, "DNG", 3) ? 1 : 2;
+    if (kind == 2) return;
+    found[1] |= 1u << kind;
+    found[2 + 2 * kind] = first_of(entry);
+    found[3 + 2 * kind] = get(entry + 28, 4);
+}
+
+// Validate the complete chain before reading or unlinking. Group adjacent clusters for DMA.
+static unsigned queue_runs(struct kz_writer *w, const struct kz_pending *p)
+{
+    unsigned runs = 0;
+    uint32_t size = w->volume.per_cluster * KZ_SECTOR, c = p->first;
+    for (uint32_t left = p->bytes; left; ) {
+        if (!usable(w, c)) return 0;
+        if (runs && w->runs[runs - 1].first + w->runs[runs - 1].count == c) w->runs[runs - 1].count++;
+        else {
+            if (runs == KZ_RUNS) return 0;
+            w->runs[runs].first = c;
+            w->runs[runs++].count = 1;
+        }
+        left = left > size ? left - size : 0;
+        if (p->straight) c++;
+        else {
+            const uint8_t *link = link_at(w, c);
+            if (!link) return 0;
+            c = get(link, 4) & (w->volume.ex ? 0xffffffffu : 0x0fffffffu);
+            if (!left && !ends(c)) return 0;
+        }
+    }
+    return runs;
+}
+
+bool kz_pending_read(struct kz_writer *w, struct kz_pending *p, uint8_t *data, uint32_t bytes)
+{
+    struct walk in;
+    uint32_t dcim[2] = { 0 }, folder[4] = { 99, 1000 };
+    *p = (struct kz_pending){ 0 };
+    if (!mount(w) || !walk(w, (uint32_t[2]){ w->volume.root, 0 }, &in, see_photos, dcim)) return false;
+    if (!dcim[0]) return true;
+    for (;;) {
+        if (!walk(w, dcim, &in, next_folder, folder)) return false;
+        if (folder[1] == 1000) return true;
+        uint32_t last = 0;
+        if (!walk(w, folder + 2, &in, see_photo, &last)) return false;
+        if (in.job.number) break;
+        folder[0] = folder[1];
+        folder[1] = 1000;
+    }
+    *p = in.job;
+    p->folder = folder[1];
+    if (!bytes || bytes % KZ_SECTOR || p->bytes != bytes) return false;
+    unsigned runs = queue_runs(w, p);
+    for (unsigned i = 0; i < runs; i++) {
+        uint32_t n = w->runs[i].count * w->volume.per_cluster;
+        if (n > bytes / KZ_SECTOR) n = bytes / KZ_SECTOR;
+        if (!w->read(w->device, sector_of(w, w->runs[i].first), n, data)) return false;
+        bytes -= n * KZ_SECTOR;
+        data += n * KZ_SECTOR;
+    }
+    return !bytes;
+}
+
+// Reopen the original folder after other captures used the writer. Restarting after
+// publication of one or both outputs must never make a second directory entry.
+bool kz_pending_open(struct kz_writer *w, const struct kz_pending *p, uint32_t *stored)
+{
+    struct walk in;
+    uint32_t dcim[2] = { 0 }, folder[4] = { p->folder - 1, p->folder + 1 }, files[6] = { p->number, 0 };
+    if (!mount(w) || !walk(w, (uint32_t[2]){ w->volume.root, 0 }, &in, see_photos, dcim) || !dcim[0] ||
+        !walk(w, dcim, &in, next_folder, folder) || folder[1] != p->folder ||
+        !walk(w, folder + 2, &in, outputs, files) || in.job.number != p->number ||
+        in.job.first != p->first || in.job.bytes != p->bytes || in.job.straight != p->straight ||
+        in.job.sector != p->sector || in.job.offset != p->offset) return false;
+    w->folder = p->folder;
+    w->place[0] = folder[2];
+    w->place[1] = folder[3];
+    *stored = files[1];
+    return true;
+}
+
+bool kz_pending_matches(struct kz_writer *w, uint32_t n, unsigned kind, const uint8_t *data, uint32_t bytes)
+{
+    struct walk in;
+    uint32_t files[6] = { n, 0 };
+    if (kind > 1 || bytes < KZ_SECTOR || !walk(w, w->place, &in, outputs, files)) return false;
+    uint32_t first = files[2 + 2 * kind];
+    if (!usable(w, first) || files[3 + 2 * kind] != bytes) return false;
+    uint32_t at = sector_of(w, first);
+    const uint8_t *header = look(w, at, at + 1);
+    return header && same(header, (const char *)data, KZ_SECTOR);
+}
+
+bool kz_pending_finish(struct kz_writer *w, const struct kz_pending *p, uint32_t required)
+{
+    uint32_t stored;
+    if (!kz_pending_open(w, p, &stored) || (stored & required) != required || !(required & 1)) return false;
+    unsigned runs = queue_runs(w, p);
+    if (!runs) return false;
+    uint8_t *block = look(w, p->sector, p->sector + 1);
+    if (!block) return false;
+    // Remove the name first. Even a power loss while returning clusters cannot
+    // leave a visible file pointing at space the next capture can reuse.
+    if (w->volume.ex) {
+        for (unsigned i = 0; i < KZ_EX_SET; i += ENTRY) block[p->offset + i] &= 0x7f;
+    } else block[p->offset] = 0xe5;
+    changed(w, p->sector);
+    if (!flush(w)) return false;
+    uint32_t freed = 0;
+    for (unsigned i = 0; i < runs; i++)
+        for (uint32_t j = 0; j < w->runs[i].count; j++) {
+            uint32_t c = w->runs[i].first + j;
+            if (w->volume.ex) {
+                uint8_t *map = map_at(w, c);
+                if (!map) return false;
+                *map &= (uint8_t)~(1u << (c - 2) % 8);
+                changed(w, map_sector(w, c));
+            } else if (!set_link(w, c, 0)) return false;
+            freed++;
+        }
+    if (!flush(w)) return false;
+    if (w->volume.info) {
+        uint8_t *info = look(w, w->volume.info, w->volume.info + 1);
+        if (!info) return false;
+        if (get(info, 4) == 0x41615252 && get(info + 484, 4) == 0x61417272 && get(info + 488, 4) != 0xffffffffu) {
+            store_le(info + 488, 4, get(info + 488, 4) + freed);
+            changed(w, w->volume.info);
+        }
+    }
+    return flush(w);
 }
 
 static const char settings_name[] = "KAIZEN  SET";

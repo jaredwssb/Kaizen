@@ -4,7 +4,7 @@
 #include "settings.h"
 
 // New photos on a FAT32 or exFAT card, next to those of Fuji's cameras: DCIM/100_FUJI/DSCF0001.JPG.
-// It only ever adds, but for Kaizen's own settings and kz_erase. A file's data goes first, then its place in both copies of the FAT, or in
+// It only ever adds, but for Kaizen's pending photos, settings and kz_erase. A file's data goes first, then its place in both copies of the FAT, or in
 // exFAT's map of what is taken, and its name last, so whatever stops it in between, no photo is damaged and no broken one appears.
 // On exFAT a folder never grows, because that would change the entry it has itself. The next photo gets a new folder.
 enum { KZ_RUNS = 1100 /* pieces of a file. A DNG has at most 1047 clusters of 32 KB */,
@@ -19,6 +19,7 @@ struct kz_writer {
     uint32_t last;                  // the number of the last photo, on whichever card: 1 to 9999, or 0
     uint8_t date[6];                // year from 2000, month, day, hour, minute, second
     struct kz_volume volume;
+    uint32_t spare;                 // clusters to leave free while staging a source
     uint32_t from;                  // the cluster to look for room from
     uint32_t folder, place[2];      // its number, where it starts, and its size if it does not need the FAT
     uint32_t map;                   // exFAT: a bit for each cluster
@@ -33,8 +34,21 @@ struct kz_writer {
 // Prepares the card for one more photo: looks at what is there, makes folders if it has to, and
 // says which number is next, 1 to 9999.
 enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *number);
+// Also leave space for the finished files while the temporary source still exists.
+enum kz_written kz_stage_begin(struct kz_writer *w, uint32_t *number, uint32_t output_bytes);
 // Adds DSCF and this number with an extension such as "JPG". The rest of the data's last sector is written too.
 enum kz_written kz_write_file(struct kz_writer *w, uint32_t number, const char *extension, const uint8_t *data, uint32_t bytes);
+// DSCFnnnn.KZQ holds a sector-aligned source until its final files exist.
+// A successful search with number zero means there is no work.
+struct kz_pending {
+    uint32_t folder, number, sector, offset, first, bytes;
+    bool straight;
+};
+bool kz_pending_read(struct kz_writer *w, struct kz_pending *p, uint8_t *data, uint32_t bytes);
+bool kz_pending_open(struct kz_writer *w, const struct kz_pending *p, uint32_t *stored);
+// Check a pre-existing output against the regenerated header before accepting it.
+bool kz_pending_matches(struct kz_writer *w, uint32_t number, unsigned kind, const uint8_t *data, uint32_t bytes);
+bool kz_pending_finish(struct kz_writer *w, const struct kz_pending *p, uint32_t required);
 // Settings in KAIZEN.SET in the card's root. The file stays in its place, so a change writes one sector of it and
 // nothing else. False if there are none to read, and then `s` stays as it is.
 bool kz_recall(struct kz_writer *w, struct kz_settings *s);

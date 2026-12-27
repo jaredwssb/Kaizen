@@ -1345,7 +1345,7 @@ def still_burst():
 
 
 def cold_halation():
-    """Interrupt an actual JPEG in the row filter, then fill and drain the burst queue."""
+    """Interrupt a JPEG, then lose power with more pending photographs than RAM slots."""
     def setup():
         camera = Cold()
         camera.advance(900)
@@ -1383,16 +1383,38 @@ def cold_halation():
     alike([camera.jpeg(n) for n in range(2, len(times) + 2)])
     print(f"Halation paused at row {min(paused)}, first JPEG byte-identical after {len(times)} more photos", flush=True)
 
-    # With eight frames waiting, a held shutter must let the worker free a slot.
-    times, _ = stills.burst(12000, lambda shots: len(shots) >= 9)
-    assert len(times) == 9 and max(b - a for a, b in zip(times, times[1:8])) < 180, times
-    assert times[8] - times[7] > 180 and camera.word(TRACE + 80) > stills.stored, times
+    # Drop all RAM while the first of nine new sources is being processed.
     first = stills.stored + 1
+    times, _ = stills.burst(12000, lambda shots: len(shots) >= 9)
+    assert len(times) == 9 and max(b - a for a, b in zip(times, times[1:])) < 180, times
+    assert camera.word(TRACE + 80) == stills.stored and camera.word(TRACE + 148) == stills.stored + len(times)
+    assert sorted(n for n in camera.names() if n.endswith(".KZQ")) == [
+        f"DSCF{i:04}.KZQ" for i in range(first, first + len(times))]
+    longest = max(b - a for a, b in zip(times, times[1:]))
+    print(f"Nine pending mosaics on card, longest burst interval {longest:.2f} ms", flush=True)
+    camera = Cold(previous=camera)
+    stills = Stills(camera)
     stills.saved(len(times), 60000)
-    assert stills.by_hardware() == stills.stored
+    assert camera.word(TRACE + 152) == len(times) and stills.by_hardware() == len(times)
+    assert not any(n.endswith(".KZQ") for n in camera.names())
     alike([camera.jpeg(n) for n in range(first, first + len(times))])
     check_card(camera.media.medium())
-    print("PASS  Halation yields to shooting, resumes exactly and drains a full queue")
+    del stills, camera
+
+    # Cut power after publication of the JPEG but before the DNG directory entry.
+    camera, stills = setup()
+    camera.setup("both")
+    stills.taken(60)
+    camera.advance(15000, lambda: camera.word(TRACE + 80) == 1)
+    assert "DSCF0001.KZQ" in camera.names() and "DSCF0001.DNG" not in camera.names()
+    jpg = stills.read(1, "JPG")
+    camera = Cold(previous=camera)
+    stills = Stills(camera)
+    stills.saved(1)
+    assert "DSCF0001.KZQ" not in camera.names() and stills.read(1, "JPG") == jpg
+    assert len(stills.read(1, "DNG")) == 0x146000 + 4992 * 3300 * 2
+    check_card(camera.media.medium())
+    print("PASS  Halation yields to shooting and recovers nine sources and an interrupted pair")
 
 
 def cold_burst():

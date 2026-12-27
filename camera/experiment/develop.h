@@ -1,7 +1,6 @@
-// X-E2 4.11 emulator only. Kaizen's stills wait in RAM until they are developed
-// and stored (see store.h). Core 1, which has nothing else to do while Fuji is paused, does that,
-// so live view and the buttons never wait and the next still can follow. Fuji's own
-// hardware makes the JPEG. Without it, or if it fails, core 1 works it out itself.
+// X-E2 4.11 emulator only. Core 1 develops stills from capture RAM or from
+// pending mosaics on the card (store.h). Fuji's hardware makes the JPEG.
+// Without it, or if it fails, core 1 works it out itself.
 #include "../media/photo.h"
 #include "../xe2/develop.h"
 #include "../xe2/processor.h"
@@ -33,9 +32,10 @@ _Static_assert(SHOT_STEP >= KZ_DNG_BYTES && SHOT_LINES + sizeof(struct sample_li
 _Static_assert((KZ_RAW_TOP + KZ_CROP_Y) % 6 == 0 && KZ_CROP_X % 6 == 0, "develop_cell() and develop_row() need that");
 
 enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD, STILL_SHUTTER, STILL_CRASH };
-enum shot_state { SHOT_NONE, SHOT_TAKEN, SHOT_READY, SHOT_STORED /* Review may still show it from here */ };
+enum shot_state { SHOT_NONE, SHOT_STAGE, SHOT_LOADING, SHOT_TAKEN, SHOT_READY, SHOT_STORED /* Review may still show it from here */ };
 struct shot {
-    uint32_t state, order;      // enum shot_state; from 1 up in the order they were taken
+    uint32_t state, order;      // enum shot_state and a unique sequence for each use of a slot
+    uint32_t seed, queued;      // original capture sequence and whether the mosaic came from the card
     uint32_t files;             // as in kz_preferences
     uint32_t repaired, preview, rows;   // done so far
     uint32_t coarse, bytes;     // the JPEG
@@ -46,7 +46,7 @@ struct shot {
 // Both cores use this past their caches. Whole cache lines, so that nothing else is in them.
 static struct shots {
     struct shot each[SHOT_MOST];
-    uint32_t stop, taken, per_ms;
+    uint32_t stop, taken, serial, per_ms;
     uint32_t shooting, parked, restart; // core 0 requests priority, core 1 yields, Fuji invalidates the frame
 } __attribute__((aligned(32))) shots_memory;
 #define SHOTS ((volatile struct shots *)((uint32_t)&shots_memory | 0x40000000u))
@@ -76,7 +76,7 @@ static int shot_oldest(enum shot_state state)
 static unsigned shot_count(void)
 {
     unsigned n = 0;
-    for (unsigned i = 0; i < SHOT_MOST; i++) n += SHOTS->each[i].state == SHOT_TAKEN || SHOTS->each[i].state == SHOT_READY;
+    for (unsigned i = 0; i < SHOT_MOST; i++) n += SHOTS->each[i].state != SHOT_NONE && SHOTS->each[i].state != SHOT_STORED;
     return n;
 }
 static int shot_free(void)
@@ -247,6 +247,7 @@ static bool develop_next(void)
     if (slot < 0) slot = shot_oldest(SHOT_TAKEN);
     if (slot < 0) return false;
     volatile struct shot *s = &SHOTS->each[slot];
+    if (s->queued && film_yield()) return false;
     struct kz_dng photo = s->photo;
     uint32_t raw = shot_raw(slot), file = shot_jpeg(slot);
     if (developer.order != s->order) {
@@ -289,7 +290,7 @@ static bool develop_next(void)
         if (!developer.next_row) {
             to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
                                &developer.encoder, lines->luma[0]);
-            uint32_t seed = s->order;
+            uint32_t seed = s->seed;
             for (unsigned i = 0; i < 6; i++) seed = seed * 257 + s->date[i];
             film_start(&lines->film, photo.iso, seed, strength);
         }
