@@ -582,7 +582,14 @@ The illuminated signs in [CineStill’s 800T examples](https://cinestillfilm.com
 guided the red fringe and softer outer glow. Both JPEG paths detect light at each native pixel
 before grain. Warm sources contribute more and bright receiving pixels get less spill. A narrow
 triangular filter gives the red rim. Four 32-pixel box filters per axis give distant lamps a
-rounded glow. Running sums skip columns outside the light’s reach. Zero strength skips both filters.
+rounded glow. Zero strength skips both filters.
+
+For each group of 32 columns, the worker tracks the last row that can contribute to the
+running sums. It merges overlapping halos and skips the gaps. In the packed path, Cortex-R4
+saturating byte subtraction checks both lumas at once. A 64 × 64 tile can be dropped as a source
+only if every pixel in it and its neighbors rejects spill. These checks preserve the original
+filter at native resolution, including the outermost tap of a light across a tile boundary.
+The [host test](../camera/tests/photo.c) compares the result with a full scan.
 
 The packed path smooths chroma in high-contrast JPEG units to reduce X-Trans color fringes.
 The software fallback smooths chroma across adjacent rows. Both preserve the original luma detail,

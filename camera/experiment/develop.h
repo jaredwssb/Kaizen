@@ -156,6 +156,7 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
         uint32_t *p = (uint32_t *)PROCESSOR_PICTURE + (y * PROCESSOR_PITCH + x) / 2;
         struct film *film = &((struct sample_lines *)SHOT_LINES)->film;
         film_chroma(p, PROCESSOR_PITCH / 2, f.w, f.h);
+        if (film->strength) film_protect(film, p, PROCESSOR_PITCH / 2, f.w, f.h);
         unsigned next = 0;
         for (unsigned i = 0; i < f.h; i++, p += PROCESSOR_PITCH / 2) {
             if (film->strength) {

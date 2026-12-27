@@ -108,6 +108,52 @@ static void in_grid(void)
     assert(!kz_decode(&decoder, &card, &large, screen));    // it has too few pixels
 }
 
+// Compare the skipped regions with a full scan at the same native resolution.
+// Include a partial last block, isolated lights, and a dark pixel in a white field.
+static void film_regions(void)
+{
+    enum { WIDTH = 624, HEIGHT = 480, PITCH_PAIRS = WIDTH / 2 };
+    static uint32_t image[HEIGHT * PITCH_PAIRS];
+    static struct film full, sparse;
+    film_start(&full, 400, 57, 100);
+    film_start(&sparse, 400, 57, 100);
+    for (unsigned y = 0; y < HEIGHT; y++)
+        for (unsigned i = 0; i < PITCH_PAIRS; i++) {
+            uint32_t p = y < 192 ? 0x8080ffffu : 0xa8808080u;
+            if (y == 64 && i == 128) p = 0x8080cfd0u;
+            if (y == 289 && (i == 15 || i == PITCH_PAIRS - 1)) p = 0x8080ffffu;
+            if (y == 452 && i == 140) p = 0xff808080u;
+            image[y * PITCH_PAIRS + i] = p;
+        }
+    film_protect(&sparse, image, PITCH_PAIRS, WIDTH, HEIGHT);
+    assert((sparse.shield[0][0] & 2) && !(sparse.shield[0][3] & 2));
+    for (unsigned i = 0; i < (WIDTH + FILM_BLOCK - 1) / FILM_BLOCK; i++) full.until[i] = HEIGHT;
+    unsigned next = 0;
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        for (; next < HEIGHT && next <= y + FILM_AHEAD; next++) {
+            const uint32_t *src = image + next * PITCH_PAIRS;
+            film_source(&sparse, next, WIDTH, src, NULL, NULL);
+            // Compute every emitter directly, bypassing both fast paths.
+            for (unsigned i = 0; i < WIDTH; i++) {
+                uint32_t pair = src[i / 2];
+                int cr = (int)(pair >> 24) - 128;
+                unsigned level = pair >> (8 * (i & 1)) & 255;
+                full.source[next % FILM_ROWS][i] = full.light[level + (cr > 0 ? cr : 0)];
+            }
+        }
+        film_line(&sparse, y, HEIGHT);
+        film_line(&full, y, HEIGHT);
+        if (y == 289) assert(sparse.runs == 2);
+        if (y == 370) assert(!sparse.runs);
+        uint32_t a[PITCH_PAIRS], b[PITCH_PAIRS];
+        memcpy(a, image + y * PITCH_PAIRS, sizeof a);
+        memcpy(b, a, sizeof b);
+        film_packed(&sparse, a, y, WIDTH);
+        film_packed(&full, b, y, WIDTH);
+        assert(!memcmp(a, b, sizeof a));
+    }
+}
+
 static void film_effects(void)
 {
     static struct film f;
@@ -195,6 +241,7 @@ static void film_effects(void)
 int test_photo(void)
 {
     film_effects();
+    film_regions();
     fitting();
     static struct kz_sites sites[36][3];
     static uint8_t curve[1024];

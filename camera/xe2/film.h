@@ -5,14 +5,19 @@
 #include "../media/pairs.h"
 
 // Scratch space belongs to the JPEG worker. The RAW mosaic and its preview stay intact.
-enum { FILM_RIM = 8, FILM_GLOW = 64, FILM_AHEAD = FILM_GLOW - 2, FILM_ROWS = 2 * FILM_GLOW + 1, FILM_PAIRS = 4096, FILM_RUN = 64 };
+enum { FILM_BLOCK = 32, FILM_COLS = KZ_PHOTO_W / FILM_BLOCK,
+       FILM_RIM = 8, FILM_GLOW = 64, FILM_AHEAD = FILM_GLOW - 2, FILM_ROWS = 2 * FILM_GLOW + 1,
+       FILM_PAIRS = 4096, FILM_RUN = 64 };
 struct film {
     uint32_t grain[2][FILM_PAIRS + FILM_RUN];
-    uint8_t source[FILM_ROWS][KZ_PHOTO_W];
+    _Alignas(4) uint8_t source[FILM_ROWS][KZ_PHOTO_W];
     struct film_tent {
         int32_t slope[KZ_PHOTO_W], sum[KZ_PHOTO_W + 2 * FILM_GLOW + 2];
     } rim, glow;
-    struct film_range { uint16_t first, end; } span[FILM_ROWS], active;
+    struct film_range { uint16_t first, end; } active, run[(FILM_COLS + 1) / 2];
+    uint16_t until[FILM_COLS], runs;  // first row after the last vertical tap
+    uint8_t shield[(KZ_PHOTO_H + 63) / 64][(KZ_PHOTO_W + 63) / 64];
+    uint8_t zero[KZ_PHOTO_W], light[384];
     int32_t third[KZ_PHOTO_W], second[KZ_PHOTO_W];
     uint16_t scatter[4096];
     uint32_t seed;
@@ -24,7 +29,10 @@ static inline uint32_t film_random(uint32_t state) { return state * 1664525u + 1
 // A failed hardware encode can restart the same exposure in software.
 static void film_reset(struct film *f)
 {
-    for (unsigned i = 0; i < FILM_ROWS; i++) f->span[i] = (struct film_range){KZ_PHOTO_W, 0};
+    for (unsigned i = 0; i < sizeof f->shield; i++) ((uint8_t *)f->shield)[i] = 0;
+    for (unsigned i = 0; i < FILM_COLS; i++) f->until[i] = 0;
+    for (unsigned i = 0; i < KZ_PHOTO_W; i++) f->zero[i] = 0;
+    f->runs = 0;
     for (unsigned i = 0; i < KZ_PHOTO_W; i++) f->third[i] = f->second[i] = 0;
     f->rim = (struct film_tent){0};
     f->glow = (struct film_tent){0};
@@ -68,6 +76,10 @@ static void film_start(struct film *f, unsigned iso, uint32_t seed, unsigned str
         for (unsigned i = 0; i < 4096; i++) {
             unsigned v = i < 192 ? 4 * i : i < 640 ? 576 + i : 1216 + (i - 640) / 12;
             f->scatter[i] = (v * strength + 8) >> 4;
+        }
+        for (int i = 0; i < 384; i++) {
+            int v = i - 168;
+            f->light[i] = v <= 0 ? 0 : v >= 80 ? 250 : (v * v * 5 + 64) >> 7;
         }
         film_reset(f);
     }
@@ -158,35 +170,98 @@ static void film_chroma(uint32_t *p, unsigned pitch, unsigned w, unsigned h)
     }
 }
 
-// Extract before blurring. Even a single hot pixel contributes, and a saturated
-// red lamp can emit through the red-sensitive layer at relatively low luma.
-static inline unsigned film_light(unsigned y, int cr)
+// Both lumas must be at least 208 to reject all reflected light.
+static inline uint32_t film_receiver(uint32_t pair)
 {
-    int v = (int)y + (cr > 0 ? cr : 0) - 168;
-    return v <= 0 ? 0 : v >= 80 ? 250 : (unsigned)(v * v * 5 + 64) >> 7;
+#ifdef __ARM_FEATURE_DSP
+    return __uqsub8(0xd0d0, pair);
+#else
+    return (pair & 255) < 208 || ((pair >> 8) & 255) < 208;
+#endif
 }
 
-static void film_source(struct film *f, unsigned y, unsigned w, const uint32_t *packed,
-                        const int16_t *l, const int16_t *r)
+// A whole bright tile can still light up its neighbors. Omit emitters only
+// when every pixel within the 62-pixel reach of the filter is protected.
+static void film_protect(struct film *f, const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
 {
-    struct film_range span = {KZ_PHOTO_W, 0};
+    unsigned rows = (h + 63) / 64, cols = (w + 63) / 64;
+    for (unsigned y = 0; y < rows; y++)
+        for (unsigned x = 0; x < cols; x++) {
+            unsigned end = (x + 1) * 32 < w / 2 ? (x + 1) * 32 : w / 2;
+            unsigned dark = 0;
+            for (unsigned j = y * 64; j < h && j < (y + 1) * 64 && !dark; j++) {
+                const uint32_t *q = p + j * pitch;
+                for (unsigned i = x * 32; i < end; i += 4) {
+                    dark |= film_receiver(q[i]) | film_receiver(q[i + 1]) |
+                            film_receiver(q[i + 2]) | film_receiver(q[i + 3]);
+                    if (dark) break;
+                }
+            }
+            f->shield[y][x] = !dark;
+        }
+    for (unsigned y = 0; y < rows; y++)
+        for (unsigned x = 0; x < cols; x++) {
+            unsigned all = 1;
+            for (unsigned j = y ? y - 1 : 0; j < rows && j <= y + 1; j++)
+                for (unsigned i = x ? x - 1 : 0; i < cols && i <= x + 1; i++)
+                    all &= f->shield[j][i];
+            f->shield[y][x] |= all << 1;
+        }
+}
+
+// If both Y values are at most 128 and Cr at most 168, even their
+// maximum combined warmth is below the light table's first nonzero entry.
+static inline uint32_t film_candidate(uint32_t pair)
+{
+#ifdef __ARM_FEATURE_DSP
+    return __uqsub8(pair, 0xa8ff8080u);
+#else
+    return (pair & 255) > 128 || ((pair >> 8) & 255) > 128 || (pair >> 24) > 168;
+#endif
+}
+
+static inline bool film_dark(const uint32_t *p)
+{
+    uint32_t any = 0;
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#endif
+    for (unsigned i = 0; i < FILM_BLOCK / 2; i++) any |= film_candidate(p[i]);
+    return !any;
+}
+
+// Keep each block live through the last subtraction in the vertical filter.
+// Even a single emitting pixel contributes at its original position.
+static inline __attribute__((always_inline)) void film_source(
+    struct film *f, unsigned y, unsigned w, const uint32_t *packed, const int16_t *l, const int16_t *r)
+{
     uint8_t *out = f->source[y % FILM_ROWS];
-    for (unsigned i = 0; i < w; i += 2) {
-        uint32_t pair = packed ? packed[i / 2] : 0;
-        // Both lumas below 128 and Cr below 168 cannot cross the threshold.
-        if (packed && !(pair & 0x8080) && pair < 0xa8000000u) {
-            out[i] = out[i + 1] = 0;
+    for (unsigned x = 0; x < w; x += FILM_BLOCK) {
+        unsigned end = x + FILM_BLOCK < w ? x + FILM_BLOCK : w;
+        if (packed && ((f->shield[y / 64][x / 64] & 2) ||
+                       (end - x == FILM_BLOCK && film_dark(packed + x / 2)))) {
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#endif
+            for (unsigned i = 0; i < FILM_BLOCK; i += 4) *(kz_pair *)(out + x + i) = 0;
             continue;
         }
-        int cr = packed ? (int)(pair >> 24) - 128 : r[i / 2] >> 1;
-        out[i] = film_light(packed ? pair & 255 : (unsigned)(l[i] + 256) >> 1, cr);
-        out[i + 1] = film_light(packed ? pair >> 8 & 255 : (unsigned)(l[i + 1] + 256) >> 1, cr);
-        if (out[i] | out[i + 1]) {
-            if (!span.end) span.first = i;
-            span.end = i + 2;
+        unsigned any = 0;
+        for (unsigned i = x; i < end; i += 2) {
+            uint32_t pair = packed ? packed[i / 2] : 0;
+            int cr = packed ? (int)(pair >> 24) - 128 : r[i / 2] >> 1;
+            unsigned warm = cr > 0 ? cr : 0;
+            unsigned a = packed ? pair & 255 : (unsigned)(l[i] + 256) >> 1;
+            unsigned b = packed ? pair >> 8 & 255 : (unsigned)(l[i + 1] + 256) >> 1;
+            unsigned one = f->light[a + warm], two = f->light[b + warm];
+            out[i] = one;
+            out[i + 1] = two;
+            any |= one | two;
         }
+        if (end < x + FILM_BLOCK)
+            for (unsigned i = end; i < x + FILM_BLOCK; i++) out[i] = 0;
+        if (any) f->until[x / FILM_BLOCK] = y + FILM_GLOW + 3;
     }
-    f->span[y % FILM_ROWS] = span;
 }
 
 // The second difference of a triangular kernel is three taps. Accumulate
@@ -194,11 +269,12 @@ static void film_source(struct film *f, unsigned y, unsigned w, const uint32_t *
 static void film_vertical(struct film *f, struct film_tent *t, int y, int h, int radius)
 {
     y--;  // Integrating the second difference twice advances the result one sample.
-    const uint8_t *a = y + radius < h ? f->source[(y + radius) % FILM_ROWS] : NULL;
-    const uint8_t *b = y >= 0 ? f->source[y % FILM_ROWS] : NULL;
-    const uint8_t *c = y >= radius ? f->source[(y - radius) % FILM_ROWS] : NULL;
-    for (unsigned i = f->active.first; i < f->active.end; i++) {
-        t->slope[i] += (a ? a[i] : 0) - 2 * (b ? b[i] : 0) + (c ? c[i] : 0);
+    const uint8_t *a = y + radius < h ? f->source[(y + radius) % FILM_ROWS] : f->zero;
+    const uint8_t *b = y >= 0 ? f->source[y % FILM_ROWS] : f->zero;
+    const uint8_t *c = y >= radius ? f->source[(y - radius) % FILM_ROWS] : f->zero;
+    unsigned end = f->active.end;
+    for (unsigned i = f->active.first; i < end; i++) {
+        t->slope[i] += a[i] - 2 * b[i] + c[i];
         t->sum[FILM_GLOW + 1 + i] += t->slope[i];
     }
 }
@@ -210,16 +286,17 @@ static void film_vertical(struct film *f, struct film_tent *t, int y, int h, int
 // to keep four fractional bits without overflowing a 32-bit accumulator.
 static const uint8_t *film_at(const struct film *f, int y, int h)
 {
-    return y < 0 || y >= h ? NULL : f->source[y % FILM_ROWS];
+    return y < 0 || y >= h ? f->zero : f->source[y % FILM_ROWS];
 }
 
 static void film_outer(struct film *f, int y, int h)
 {
     const uint8_t *a = film_at(f, y + 62, h), *b = film_at(f, y + 30, h);
     const uint8_t *c = film_at(f, y - 2, h), *d = film_at(f, y - 34, h), *e = film_at(f, y - 66, h);
-    for (unsigned i = f->active.first; i < f->active.end; i++) {
-        f->third[i] += (a ? a[i] : 0) + (e ? e[i] : 0) + 6 * (c ? c[i] : 0)
-                       - 4 * ((b ? b[i] : 0) + (d ? d[i] : 0));
+    unsigned end = f->active.end;
+    for (unsigned i = f->active.first; i < end; i++) {
+        f->third[i] += a[i] + e[i] + 6 * c[i]
+                       - 4 * (b[i] + d[i]);
         f->second[i] += f->third[i];
         f->glow.slope[i] += f->second[i];
         f->glow.sum[FILM_GLOW + 2 + i] += f->glow.slope[i];
@@ -228,23 +305,26 @@ static void film_outer(struct film *f, int y, int h)
 
 static void film_line(struct film *f, int y, int h)
 {
-    // The ring includes the departing row of the widest kernel. A column
-    // can be skipped only once its running sum and slope have both returned to zero.
-    struct film_range range = {KZ_PHOTO_W, 0};
-    for (unsigned i = 0; i < FILM_ROWS; i++) {
-        if (f->span[i].first < range.first) range.first = f->span[i].first;
-        if (f->span[i].end > range.end) range.end = f->span[i].end;
-    }
-    f->active = range;
-    if (!range.end) return;
-    if (!y) {
-        for (int i = 1 - FILM_GLOW; i < 0; i++) {
-            film_outer(f, i, h);
-            if (i > -FILM_RIM) film_vertical(f, &f->rim, i, h, FILM_RIM);
+    f->runs = 0;
+    for (unsigned block = 0; block < FILM_COLS;) {
+        if (f->until[block] <= y) { block++; continue; }
+        unsigned x = block * FILM_BLOCK;
+        do { block++; } while (block < FILM_COLS && f->until[block] > y);
+        unsigned end = block * FILM_BLOCK;
+        f->active = (struct film_range){x, end};
+        if (!y) {
+            for (int i = 1 - FILM_GLOW; i < 0; i++) {
+                film_outer(f, i, h);
+                if (i > -FILM_RIM) film_vertical(f, &f->rim, i, h, FILM_RIM);
+            }
         }
+        film_outer(f, y, h);
+        film_vertical(f, &f->rim, y, h, FILM_RIM);
+        // Merge intersecting horizontal footprints, leaving exact zero gaps.
+        if (f->runs && x <= f->run[f->runs - 1].end + 2 * FILM_GLOW)
+            f->run[f->runs - 1].end = end;
+        else f->run[f->runs++] = f->active;
     }
-    film_outer(f, y, h);
-    film_vertical(f, &f->rim, y, h, FILM_RIM);
 }
 
 struct film_scan { int slope; uint32_t sum; };
@@ -268,12 +348,11 @@ static inline uint32_t film_glow(unsigned near, unsigned far, unsigned level)
 }
 
 static inline int16_t film_sample(int v) { return v < -256 ? -256 : v > 255 ? 255 : (int16_t)v; }
-static inline __attribute__((always_inline)) void film_spill(const struct film *f, unsigned w,
+static inline __attribute__((always_inline)) void film_run(const struct film *f, struct film_range range, unsigned w,
                                                            uint32_t *packed, int16_t *l, int16_t *b, int16_t *r)
 {
-    if (!f->active.end) return;
-    unsigned start = f->active.first > FILM_GLOW ? f->active.first - FILM_GLOW : 0;
-    if (w > f->active.end + FILM_GLOW) w = f->active.end + FILM_GLOW;
+    unsigned start = range.first > FILM_GLOW ? range.first - FILM_GLOW : 0;
+    if (w > range.end + FILM_GLOW) w = range.end + FILM_GLOW;
     struct film_scan rim = {0}, glow = {0};
     int third = 0, second = 0;
     const int32_t *a = f->rim.sum + FILM_GLOW + 1, *z = f->glow.sum + FILM_GLOW + 2;
@@ -287,32 +366,47 @@ static inline __attribute__((always_inline)) void film_spill(const struct film *
         }
         if (i > -FILM_RIM) rim.sum += (uint32_t)(rim.slope += a[(int)start + i + FILM_RIM - 1]);
     }
-    for (unsigned i = start; i < w; i += 2) {
-        uint32_t halo[2];
-        for (unsigned j = 0; j < 2; j++) {
-            unsigned n = film_step(&rim, a + i + j, FILM_RIM) >> 12;
-            const int32_t *p = z + i + j;
+    // Keep the two horizontal recurrences separate from compositing so
+    // their running sums stay in registers on the Cortex-R4.
+    uint16_t scatter[128], near[128];
+    for (unsigned x = start; x < w; x += 128) {
+        unsigned count = w - x < 128 ? w - x : 128;
+        for (unsigned k = 0; k < count; k++) {
+            const int32_t *p = z + x + k;
             third += (p[62] >> 16) + (p[-66] >> 16) + 6 * (p[-2] >> 16)
                      - 4 * ((p[30] >> 16) + (p[-34] >> 16));
             second += third;
             glow.sum += (uint32_t)(glow.slope += second);
-            unsigned g = glow.sum >> 20;
-            unsigned level = packed ? packed[i / 2] >> (8 * j) & 255 : (unsigned)(l[i + j] + 256) >> 1;
-            halo[j] = film_glow(n * f->strength, f->scatter[g], level);
+            scatter[k] = f->scatter[glow.sum >> 20];
         }
-        unsigned red = ((halo[0] >> 24) + (halo[1] >> 24) + 1) / 2;
-        unsigned lift = (red * 5 + 4) >> 3;
-        if (packed) {
-            uint32_t delta = red << 24 | (uint32_t)(uint8_t)-(int)(lift / 3) << 16 |
-                             (halo[0] & 255) | (halo[1] & 255) << 8;
-            packed[i / 2] = film_add(packed[i / 2], delta);
-        } else {
-            l[i] = film_sample(l[i] + 2 * (int8_t)halo[0]);
-            l[i + 1] = film_sample(l[i + 1] + 2 * (int8_t)halo[1]);
-            b[i / 2] = film_sample(b[i / 2] - 2 * (int)(lift / 3));
-            r[i / 2] = film_sample(r[i / 2] + 2 * (int)red);
+        for (unsigned k = 0; k < count; k++)
+            near[k] = (film_step(&rim, a + x + k, FILM_RIM) >> 12) * f->strength;
+        for (unsigned k = 0; k < count; k += 2) {
+            unsigned i = x + k;
+            if (!(near[k] | near[k + 1] | scatter[k] | scatter[k + 1])) continue;
+            unsigned first = packed ? packed[i / 2] & 255 : (unsigned)(l[i] + 256) >> 1;
+            unsigned last = packed ? packed[i / 2] >> 8 & 255 : (unsigned)(l[i + 1] + 256) >> 1;
+            uint32_t halo[2] = {film_glow(near[k], scatter[k], first), film_glow(near[k + 1], scatter[k + 1], last)};
+            unsigned red = ((halo[0] >> 24) + (halo[1] >> 24) + 1) / 2;
+            unsigned lift = (red * 5 + 4) >> 3;
+            if (packed) {
+                uint32_t delta = red << 24 | (uint32_t)(uint8_t)-(int)(lift / 3) << 16 |
+                                 (halo[0] & 255) | (halo[1] & 255) << 8;
+                packed[i / 2] = film_add(packed[i / 2], delta);
+            } else {
+                l[i] = film_sample(l[i] + 2 * (int8_t)halo[0]);
+                l[i + 1] = film_sample(l[i + 1] + 2 * (int8_t)halo[1]);
+                b[i / 2] = film_sample(b[i / 2] - 2 * (int)(lift / 3));
+                r[i / 2] = film_sample(r[i / 2] + 2 * (int)red);
+            }
         }
     }
+}
+
+static inline __attribute__((always_inline)) void film_spill(const struct film *f, unsigned w,
+                                                           uint32_t *packed, int16_t *l, int16_t *b, int16_t *r)
+{
+    for (unsigned i = 0; i < f->runs; i++) film_run(f, f->run[i], w, packed, l, b, r);
 }
 
 static uint32_t film_row(const struct film *f, unsigned y)
