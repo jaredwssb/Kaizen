@@ -1,5 +1,7 @@
 #include "photo.h"
 #include "tags.h"
+#include "jpeg.h"
+#include "../xe2/color.h"
 
 enum { EXIF_TIFF = 12,          // after both markers, the length and "Exif"
        // From here on counted from there.
@@ -9,22 +11,28 @@ enum { EXIF_TIFF = 12,          // after both markers, the length and "Exif"
        EXIF_MAKE = EXIF_IFD1 + 6 + 12 * EXIF_IFD1_TAGS, EXIF_MODEL = EXIF_MAKE + 10, EXIF_SOFTWARE = EXIF_MODEL + 6,
        EXIF_DATE = EXIF_SOFTWARE + 8, EXIF_DENSITY = EXIF_DATE + 20, EXIF_TIME = EXIF_DENSITY + 8,
        EXIF_GLASS = EXIF_TIME + 8, EXIF_THUMB = EXIF_GLASS + KZ_GLASS_BYTES + 1,
-       THUMB_W = 160, THUMB_H = 120, THUMB_TOP = 7, THUMB_LINES = 106,      // black above and below, as Fuji's
+       THUMB_W = 160, THUMB_H = 120,      // black above and below, as Fuji's
        EXIF_LEAST = 4096 };     // Review reads this much of the tags at once
 
-static bool thumb_draw(struct kz_encoder *e, const uint8_t *preview, int16_t *luma)
+static bool thumb_draw(struct kz_encoder *e, const uint8_t *preview, int16_t *luma, unsigned frame)
 {
+    struct kz_frame f = kz_frame(frame);
+    struct kz_image box = kz_fit((struct kz_image){.w = THUMB_W, .h = THUMB_H}, f.w, f.h);
+    unsigned w = f.w / 6, h = f.h / 6, dx = divide(w << 10, box.w), dy = divide(h << 10, box.h);
     int16_t *blue = luma + 8 * THUMB_W, *red = blue + 8 * THUMB_W / 2;
     for (unsigned y = 0; y < THUMB_H; y++) {
         int16_t *l = luma + y % 8 * THUMB_W, *b = blue + y % 8 * (THUMB_W / 2), *r = red + y % 8 * (THUMB_W / 2);
-        unsigned line = y - THUMB_TOP;
-        // 5 x 5 pixels each. 816 / 160 and 544 / 106, in 1/1024.
-        const uint8_t *from = preview + (line * 5255 >> 10) * KZ_PREVIEW_W * 3;
+        unsigned line = y - (THUMB_H - box.h) / 2;
+        unsigned sy = line < box.h ? (KZ_PREVIEW_H - h) / 2 + (line * dy >> 10) : 0;
+        if (sy > KZ_PREVIEW_H - 5) sy = KZ_PREVIEW_H - 5;
+        const uint8_t *from = preview + sy * KZ_PREVIEW_W * 3;
         int sum[3] = { 0, 0, 0 };
         for (unsigned x = 0; x < THUMB_W; x++) {
             int c[3] = { 0, 0, 0 };
-            if (line < THUMB_LINES) {
-                const uint8_t *p = from + (x * 5222 >> 10) * 3;
+            unsigned col = x - (THUMB_W - box.w) / 2;
+            if (line < box.h && col < box.w) {
+                unsigned sx = (KZ_PREVIEW_W - w) / 2 + (col * dx >> 10);
+                const uint8_t *p = from + sx * 3;
                 for (unsigned j = 0; j < 5; j++, p += (KZ_PREVIEW_W - 5) * 3)
                     for (unsigned i = 0; i < 5; i++, p += 3) {
                         c[0] += p[0];
@@ -53,10 +61,11 @@ uint8_t *kz_photo_exif(uint8_t *file, uint8_t *end, const struct kz_dng *photo, 
     for (unsigned coarse = 0; !done && coarse <= KZ_ENCODE_COARSEST; coarse++) {
         thumb[0] = 0xff;
         thumb[1] = 0xd8;
-        if (kz_encode_start(e, thumb + 2, file + 65536, THUMB_W, THUMB_H, coarse, 0) && thumb_draw(e, preview, samples))
+        if (kz_encode_start(e, thumb + 2, file + 65536, THUMB_W, THUMB_H, coarse, 0) && thumb_draw(e, preview, samples, photo->frame))
             done = kz_encode_end(e);
     }
     if (!done) return 0;
+    struct kz_frame f = kz_frame(photo->frame);
     const struct tag first[EXIF_IFD0_TAGS] = {
         {271, TAG_ASCII, 9, EXIF_MAKE}, {272, TAG_ASCII, 5, EXIF_MODEL}, {274, TAG_SHORT, 1, 1},
         {282, TAG_RATIONAL, 1, EXIF_DENSITY}, {283, TAG_RATIONAL, 1, EXIF_DENSITY}, {296, TAG_SHORT, 1, 2},
@@ -66,7 +75,7 @@ uint8_t *kz_photo_exif(uint8_t *file, uint8_t *end, const struct kz_dng *photo, 
         {33434, TAG_RATIONAL, 1, EXIF_TIME}, {34855, TAG_SHORT, 1, photo->iso}, {36864, TAG_BYTES, 4, 0x30333230 /* 0230 */},
         {36867, TAG_ASCII, 20, EXIF_DATE}, {36868, TAG_ASCII, 20, EXIF_DATE}, {37121, TAG_BYTES, 4, 0x00030201},
         {40960, TAG_BYTES, 4, 0x30303130 /* 0100 */}, {40961, TAG_SHORT, 1, 1 /* sRGB */},
-        {40962, TAG_LONG, 1, KZ_PHOTO_W}, {40963, TAG_LONG, 1, KZ_PHOTO_H}, {40965, TAG_LONG, 1, EXIF_RULES} };
+        {40962, TAG_LONG, 1, f.w}, {40963, TAG_LONG, 1, f.h}, {40965, TAG_LONG, 1, EXIF_RULES} };
     static const struct tag rules[EXIF_RULES_TAGS] = {
         {1, TAG_ASCII, 4, 0x00383952 /* R98 */}, {2, TAG_BYTES, 4, 0x30303130} };
     const struct tag second[EXIF_IFD1_TAGS] = {

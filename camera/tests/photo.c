@@ -3,6 +3,7 @@
 #include "media/jpeg.h"
 #include "media/photo.h"
 #include "xe2/develop.h"
+#include "xe2/film.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -107,8 +108,51 @@ static void in_grid(void)
     assert(!kz_decode(&decoder, &card, &large, screen));    // it has too few pixels
 }
 
+static void film_effects(void)
+{
+    static struct film f;
+    uint32_t pairs[W / 2];
+    int previous = 0;
+    for (unsigned iso = 200; iso <= 6400; iso *= 2) {
+        film_start(&f, iso, 57, 0, NULL);
+        int sum = 0, energy = 0;
+        for (int y = 0; y < H; y++) {
+            for (int i = 0; i < W / 2; i++) pairs[i] = 0x80808080u;
+            film_packed(&f, pairs, 0, y, W);
+            for (int i = 0; i < W; i++) {
+                assert(pairs[i / 2] >> 16 == 0x8080);
+                int d = (int)(pairs[i / 2] >> (8 * (i & 1)) & 255) - 128;
+                sum += d;
+                energy += d * d;
+            }
+        }
+        assert(abs(sum) < W * H / 8 && energy > previous);
+        previous = energy;
+    }
+    // A bright half-plane spills only into the adjacent dark edge.
+    memset(preview, 0, sizeof preview);
+    for (int y = 0; y < KZ_PREVIEW_H; y++)
+        memset(preview + y * KZ_PREVIEW_W * 3, 255, KZ_PREVIEW_W / 2 * 3);
+    film_start(&f, 400, 57, 100, preview);
+    for (int i = 0; i < W / 2; i++) pairs[i] = 0x80808080u;
+    memset(luma, 0, sizeof luma);
+    memset(blue, 0, sizeof blue);
+    memset(red, 0, sizeof red);
+    film_packed(&f, pairs, (KZ_PHOTO_W - W) / 2, 30, W);
+    film_planar(&f, luma[0], blue[0], red[0], (KZ_PHOTO_W - W) / 2, 30, W);
+    assert(red[0][W / 4] > 0 && blue[0][W / 4] < 0 && !red[0][W / 4 + 20]);
+    assert(!film_glow(144 * 100, 255) && film_add(0xff00ff00, 0x01ff01ff) == 0xff00ff00);
+    for (int i = 0; i < W / 2; i++) {
+        assert(luma[0][i * 2] == 2 * ((int)(pairs[i] & 255) - 128));
+        assert(luma[0][i * 2 + 1] == 2 * ((int)(pairs[i] >> 8 & 255) - 128));
+        assert(blue[0][i] == 2 * ((int)(pairs[i] >> 16 & 255) - 128));
+        assert(red[0][i] == 2 * ((int)(pairs[i] >> 24) - 128));
+    }
+}
+
 int test_photo(void)
 {
+    film_effects();
     fitting();
     static struct kz_sites sites[36][3];
     static uint8_t curve[1024];
@@ -207,7 +251,7 @@ int test_photo(void)
     }
 
     // The tags, with a thumbnail that is a JPEG of its own.
-    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2, 0, {.aperture = 0}};
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 2, 0, {.aperture = 0}, KZ_NATIVE};
     for (unsigned i = 0; i < sizeof preview; i++) preview[i] = (uint8_t)(i % 3 == 0 ? 200 : i % 3 == 1 ? 120 : 40);
     uint8_t *start = kz_photo_exif(file, file + sizeof file, &photo, preview, &encoder, luma[0]);
     assert(start && at(file, 4) == 0xe1ffd8ff && !memcmp(file + 6, "Exif\0\0II*", 10));

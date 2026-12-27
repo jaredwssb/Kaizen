@@ -31,7 +31,7 @@ static const uint8_t *tag(const uint8_t *file, unsigned directory, unsigned id)
 int test_dng(void)
 {
     static uint8_t file[KZ_DNG_HEADER], copy[KZ_DNG_HEADER];
-    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 4, 2, {.aperture = 0}};
+    const struct kz_dng photo = {{2744, 330000}, 800, 70, {579, 302, 567}, 4, 2, {.aperture = 0}, KZ_NATIVE};
     struct kz_dng read;
     kz_dng_header(file, &photo);
     assert(kz_dng_read(file, &read) && !memcmp(&read, &photo, sizeof read));
@@ -57,6 +57,16 @@ int test_dng(void)
     assert(at(active + 4, 4) + at(origin, 4) + at(size, 4) <= at(active + 12, 4));
     assert(at(active, 4) + at(origin + 4, 4) + at(size + 4, 4) <= at(active + 8, 4));
 
+    for (unsigned i = 0; i < KZ_FRAMES; i++) {
+        struct kz_dng framed = photo;
+        framed.frame = (uint8_t)i;
+        kz_dng_header(copy, &framed);
+        assert(kz_dng_read(copy, &read) && read.frame == i);
+        struct kz_frame f = kz_frame(i);
+        assert(!(f.w % 16) && !(f.w % 6) && !(f.h % 8));
+        assert(2 * (at(copy + (origin - file), 4) + KZ_RAW_LEFT) + f.w == 2 * KZ_CROP_X + KZ_PHOTO_W);
+        assert(2 * at(copy + (origin - file) + 4, 4) + f.h == 2 * KZ_CROP_Y + KZ_PHOTO_H);
+    }
     // Files from elsewhere are not Kaizen's, even with one byte different.
     static const unsigned places[] = {0, 4, 8, 100, 400, 700, KZ_DNG_HEADER - 1};
     for (unsigned i = 0; i < sizeof places / sizeof *places; i++) {

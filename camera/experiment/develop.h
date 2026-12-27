@@ -5,6 +5,7 @@
 #include "../media/photo.h"
 #include "../xe2/develop.h"
 #include "../xe2/processor.h"
+#include "../xe2/film.h"
 #define TRACE(n) REG(0x40395400u + 4 * (n))
 // TRACE 23 counts the JPEGs from Fuji's hardware. 24 is the longest one it may make, without
 // its tags. 0 is for its own limit, 1 for none at all.
@@ -19,10 +20,10 @@ enum { SHOT_MOST = 4, SHOT_AT = 0x14000000 };
 #endif
 enum { SHOT_STEP = 0x2100000, SHOT_JPEG = SHOT_AT + SHOT_MOST * SHOT_STEP,
        JPEG_STEP = 0xb00000, SHOT_LINES = SHOT_JPEG + SHOT_MOST * JPEG_STEP, SHOT_END = 0x1f100000,
-       UNIT_ROWS = KZ_PHOTO_H / 8, RESTART_UNITS = 6 };
-struct sample_lines { int16_t luma[8][KZ_PHOTO_W], blue[8][KZ_PHOTO_W / 2], red[8][KZ_PHOTO_W / 2]; };
+       RESTART_UNITS = 6 };
+struct sample_lines { struct film film; int16_t luma[8][KZ_PHOTO_W], blue[8][KZ_PHOTO_W / 2], red[8][KZ_PHOTO_W / 2]; };
 _Static_assert(SHOT_STEP >= KZ_DNG_BYTES && SHOT_LINES + sizeof(struct sample_lines) <= SHOT_END, "stills in RAM");
-_Static_assert(KZ_PHOTO_W / 16 % RESTART_UNITS == 0, "each row of units starts with a mark");
+
 _Static_assert((KZ_RAW_TOP + KZ_CROP_Y) % 6 == 0 && KZ_CROP_X % 6 == 0, "develop_cell() and develop_row() need that");
 
 enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD, STILL_SHUTTER, STILL_CRASH };
@@ -143,9 +144,17 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
     for (unsigned i = 0; i < 2; i++) kept[i] = seam[i];
     if (developer.picture != order && !processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms)) bytes = -1;
     developer.picture = 0;
+    if (!bytes) {
+        struct kz_frame f = kz_frame(photo->frame);
+        unsigned x = (KZ_PHOTO_W - f.w) / 2, y = (KZ_PHOTO_H - f.h) / 2;
+        uint32_t *p = (uint32_t *)PROCESSOR_PICTURE + (y * PROCESSOR_PITCH + x) / 2;
+        for (unsigned i = 0; i < f.h; i++, p += PROCESSOR_PITCH / 2)
+            film_packed(&((struct sample_lines *)SHOT_LINES)->film, p, x, y + i, f.w);
+        develop_flush();
+    }
     for (; !bytes && coarse <= KZ_ENCODE_COARSEST; coarse++) {
         for (unsigned i = 0; i < 2; i++) kz_encode_quantizers(quantizers[i], i, coarse);
-        bytes = processor_encode(to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
+        bytes = processor_encode(kz_frame(photo->frame), to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
     }
     for (unsigned i = 0; i < 2; i++) seam[i] = kept[i];
     barrier();
@@ -220,29 +229,35 @@ static bool develop_next(void)
         s->state = SHOT_READY;
         return true;
     }
+    struct kz_frame f = kz_frame(photo.frame);
     if (!s->rows) {
         uint8_t *to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
                                     &developer.encoder, lines->luma[0]);
+        uint32_t seed = s->order;
+        for (unsigned i = 0; i < 6; i++) seed = seed * 257 + s->date[i];
+        film_start(&lines->film, photo.iso, seed, looks[photo.look].halation, (const uint8_t *)raw + KZ_DNG_HEADER);
         s->bytes = to ? develop_hardware(raw, &photo, s->order, file, (uint32_t)to, s->coarse) : 0;
         if (s->bytes) {
             s->state = SHOT_READY;
             return true;
         }
-        if (!to || !kz_encode_start(&developer.encoder, to, end, KZ_PHOTO_W, KZ_PHOTO_H, s->coarse, RESTART_UNITS)) {
+        if (!to || !kz_encode_start(&developer.encoder, to, end, f.w, f.h, s->coarse, RESTART_UNITS)) {
             s->files = 1;                   // the DNG has everything too
             return true;
         }
     }
-    unsigned y = KZ_CROP_Y + 8 * s->rows;
-    const uint16_t *in = (const uint16_t *)(raw + KZ_DNG_RAW) + y * KZ_RAW_W + KZ_CROP_X;
-    for (unsigned i = 0; i < 8; i++, in += KZ_RAW_W)
-        develop_row(&developer.light, in, KZ_RAW_W, KZ_RAW_TOP + y + i, KZ_PHOTO_W, lines->luma[i], lines->blue[i], lines->red[i]);
+    unsigned y = KZ_CROP_Y + (KZ_PHOTO_H - f.h) / 2 + 8 * s->rows, x = (KZ_PHOTO_W - f.w) / 2;
+    const uint16_t *in = (const uint16_t *)(raw + KZ_DNG_RAW) + y * KZ_RAW_W + KZ_CROP_X + x;
+    for (unsigned i = 0; i < 8; i++, in += KZ_RAW_W) {
+        develop_row(&developer.light, in, KZ_RAW_W, KZ_RAW_TOP + y + i, f.w, lines->luma[i], lines->blue[i], lines->red[i]);
+        film_planar(&lines->film, lines->luma[i], lines->blue[i], lines->red[i], x, y + i - KZ_CROP_Y, f.w);
+    }
     if (!kz_encode_row(&developer.encoder, lines->luma[0], lines->blue[0], lines->red[0], KZ_PHOTO_W, KZ_PHOTO_W / 2)) {
         s->rows = 0;                        // too long: again with coarser steps
         if (++s->coarse > KZ_ENCODE_COARSEST) s->files = 1;
         return true;
     }
-    if (++s->rows == UNIT_ROWS) {
+    if (++s->rows == f.h / 8) {
         s->bytes = (uint32_t)(kz_encode_end(&developer.encoder) - (uint8_t *)file);
         develop_flush();
         s->state = SHOT_READY;

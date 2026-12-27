@@ -137,7 +137,7 @@ static void start(uint32_t last)
 
 static struct kz_settings wish(unsigned i)
 {
-    return (struct kz_settings){ { (uint8_t)(i % 7), (uint8_t)(i / 7 % 7), (uint8_t)(i % 3) }, { (uint8_t)((i + 1) % 3), (int8_t)(i % 5) - 2 }, 0 };
+    return (struct kz_settings){ { (uint8_t)(i % 7), (uint8_t)(i / 7 % 7), (uint8_t)(i % 3), (uint8_t)(i % KZ_FRAMES) }, { (uint8_t)((i + 1) % 3), (int8_t)(i % 5) - 2 }, 0 };
 }
 
 // Records as they are on cards, byte by byte, so that no later Kaizen takes one for something else.
@@ -196,7 +196,7 @@ static unsigned settings(void)
     kept_records();
     format(false, 65000);
     start(0);
-    assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1 }, { 2, 2 }, 0 }) && !writes);
+    assert(!kz_recall(&w, &s) && kz_same_settings(&s, &(struct kz_settings){ { 4, 0, 1, KZ_XPAN }, { 2, 2 }, 0 }) && !writes);
     for (unsigned i = 0; i < 300; i++) {
         s = wish(i);
         writes = 0;

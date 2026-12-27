@@ -6,7 +6,7 @@ Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified t
 ## Rules
 
 1. **The picture is the interface.** One line at the bottom while shooting, a
-   strip while Q is open. Every change shows in the live picture first.
+   strip while Q is open. Framing changes show immediately. Grain and halation appear only in processed photos.
 2. **Nothing by accident.** Outside a menu the rear dial does nothing.
 3. **One grammar.** Up and down choose the row, the dial changes it, OK or a dial
    press keeps everything, BACK undoes everything.
@@ -14,7 +14,7 @@ Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified t
    choices. Nothing on trial reaches a photo.
 5. **A real dial is never repeated on screen.** Shutter speed, aperture,
    compensation and S/C/M focus have their own controls. The screen only shows them.
-6. **A look is a film.** Its color, tone, white balance, sharpness and grain belong
+6. **A look is a film.** Its color, tone, white balance, sharpness and halation belong
    to it, and so do its dynamic range and how far Auto ISO goes. The camera offers no
    controls for them.
 7. **Few settings on the camera.** The rest is set up in the companion app.
@@ -24,12 +24,13 @@ Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified t
 | Place | Opened by | Dial | Up / down | OK or dial press | BACK |
 | --- | --- | --- | --- | --- | --- |
 | Shoot | half-press, from anywhere | nothing | not decided | OK: Setup | not decided |
-| Q | Q | try the next choice | Look, ISO, Drive | keep and close | undo and close |
+| Q | Q | try the next choice | Look, ISO, Drive, Frame | keep and close | undo and close |
 | Review | Play | previous or next photo | a row up or down in the grid | closer: grid, photo, 100 % | further out, then Shoot |
 | Setup | MENU/OK | change the value | choose the line | keep | back to Shoot |
 
-- **Q** has three rows: the seven looks; ISO Auto and 200 to 6400 in whole stops;
-  Drive with one photo, a burst, or a self-timer of 2 s or 10 s. It always opens at Look.
+- **Q** opens at Look. ISO offers Auto and 200 to 6400 in whole stops. Drive offers one
+  photo, a burst, or a timer of 2 or 10 seconds. The native build adds Frame, with five
+  outlined icons for native, portrait, square, Super Panavision and X-Pan.
 - **Review** has a grid of twelve, like a contact sheet, and the single photo.
 - **Setup** has five lines: files, screen brightness, format the card, connect to
   the app, about.
@@ -52,8 +53,9 @@ Kaizen holds the camera. Fuji takes the photos. The X-E2 emulator has verified t
 - ISO Auto in Q means what the look says. Any other ISO there counts for every look.
 - With the speed dial at A, no look's Auto goes slower than 1/60 s. This is one value for
   all looks.
-- For now all of this is fixed in [`looks.py`](../camera/xe2/looks.py). The companion app
-  will change it.
+- [Companion](development.md#framing-and-film-effects) sets halation separately for each look.
+  Grain follows the ISO of the exposure automatically. The other look parameters live in
+  [`looks.py`](../camera/xe2/looks.py).
 
 ## How it looks
 
@@ -65,7 +67,7 @@ Timeless and functional, without belonging to a period or style.
   144, every 80. Photos keep their shape, in the middle of a 3:2 place on black.
 - Black, white and gray. Color only means something: **orange** is on trial or not
   kept, also a photo that was lost, **green** is focus confirmed.
-- A white bar marks what is kept. No boxes, icons or decoration.
+- A white bar marks what is kept. Frame uses outline icons in place of ratio labels.
 - Only what is set is shown: no compensation of zero, no drive for single photos, and
   nothing that Kaizen does not know.
 
@@ -74,7 +76,7 @@ Timeless and functional, without belonging to a period or style.
 | Part | State |
 | --- | --- |
 | Shoot line: speed dial, compensation, ISO, drive, look | works on the camera |
-| Q with its three rows, up and down | works on the camera |
+| Q menu | Look, ISO and Drive work on the camera. Frame works in the native emulator and browser demo. |
 | Looks and compensation in the live picture | work; daylight untested |
 | Look in the photo | emulator only; its color in the JPEG, its dynamic range and Auto ISO in RAW files too |
 | Live exposure preview | Emulator pixels follow the speed dial and an ISO choice at once. Physical behavior remains unverified. |
@@ -96,7 +98,7 @@ Timeless and functional, without belonging to a period or style.
 | About | the camera and its firmware. Where Kaizen started the camera, also [six numbers](first-start.md) about that start and the last failures. |
 | Two minutes without a button or dial | emulator only, where Kaizen started the camera: it switches itself off, as with Fuji's software. |
 | Starting without Fuji's software | emulator only: live view 1.25 s after power, with everything in this table that does not name Fuji. |
-| Companion app | not started |
+| Companion app | Per-look halation export for Kaizen builds. Direct camera sync is unavailable. |
 
 ## Taking photos
 
@@ -129,7 +131,7 @@ ones of Fuji's Auto ISO that was used last, and over Fuji's dynamic range.
 
 1. **The photo round trip:** half-press, Fuji takes it, Kaizen returns. Next: on the camera.
 2. **Kaizen's look in that photo.** Works in the emulator. Next: on the camera.
-3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. Look, ISO, drive, files and brightness are kept on the card and survive the power switch, without Fuji. Physical screen brightness remains unmeasured.
+3. **Review and Setup.** Capture format and playback work in the running X-E2 emulator. Look, ISO, drive, frame, files and brightness are kept on the card and survive the power switch, without Fuji. Physical screen brightness remains unmeasured.
 4. **The companion app**, over USB first.
 5. **Kaizen's own photo pipeline.** The independent ARM guest requests a synthetic X-Trans frame, demosaics it and develops a TIFF with any of the seven looks. In the X-E2 emulator Kaizen takes a full frame and stores it as JPEG, DNG or both. Kaizen drives the mechanical shutter itself. At T one press opens it and the next one closes it, and the seconds so far stand in the place of the speed. Live view is back 0.14 s after a short exposure and the next photo can follow at once. Fuji's image hardware makes the JPEG, and Kaizen itself puts it on the card, 0.8 s after the press. "Saving" stands above the settings until everything is on the card. In its place an orange line says when a photo was not taken or not saved, until the next press. Next: on the camera.
 6. **Kaizen alone.** In the emulator Kaizen starts the camera itself and none of Fuji's software runs. It stores photos on SDXC cards too, but only starts from a card with FAT32, because the boot ROM reads nothing else. Its cores sleep while nothing happens, and Setup can erase the card. An eye at the viewfinder switches it on and the LCD off, without a setting. XF lenses have aperture and autofocus. Next: on the camera.

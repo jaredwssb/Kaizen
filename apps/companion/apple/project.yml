@@ -17,6 +17,8 @@ targetTemplates:
     type: application
     sources:
       - Sources
+      - path: ../kaizen/kaizen-looks.json
+        buildPhase: resources
       - path: AppIcon.icon
         buildPhase: resources
     dependencies:

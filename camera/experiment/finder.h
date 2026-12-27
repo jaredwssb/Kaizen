@@ -148,6 +148,24 @@ static void finder_picture(uint32_t from, uint32_t line, uint32_t w, uint32_t h,
     FINDER(0x30) = line - w;
 }
 
+// Change the visible window only. Metering, focus and thumbnails keep the full feed.
+static void finder_frame(const struct ui *u)
+{
+    if (finder.step || u->views.view != KZ_LIVE) return;
+    unsigned w = finder.on ? FINDER_W : W, h = finder.on ? 682 : H;
+    unsigned base = finder.on ? 0xfff6b000 : 0xfff6e000;
+    struct kz_frame f = kz_frame(u->menu.selected[KZ_FRAME]);
+    unsigned x = ((w - (w * f.w + KZ_PHOTO_W / 2) / KZ_PHOTO_W + 2) / 4) * 2;
+    unsigned y = (h - (h * f.h + KZ_PHOTO_H / 2) / KZ_PHOTO_H) / 2;
+    unsigned size = (w - 2 * x - 1) << 16 | (h - 2 * y - 1);
+    if (REG(base + 0x20) == size) return;
+    REG(base + 0x1c) = REG(base + 0x24) = x << 16 | y;
+    REG(base + 0x20) = REG(base + 0x28) = size;
+    REG(base + 0x2c) = LIVE_PICTURE + 2 * (y * w + x);
+    REG(base + 0x30) = 2 * x;
+    barrier();
+}
+
 // Extend the live overlay upward for the prism without moving the shooting line.
 #ifdef KZ_PRISM
 enum { FINDER_EXTRA = 16 };
@@ -164,6 +182,7 @@ static void finder_place(const struct ui *u)
     if (!finder.on || finder.step) return;
     finder.photo = false;
     finder_picture(LIVE_PICTURE, FINDER_W, FINDER_W, 682, true);
+    finder_frame(u);
     unsigned extra = covered ? 0 : FINDER_EXTRA;
 #ifdef KZ_PRISM
     FINDER(0xb4) = covered ? OVERLAY : FINDER_OVERLAY;
@@ -363,7 +382,7 @@ static void finder_step(struct ui *u, struct exposure *e, uint32_t ms)
         if (wait) return;
         finder.step = 0;
         finder.kept = ms;
-        if (!finder.on) LCD_LIGHT(1);
+        if (!finder.on) { finder_frame(u); LCD_LIGHT(1); }
         else if (u->views.view != KZ_PHOTO && u->views.view != KZ_DETAIL) finder_place(u);
         TRACE(27) = finder.on ? 2 : 0;
         return;

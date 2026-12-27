@@ -2688,6 +2688,70 @@ def cold_lens():
     print("PASS  An XF lens works without Fuji's software: aperture by its ring or the light, and it is in the photos' tags")
 
 
+def cold_frames():
+    """The same live window and saved frame, including the software encoder and Review."""
+
+    camera = Cold()
+    camera.advance(900)
+    camera.setup("both")
+    stills = Stills(camera)
+    native = camera.b.native if hasattr(camera.b.native, "set_proximity") else camera.b._native
+
+    def window(eye, w, h):
+        frame = Image.fromarray(camera.b.scanout(0 if eye else 1).rgb)
+        width, height = (1024, 682) if eye else (720, 480)
+        x = round((width - width * w / 4896) / 4) * 2
+        y = (height - round(height * h / 3264)) // 2
+        # Ignore the shooting line and the Q strip.
+        assert frame.crop((0, 0, width, 320)).getbbox() == (x, y, width - x, 320)
+        return frame
+
+    camera.quick_menu(3)
+    camera.dial(1)
+    window(False, 2448, 3264).save(OUT / "frame-q.png")
+    camera.key(650)
+    window(False, 4896, 3264)
+    for i, (w, h) in enumerate(((4896, 3264), (2448, 3264), (3264, 3264), (4896, 2224), (4896, 1808))):
+        if i:
+            camera.quick_menu(3)
+            camera.dial(1)
+            camera.key(100)
+            camera.advance(400)
+        window(False, w, h).save(OUT / f"frame-lcd-{i}.png")
+        native.set_proximity("control_bus0", 0x44, 1)
+        camera.advance(600)
+        window(True, w, h).save(OUT / f"frame-evf-{i}.png")
+        native.set_proximity("control_bus0", 0x44, 0)
+        camera.advance(600)
+        window(False, w, h)
+        jpg, raw = stills.take(i + 1, ("JPG", "DNG"))
+        assert stills.by_hardware() == i + 1
+        photo = Image.open(BytesIO(jpg))
+        tags = photo.getexif().get_ifd(34665)
+        assert photo.size == (tags[40962], tags[40963]) == (w, h)
+        assert developed(raw)[0].shape == (3264, 4896)
+        preview = Image.frombytes("RGB", (816, 544), raw[1024:1024 + 816 * 544 * 3])
+        x, y = (816 - w // 6) // 2, (544 - h // 6) // 2
+        verify(preview.crop((x, y, x + w // 6, y + h // 6)), photo.resize((w // 6, h // 6), Image.Resampling.BOX))
+        camera.key(890, 6)
+        verify(camera.screen(1, f"frame-review-{i}", i + 1), photo)
+        camera.key(890, 6)
+        camera.advance(500)
+        print("Frame", i, photo.size, flush=True)
+    camera.quick_menu(0)
+    camera.dial(2)
+    camera.key(100)
+    camera.advance(900)
+    stills.hardware(1)
+    jpg, raw = stills.take(6, ("JPG", "DNG"))
+    assert stills.by_hardware() == 5 and Image.open(BytesIO(jpg)).size == (4896, 1808)
+    camera = Cold(previous=camera)
+    camera.advance(900)
+    window(False, 4896, 1808)
+    assert not camera.field("crashes")
+    print("PASS  Frame icons, trial, cancel, LCD, EVF, JPEG, full RAW, Review and restart")
+
+
 def cold_prism():
     """An optional live overlay. Only the test knows the virtual subject's distance."""
     import numpy as np
@@ -2768,7 +2832,13 @@ def cold_prism():
     assert not patch().any()
     other, negative = stills.take(2, ("JPG", "DNG"))
     assert np.array_equal(developed(raw)[0], developed(negative)[0])
-    assert np.array_equal(np.asarray(Image.open(BytesIO(jpg))), np.asarray(Image.open(BytesIO(other))))
+    # Different exposures have independent film grain. Compare the underlying preview exactly,
+    # then check that the developed patch agrees after averaging away the grain.
+    assert raw[1024:1024 + 816 * 544 * 3] == negative[1024:1024 + 816 * 544 * 3]
+    def center(data):
+        image = Image.open(BytesIO(data)).crop((1872, 1248, 3024, 2016))
+        return np.asarray(image.resize((144, 96), Image.Resampling.BOX), dtype=np.int16)
+    assert np.abs(center(jpg) - center(other)).mean() < 1
     toggle()
     camera.key(890, 6)
     verify(camera.screen(1, "prism-review", 2), camera.jpeg(2))
@@ -4242,6 +4312,8 @@ if __name__ == "__main__":
             cold_finder()
         elif mode == "cold-lens":
             cold_lens()
+        elif mode == "cold-frames":
+            cold_frames()
         elif mode == "cold-prism":
             cold_prism()
         elif mode == "cold-focus":

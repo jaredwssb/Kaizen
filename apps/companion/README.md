@@ -161,6 +161,10 @@ original information.
 
 ## Custom settings
 
+For the native Kaizen X-E2 build, open **Settings → Kaizen looks** to adjust halation per look.
+**Export looks** saves the JSON for the [camera build](../../docs/development.md#framing-and-film-effects).
+This is independent of paired camera slots.
+
 Open Settings → Library without pairing to create a local recipe or import a named JSON or
 JSN file. The library searches names, films and authors. Custom film documents
 with a base film are available for reference and JSON sharing. Imported settings

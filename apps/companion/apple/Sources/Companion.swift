@@ -157,6 +157,7 @@ private struct PairCamera: View {
 }
 
 private struct CameraSettings: View {
+  @State private var kaizen = false
   @EnvironmentObject var session: Session
   @Environment(\.dynamicTypeSize) private var typeSize
   private var path: [SettingsRoute] { session.view.settingsPath }
@@ -181,6 +182,8 @@ private struct CameraSettings: View {
             }.foregroundStyle(.primary).contentShape(Rectangle())
           }.buttonStyle(.plain).accessibilityLabel("Library")
             .accessibilityValue(session.view.settings.total.formatted())
+          Button { kaizen = true } label: { Label("Kaizen looks", systemImage: "camera.filters") }
+            .sheet(isPresented: $kaizen) { KaizenLooks() }
         }
         if !session.view.favorites.isEmpty {
           Section("Custom Settings") {

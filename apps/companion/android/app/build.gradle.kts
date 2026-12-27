@@ -14,6 +14,7 @@ android {
         versionName = "0.1"
     }
     buildFeatures { compose = true }
+    sourceSets["main"].assets.directories.add(file("../../kaizen").path)
     sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("studioAssets").get().asFile.path)
     sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("illustrations").get().asFile.path)
 }

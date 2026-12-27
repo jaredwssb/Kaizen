@@ -365,8 +365,9 @@ static bool scaler_setup(uint32_t from, unsigned pitch, unsigned w, unsigned h,
 // The picture as a JPEG at `to`, a multiple of 16: all of the file from the tables to the end,
 // after two bytes that the hardware keeps for itself. The quantizers are in the order of the
 // file. Returns the bytes with those two, 0 if they are more than `room`, or below 0.
-static int32_t processor_encode(uint32_t to, uint32_t room, const uint8_t quantizers[2][64], uint32_t per_ms)
+static int32_t processor_encode(struct kz_frame f, uint32_t to, uint32_t room, const uint8_t quantizers[2][64], uint32_t per_ms)
 {
+    uint32_t from = PROCESSOR_PICTURE + (KZ_PHOTO_H - f.h) * PROCESSOR_PITCH + KZ_PHOTO_W - f.w;
     uint32_t was[2], status = 0;
     int32_t bytes = -1;
     codec_clocks(1 << 8, was);
@@ -374,18 +375,17 @@ static int32_t processor_encode(uint32_t to, uint32_t room, const uint8_t quanti
     SCALER(0x144) = 0x3f;
     clocks_on(0x30, 1 << 7);
     fine = fine && encoder_reset(per_ms) &&
-           scaler_setup(PROCESSOR_PICTURE, PROCESSOR_PITCH, KZ_PHOTO_W, KZ_PHOTO_H,
-                        0, KZ_PHOTO_W, KZ_PHOTO_W, KZ_PHOTO_H);
+           scaler_setup(from, PROCESSOR_PITCH, f.w, f.h, 0, f.w, f.w, f.h);
     if (fine) {
         ENCODER(0) = 4;
         ENCODER(0x28) = 0xfd0000;
         ENCODER(0x40) = 1;
-        ENCODER(0x44) = KZ_PHOTO_H << 16 | KZ_PHOTO_W;
+        ENCODER(0x44) = (uint32_t)f.h << 16 | f.w;
         ENCODER(0x48) = 0;
         ENCODER(0x4c) = 0;
         ENCODER(0x50) = 0;
         ENCODER(0x80) = PROCESSOR_RESTART;
-        ENCODER(0x100) = PAST_CACHE(PROCESSOR_PICTURE);
+        ENCODER(0x100) = PAST_CACHE(from);
         ENCODER(0x10c) = PAST_CACHE(to);
         ENCODER(0x110) = room;
         ENCODER(0x11c) = 0;

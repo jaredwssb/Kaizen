@@ -1,4 +1,6 @@
+import json
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 
@@ -10,6 +12,22 @@ import looks
 class Looks(unittest.TestCase):
     def test_header_is_current(self):
         self.assertEqual((XE2 / 'looks.h').read_text(), looks.header(), 'run python3 camera/xe2/looks.py')
+
+    def test_companion_profile(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'looks.json'
+            values = looks.read_profile(looks.PROFILE)
+            values['Daylight'] = 87
+            path.write_text(json.dumps(values))
+            self.assertIn('{ 0, 4 }, 87,', looks.header(path))
+            for invalid in [-1, 101, 1.5, True, '0', None]:
+                path.write_text(json.dumps(dict(values, Daylight=invalid)))
+                with self.assertRaises(ValueError):
+                    looks.header(path)
+            del values['Silver']
+            path.write_text(json.dumps(values))
+            with self.assertRaises(ValueError):
+                looks.header(path)
 
     def test_gray_stays_gray_and_in_place(self):
         for item in looks.LOOKS:

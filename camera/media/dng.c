@@ -101,10 +101,11 @@ void kz_dng_header(uint8_t *file, const struct kz_dng *photo)
     tag_long(file + DNG_ACTIVE + 4, KZ_RAW_LEFT);
     tag_long(file + DNG_ACTIVE + 8, KZ_RAW_BOTTOM);
     tag_long(file + DNG_ACTIVE + 12, KZ_RAW_RIGHT);
-    tag_long(file + DNG_ORIGIN, KZ_CROP_X - KZ_RAW_LEFT);   // from the active corner
-    tag_long(file + DNG_ORIGIN + 4, KZ_CROP_Y);
-    tag_long(file + DNG_SIZE, KZ_PHOTO_W);
-    tag_long(file + DNG_SIZE + 4, KZ_PHOTO_H);
+    struct kz_frame f = kz_frame(photo->frame);
+    tag_long(file + DNG_ORIGIN, KZ_CROP_X - KZ_RAW_LEFT + (KZ_PHOTO_W - f.w) / 2);   // from the active corner
+    tag_long(file + DNG_ORIGIN + 4, KZ_CROP_Y + (KZ_PHOTO_H - f.h) / 2);
+    tag_long(file + DNG_SIZE, f.w);
+    tag_long(file + DNG_SIZE + 4, f.h);
 }
 
 void kz_dng_date(uint8_t *file, const char *date)
@@ -128,6 +129,10 @@ bool kz_dng_read(const uint8_t *file, struct kz_dng *photo)
     const uint8_t *exif = file + DNG_EXIF + 2, *glass = file + DNG_GLASS;
     bool lens = tag_get(exif + 12) == (TAG_RATIONAL << 16 | 33437);     // it comes before the ISO
     *photo = (struct kz_dng){ .lens.aperture = 0 };
+    for (unsigned i = 1; i < KZ_FRAMES; i++) {
+        struct kz_frame f = kz_frame(i);
+        if (tag_get(file + DNG_SIZE) == f.w && tag_get(file + DNG_SIZE + 4) == f.h) photo->frame = (uint8_t)i;
+    }
     if (lens) {
         photo->lens = (struct kz_glass){ (uint16_t)tag_get(glass + GLASS_F), (uint16_t)tag_get(glass + GLASS_FOCAL),
             (uint16_t)tag_get(glass + GLASS_RANGE), (uint16_t)tag_get(glass + GLASS_RANGE + 8),

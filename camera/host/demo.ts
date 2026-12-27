@@ -16,6 +16,7 @@ type Menu = Record<Button, () => void> & {
   draw(): number;
   count(): number;
   choices(): number;
+  crop(): number;
   row(): number;
   active(): number;
   confirming(): number;
@@ -187,6 +188,8 @@ function refresh() {
   const selected = menu.selected();
   const applied = menu.applied();
   const committed = menu.committed();
+  const crop = menu.crop();
+  element('crop').style.clipPath = `inset(${50 * (1 - (crop & 65535) / 3264)}% ${50 * (1 - (crop >>> 16) / 4896)}%)`;
   const row = menu.row();
   if (previousRow !== row) showRow();
   previousRow = row;

@@ -350,7 +350,7 @@ static bool still_exposure(const struct ui *u, const struct exposure *e)
     still.time = eighths[speed] ? eighths[speed] : divide(lines * 8 * STILL_CLOCKS, SHUTTER_CLOCKS);
     still.rest = divide((REST_200 * 200 << stops) + iso / 2, iso);
     still.photo = (struct kz_dng){ { lines * STILL_CLOCKS / 100, PIXEL_KHZ * 10 }, (uint16_t)iso, 0,
-                                   { 0, KZ_GREEN, 0 }, u->menu.committed[KZ_LOOK], (uint8_t)stops, { .aperture = 0 } };
+                                   { 0, KZ_GREEN, 0 }, u->menu.committed[KZ_LOOK], (uint8_t)stops, { .aperture = 0 }, u->menu.committed[KZ_FRAME] };
 #ifdef KZ_XE2_COLD
     lens_tells(&still.photo.lens);
 #endif

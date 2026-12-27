@@ -33,8 +33,9 @@ static const char *const choices[KZ_ROWS][KZ_RECIPE_COUNT] = {
     {"Daylight", "Chrome", "Golden Hour", "Alpine", "Pastel", "Silver", "Amber"},
     {"Auto", "200", "400", "800", "1600", "3200", "6400"},
     {"One", "Burst", "2 s", "10 s"},
+    {"Native", "Half-frame", "Square", "Super Panavision", "X-Pan"},
 };
-static const char *const row_names[KZ_ROWS] = {"Look", "ISO", "Drive"};
+static const char *const row_names[KZ_ROWS] = {"Look", "ISO", "Drive", "Frame"};
 static const char *const speeds[KZ_SPEED_COUNT] = {
     "", "B", "T", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/180", "1/250", "1/500",
     "1/1000", "1/2000", "1/4000", "A"
@@ -192,7 +193,12 @@ static struct kz_rect cell(struct brush b, const struct kz_menu *m, const struct
         box(b, r.x, r.y + KZ_THUMB_H, r.w, r.h - KZ_THUMB_H, BLACK);
     } else {
         box(b, r.x, r.y, r.w, r.h, BLACK);
-        text(b, r.x, MIDDLE_LINE, choices[m->row][i], selected ? white : gray);
+        if (m->row == KZ_FRAME) {
+            static const struct kz_frame icons[] = {{54, 36}, {30, 40}, {38, 38}, {62, 28}, {66, 24}};
+            int w = icons[i].w, h = icons[i].h, x = r.x + (r.w - w) / 2, y = r.y + (KZ_THUMB_H - h) / 2;
+            box(b, x, y, w, h, selected ? white[15] : gray[15]);
+            box(b, x + 3, y + 3, w - 6, h - 6, BLACK);
+        } else text(b, r.x, MIDDLE_LINE, choices[m->row][i], selected ? white : gray);
     }
     if (selected || kept)
         box(b, r.x, BAR_Y, r.w, BAR_H, kept ? white[15] : orange[15]);
@@ -220,7 +226,11 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
         if (m->selected[i] >= kz_row_count(i) || m->committed[i] >= kz_row_count(i))
             return false;
 
-    static const int lines[KZ_ROWS] = {FIRST_LINE, MIDDLE_LINE, LAST_LINE};
+#ifdef KZ_FUJI_CAPTURE
+    static const int lines[] = {FIRST_LINE, MIDDLE_LINE, LAST_LINE};
+#else
+    static const int lines[] = {34, 68, 102, LAST_LINE};
+#endif
     struct brush b = {out, s};
     bool open = m->mode != KZ_SHOOTING, full = !s->valid || open != s->open;
     int status = m->failed ? FAILED : m->mode == KZ_CONFIRMING ? APPLYING : NORMAL;
@@ -237,7 +247,7 @@ bool kz_draw_strip(struct kz_strip *s, const struct kz_surface *out, const struc
     } else if (full || s->row != m->row) {
         full = true;
         box(b, 0, 0, KZ_STRIP_W, KZ_STRIP_H, BLACK);
-        for (int i = 0; i < KZ_ROWS; i++)
+        for (int i = 0; i < KZ_VISIBLE_ROWS; i++)
             text(b, KZ_MARGIN, lines[i], row_names[i], i == m->row ? white : gray);
         if (m->row == KZ_LOOK)
             name(b, m, status);

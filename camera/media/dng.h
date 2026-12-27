@@ -1,6 +1,7 @@
 #ifndef KZ_DNG_H
 #define KZ_DNG_H
 #include <stdbool.h>
+#include "../frame.h"
 #include <stdint.h>
 
 // An uncompressed X-E2 DNG. The sensor writes its mosaic straight into the
@@ -24,6 +25,7 @@ struct kz_dng {
         uint16_t focal, shortest, longest, bright[2];   // 0.1 mm, and the widest apertures at both ends
         char name[33];
     } lens;
+    uint8_t frame;
 };
 void kz_dng_header(uint8_t file[KZ_DNG_HEADER], const struct kz_dng *photo);
 // "2026:12:24 10:30:00". The header leaves the time unknown.

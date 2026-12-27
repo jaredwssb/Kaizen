@@ -6,6 +6,8 @@ chroma scale. Every look puts the same mid gray in the same place, so the exposu
 A look also has its film's speed and latitude. `iso` is how far Auto ISO goes, both ways. With a
 dynamic range of 200 or 400 % the sensor gets one or two stops less light, so that much more fits
 under its white, and LIFTS brings everything but the highlights back up before the matrix."""
+import argparse
+import json
 from pathlib import Path
 
 # Sensor color to sRGB. Rows add up to 1, which keeps gray gray.
@@ -91,7 +93,7 @@ def lift(dr):
     return [a | b << 16 for a, b in zip(gains[::2], gains[1::2])]
 
 
-def look(name, dr, iso, contrast, color=(1, 1), warm=(1, 1), mix=SAME, low=0, high=1, gray=None, tone=(1, 1, 1)):
+def look(name, dr, iso, contrast, color=(1, 1), warm=(1, 1), mix=SAME, low=0, high=1, gray=None, tone=(1, 1, 1), halation=0):
     matrix = times(mix, CAMERA)
     if gray:
         matrix = [[t * v for v in times([gray], CAMERA)[0]] for t in tone]
@@ -101,26 +103,42 @@ def look(name, dr, iso, contrast, color=(1, 1), warm=(1, 1), mix=SAME, low=0, hi
     pair = lambda a, b=0: (a & 0x1fff) | (b & 0x1fff) << 16
     p = [round(16383 * min(max(v, 0), 1)) for v in points(curve(contrast, low, high), WIDTHS)]
     assert iso[0] >= 2 * dr and iso[1] >= max(iso[0], ISOS[1]), "the dynamic range needs a higher ISO"
-    return dict(name=name, stops=RANGES.index(dr), iso=[ISOS.index(v) for v in iso],
+    return dict(name=name, halation=halation, stops=RANGES.index(dr), iso=[ISOS.index(v) for v in iso],
                 words=[w for a, b, c in q10 for w in (pair(a, b), pair(c))] +
                       [p[i] | p[i + 1] << 16 for i in range(0, 28, 2)] + [pair(round(1024 * c)) for c in color],
                 warm=[round(256 * v) for v in warm],
                 light=flat(light), back=[0] * 9 if gray else flat(inverse(light)))
 
 
-def header():
+PROFILE = Path(__file__).resolve().parents[2] / 'apps/companion/kaizen/kaizen-looks.json'
+
+
+def read_profile(path):
+    values = json.loads(path.read_text())
+    names = [item['name'] for item in LOOKS]
+    if not isinstance(values, dict) or set(values) != set(names):
+        raise ValueError('Expected exactly the seven Kaizen look names')
+    if any(type(v) is not int or not 0 <= v <= 100 for v in values.values()):
+        raise ValueError('Halation must be an integer from 0 to 100')
+    return {name: values[name] for name in names}
+
+
+def header(profile=PROFILE):
+    amounts = read_profile(profile)
     rows = []
-    for item in map(lambda l: look(**l), LOOKS):
+    for definition in LOOKS:
+        item = look(**definition, halation=amounts[definition['name']])
         words = ''.join(('\n        ' if i % 8 == 0 else ' ') + f'0x{w:08x},' for i, w in enumerate(item['words']))
         nine = lambda v: '{ ' + ', '.join(map(str, v)) + ' }'
         rows.append(f"    {{   /* {item['name']} */\n        {nine(item['warm'])}, {item['stops']}, "
-                    f"{nine(item['iso'])}, {nine(item['light'])},\n"
+                    f"{nine(item['iso'])}, {item['halation']}, {nine(item['light'])},\n"
                     f"        {nine(item['back'])}, {{{words} }} }},\n")
     return ('/* Made by looks.py. Matrix, tone curve and chroma as the EXR II\'s registers hold them. */\n'
             'enum { LOOK_MATRIX = 6, LOOK_CURVE = 14, LOOK_CHROMA = 2, LOOK_WORDS = 22 };\n'
             'struct look {\n    uint16_t warm[2];           /* red and blue light, 256 as metered */\n'
             '    uint8_t stops;              /* of dynamic range beyond 100 % */\n'
             '    uint8_t iso[2];             /* the lowest and highest of Auto: 0 for 200 to 5 for 6400 */\n'
+            '    uint8_t halation;           /* processed photos only, 0 to 100 */\n'
             '    int16_t light[9], back[9];  /* metered light to the curve and back, 1024 is 1; no way back is 0 */\n'
             '    uint32_t words[LOOK_WORDS];\n};\n'
             f'static const struct look looks[{len(rows)}] = {{\n' + ''.join(rows) + '};\n'
@@ -131,4 +149,10 @@ def header():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--import-looks', type=Path, help='Apply a Kaizen looks JSON file exported by Companion')
+    args = parser.parse_args()
+    if args.import_looks:
+        values = read_profile(args.import_looks)
+        PROFILE.write_text(json.dumps(values, indent=2) + '\n')
     Path(__file__).with_name('looks.h').write_text(header())

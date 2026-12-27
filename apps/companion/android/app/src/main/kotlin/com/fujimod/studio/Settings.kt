@@ -63,6 +63,7 @@ internal fun Favorites(screen: Screen, send: (Event) -> Unit, library: (LibraryE
             Text(screen.settings.total.toString(), color = muted)
         }
     }
+    KaizenLooks()
     Text("Custom settings", Modifier.padding(vertical = 16.dp), color = muted)
     LazyVerticalGrid(GridCells.Adaptive(154.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -63,11 +63,15 @@ offline. Building it needs Clang with WebAssembly support, `wasm-ld` and
 Node 22.18+ or 24+. See the [setup notes](docs/development.md#browser-prototype)
 for sparse checkouts and tool paths.
 
-The demo starts in Shoot. Press **Q** for the quick menu. **↑ ↓** choose between Look, ISO and Drive. Click a
+The demo starts in Shoot. Press **Q** for the quick menu. **↑ ↓** choose Look, ISO, Drive or Frame. Click a
 choice, drag the top dial or use **← →** to try one. An orange bar marks the choice
 on trial. The white bar stays on the kept one until you press **Enter** or
 **MENU/OK**. **Esc** undoes. **Space** or **AF** simulates a half-press and returns
 to shooting, where the dial does nothing. Press **Q** to reopen.
+
+The five Frame icons show native 3:2, half-frame portrait, square, Super Panavision and X-Pan.
+The [native emulator build](docs/development.md#framing-and-film-effects) saves the chosen crop
+and applies ISO-linked grain and optional per-look halation to JPEGs.
 
 From Shoot, press **P** to review photos. **Esc** steps out to a twelve-photo
 grid, then back to Shoot. **Enter** steps in to a photo, then a 100% center

@@ -339,13 +339,13 @@ RAM checkpoint is involved.
 
 ### The settings file
 
-Look, ISO, drive, files and brightness are in [`KAIZEN.SET`](../camera/media/settings.h) in the
+Look, ISO, drive, frame, files and brightness are in [`KAIZEN.SET`](../camera/media/settings.h) in the
 card's root, so the emulator build needs neither Fuji nor the camera's internal flash for them.
 The file has two records of one sector each, written in turn, with a count and a checksum. The newest
 whole record counts. If the power goes while one is written, the other one still has the choices from before.
 The first change makes the file. After that a change writes one sector and leaves the file system alone.
 
-New records use `KAIZEN 2`. Two builds wrote different Drive choices under `KAIZEN 1`.
+New records use `KAIZEN 2`. Frame uses the previously zero byte at offset 19. Zero keeps the native frame. Two builds wrote different Drive choices under `KAIZEN 1`.
 Code 0 means One in both. Only the Burst build wrote code 3, for the ten-second timer.
 Codes 1 and 2 are ambiguous, so Kaizen selects One for either and keeps the other settings.
 The next settings change writes version 2 to the alternate sector. If that write is interrupted,
@@ -550,6 +550,45 @@ order of their supplies and the registers that count are the same. The words for
 and 0.38 s with Fuji. The LCD's light is back after 0.26 and 0.37 s. The test also compares the pictures that the outputs put together, and
 lets the eye come and go during Q, Setup, Review, the self-timer, a photo, twelve times in a row, after a crash and before the power switch.
 It needs the emulator from the submodule in `mod-source`, which has the eye sensor's input and the viewfinder's panel.
+
+### Framing and film effects
+
+Open Q and move down three times to Frame. Turn the dial for a centered crop and press OK to keep it.
+On the standalone X-E2 the display controller changes the live window on both panels. Metering and
+focus still see the full feed. The USB build that hands capture to Fuji keeps its original three rows.
+
+| Frame icon from the left | JPEG pixels |
+| --- | --- |
+| Native 3:2 | 4896 × 3264 |
+| Half-frame portrait 3:4 | 2448 × 3264 |
+| Square | 3264 × 3264 |
+| Super Panavision 2.20:1 | 4896 × 2224 |
+| X-Pan 65:24 | 4896 × 1808 |
+
+The [dimensions](../camera/frame.h) round to whole 16 × 8 JPEG units. EXIF and the thumbnail
+follow the crop. DNG stores a reversible default crop and keeps the full mosaic and full preview.
+Run `make session-run SESSION_MODES=cold-frames` to exercise both displays, both encoders,
+Review and persistence. The captures are in `build/kaizen/session/frame-*.png`.
+
+[Film processing](../camera/xe2/film.h) runs on the JPEG worker after the RAW preview is complete.
+Each exposure gets its own irregular clusters of luminance grain. The strength follows the actual
+ISO, including intermediate Auto values. Halation spreads light from highlights into adjacent darker
+areas using a 408 × 272 brightness map, two separable blur passes and warm spill. Zero strength
+skips the map. Both paths use the same bounded scratch space and leave live view and DNG data alone.
+The hardware path works directly on packed pixel pairs before encoding. The fallback applies the
+effects to eight rows at a time.
+
+In Companion, open **Settings → Kaizen looks**, set halation from 0 to 100 for each look and
+choose **Export looks**. Golden Hour starts at 42 and the other six start at zero.
+Import the file on the build machine from the repository root.
+
+```sh
+python3 camera/xe2/looks.py --import-looks ~/Downloads/kaizen-looks.json
+make session-build
+```
+
+The importer checks all seven names and strengths, updates the [shared settings](../apps/companion/kaizen/kaizen-looks.json)
+and regenerates the camera table. Transfer is file-based. Companion does not write to the camera.
 
 ### Manual focus experiment
 
@@ -791,7 +830,7 @@ take a burst with the choice from Q.
 
 | Check | Result in the emulator |
 | --- | --- |
-| Kaizen alone at 1/125 s, 3 s | 18 photos, one every 167 ms, 56 live pictures between them |
+| Kaizen alone at 1/125 s, 3 s | 17 photos, one every 179 ms, 53 live pictures between them |
 | The same, RAW and JPEG, 0.9 s | 6 of each |
 | Kaizen next to Fuji's software, 1.5 s | 9 photos |
 | Fuji's software with its fastest drive and the electronic shutter, 1.75 s | 13 photos |

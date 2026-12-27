@@ -2,7 +2,7 @@
 
 unsigned kz_row_count(unsigned row)
 {
-    static const uint8_t counts[KZ_ROWS] = {KZ_RECIPE_COUNT, KZ_ISO_COUNT, KZ_DRIVE_COUNT};
+    static const uint8_t counts[KZ_ROWS] = {KZ_RECIPE_COUNT, KZ_ISO_COUNT, KZ_DRIVE_COUNT, KZ_FRAMES};
     return row < KZ_ROWS ? counts[row] : 0;
 }
 
@@ -61,7 +61,7 @@ bool kz_menu_press(struct kz_menu *menu, enum kz_control control)
     case KZ_DOWN:
         if (menu->mode == KZ_BROWSING && control == KZ_UP && menu->row > 0)
             menu->row--;
-        if (menu->mode == KZ_BROWSING && control == KZ_DOWN && menu->row < KZ_ROWS - 1)
+        if (menu->mode == KZ_BROWSING && control == KZ_DOWN && menu->row < KZ_VISIBLE_ROWS - 1)
             menu->row++;
         return true;
 

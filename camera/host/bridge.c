@@ -30,6 +30,11 @@ BUTTON(half, XE2_KEY_S1)
 
 EXPORT(count) int count(void) { return KZ_RECIPE_COUNT; }
 EXPORT(choices) int choices(void) { return kz_row_count(menu.row); }
+EXPORT(crop) uint32_t crop(void)
+{
+    struct kz_frame f = kz_frame(menu.selected[KZ_FRAME]);
+    return (uint32_t)f.w << 16 | f.h;
+}
 EXPORT(row) int row(void) { return menu.row; }
 EXPORT(active) int active(void) { return menu.mode != KZ_SHOOTING; }
 EXPORT(confirming) int confirming(void) { return menu.mode == KZ_CONFIRMING; }

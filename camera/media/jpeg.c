@@ -173,14 +173,19 @@ static bool thumbnail(struct kz_decoder *d, struct kz_card *card)
     return draw_jpeg(d, 0);
 }
 
-static bool dng_preview(struct kz_decoder *d)
+static bool dng_preview(struct kz_decoder *d, unsigned frame)
 {
     enum { ROW = 3 * KZ_PREVIEW_W };
-    const struct kz_image *t = d->tile;
+    struct kz_frame f = kz_frame(frame);
+    if (!place(d, f.w, f.h)) return false;
+    const struct kz_image *t = &d->fit;
     uint8_t *row = (uint8_t *)d->pool;
     if (t->w > KZ_PREVIEW_W || t->h > KZ_PREVIEW_H) return false;
-    coordinates(d->x, t->w, KZ_PREVIEW_W, false);
-    coordinates(d->y, t->h, KZ_PREVIEW_H, false);
+    unsigned w = f.w / 6, h = f.h / 6;
+    coordinates(d->x, t->w, w, false);
+    coordinates(d->y, t->h, h, false);
+    for (unsigned x = 0; x < t->w; x++) d->x[x] += (KZ_PREVIEW_W - w) / 2;
+    for (unsigned y = 0; y < t->h; y++) d->y[y] += (KZ_PREVIEW_H - h) / 2;
     for (unsigned y = 0, at = 0; y < t->h; at = d->y[y++] + 1) {
         if (!kz_skip(&d->stream, (d->y[y] - at) * ROW) || kz_read(&d->stream, row, ROW) != ROW) return false;
         uint32_t *to = d->screen + (t->y + y) * 720 + t->x;
@@ -236,7 +241,7 @@ static bool decode(struct kz_decoder *d, struct kz_card *card, const struct kz_i
         uint8_t *header = (uint8_t *)d->pool;
         return kz_open(&d->stream, card, tile->index) &&
                kz_read(&d->stream, header, KZ_DNG_HEADER) == KZ_DNG_HEADER && kz_dng_read(header, &photo) &&
-               (tile->detail ? dng_detail(d, &photo) : dng_preview(d));
+               (tile->detail ? dng_detail(d, &photo) : dng_preview(d, photo.frame));
     }
     if (!tile->detail && (preview_ready || (tile->w == 162 && tile->h == 108)) &&
         open_picture(&d->stream, card, tile->index) && thumbnail(d, card)) {

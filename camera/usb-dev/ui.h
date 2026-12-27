@@ -196,6 +196,7 @@ static void ui_draw(struct ui *u);
 #ifdef KZ_XE2_COLD      /* ../experiment/finder.h */
 static bool finder_on(void), finder_moves(void), finder_photo(const struct ui *u, bool detail), finder_off(struct clock *c), finder_shows(void);
 static void finder_place(const struct ui *u), finder_waits(void), finder_forgets(void), finder_dark(struct ui *u);
+static void finder_frame(const struct ui *u);
 static bool lens_busy(void);        /* ../experiment/lens.h */
 static void lens_leaves(struct ui *u);
 struct kz_glass;
@@ -276,6 +277,9 @@ static void ui_draw(struct ui *u)
     u->strip.notice = still.notice;
     u->strip.saving = (uint8_t)still.waiting;
     u->strip.seconds = still.seconds;
+#endif
+#ifdef KZ_XE2_COLD
+    finder_frame(u);
 #endif
     kz_draw_strip(&u->strip, &out, &u->menu, &u->dials, UI_PICTURES);
     for (int i = 0; i < u->strip.count; i++)

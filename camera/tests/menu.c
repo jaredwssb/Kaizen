@@ -144,12 +144,15 @@ static void rows(void)
     assert(m.selected[KZ_ISO] == KZ_ISO_COUNT - 1 && m.committed[KZ_ISO] == 3 && !kz_menu_request(&m));
     kz_menu_press(&m, KZ_DOWN);
     kz_menu_press(&m, KZ_DOWN);
+    assert(m.row == KZ_FRAME);
+    kz_menu_press(&m, KZ_DIAL_RIGHT);
+    kz_menu_press(&m, KZ_UP);
     kz_menu_press(&m, KZ_DIAL_LEFT);
     assert(m.row == KZ_DRIVE && m.selected[KZ_DRIVE] == 0);
     kz_menu_press(&m, KZ_DIAL_RIGHT);
     kz_menu_press(&m, KZ_MENU_OK); // Keeps every row.
     assert(m.mode == KZ_SHOOTING && m.committed[KZ_LOOK] == 2 &&
-           m.committed[KZ_ISO] == KZ_ISO_COUNT - 1 && m.committed[KZ_DRIVE] == 1);
+           m.committed[KZ_ISO] == KZ_ISO_COUNT - 1 && m.committed[KZ_DRIVE] == 1 && m.committed[KZ_FRAME] == KZ_HALF);
     kz_menu_press(&m, KZ_QUICK_MENU);
     assert(m.row == KZ_LOOK);
     kz_menu_press(&m, KZ_DOWN);

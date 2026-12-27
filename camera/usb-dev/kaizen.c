@@ -1,6 +1,9 @@
 /* Kaizen resident on an X-E2 4.11: takes both cores and the USB connection from Fuji's running
  * software and keeps them until someone presses the shutter or Fn2, the host says leave or falls
  * silent, or the cable goes. Fuji then carries on. RAM only. Build: build.py --linked=0x398000 */
+#ifndef KZ_XE2_EMULATOR
+#define KZ_FUJI_CAPTURE  // Fuji owns the JPEG in the USB-only build.
+#endif
 #include "link.h"
 #include "exposure.h"
 #include "ui.h"
