@@ -63,7 +63,7 @@ __attribute__((used)) void cold_main(void)
     uint32_t woke = TRACE(30) = tick(&now);
     if (factory) lamp(true, true);
     cold_dials();
-    cold_date(&now, STORE->date);
+    if (!controller_date(&now, STORE->date)) STORE->date[1] = STORE->date[2] = 1;
     finder.place = STORE->date[4] + STORE->date[5];     /* somewhere else after each start */
     card_start(&now);
     settings_recall(PER_MS);

@@ -1,20 +1,6 @@
 // X-E2 4.11 emulator only. What Kaizen alone has to find out about time and the card, and otherwise
 // asks Fuji's software for.
 
-// The power controller counts the seconds since 2000, in the camera's local time.
-static void cold_date(struct clock *c, volatile uint8_t *date)
-{
-    enum { SECONDS = 0x41, TRIES = 5 };
-    uint8_t d[6] = { 0, 1, 1, 0, 0, 0 };
-    uint32_t seconds, low, tries = 0;
-    do {
-        seconds = low = controller_read(c, SECONDS);
-        for (unsigned i = 1; i < 4; i++) seconds |= (uint32_t)controller_read(c, SECONDS + i) << 8 * i;
-    } while (controller_read(c, SECONDS) != low && ++tries < TRIES);
-    kz_date_add(d, seconds - c->ms / 1000);
-    for (unsigned i = 0; i < 6; i++) date[i] = d[i];
-}
-
 static bool card_command(struct clock *c, uint32_t command, uint32_t argument)
 {
     uint32_t began = tick(c), status;

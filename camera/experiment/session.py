@@ -1344,6 +1344,57 @@ def still_burst():
     print(f"PASS  Bursts by Kaizen and by Fuji, chosen in Q, and Fuji's drive and timer go back. {count} photos")
 
 
+def cold_halation():
+    """Interrupt an actual JPEG in the row filter, then fill and drain the burst queue."""
+    def setup():
+        camera = Cold()
+        camera.advance(900)
+        camera.quick_menu(0)
+        camera.dial(2)  # Golden Hour
+        camera.key(100)
+        camera.advance(500)
+        camera.speed("125")
+        choose_drive(camera, "burst")
+        return camera, Stills(camera)
+
+    camera, stills = setup()
+    stills.taken(60)
+    stills.saved(1)
+    reference = stills.read(1, "JPG")
+    del stills, camera
+
+    camera, stills = setup()
+    stills.taken(60)
+    camera.advance(4000, lambda: camera.word(TRACE + 140) > 256)
+    paused = set()
+
+    def watch(times):
+        if times:
+            assert not camera.word(TRACE + 80) and not stills.by_hardware()
+            paused.add(camera.word(TRACE + 140))
+        return False
+
+    times, pictures = stills.burst(570, watch)
+    assert len(times) == 4 and max(b - a for a, b in zip(times, times[1:])) < 180, times
+    assert len(paused) == 1 and min(paused) > 256 and camera.word(TRACE + 144) == 1, paused
+    stills.saved(1 + len(times), 60000)
+    assert stills.read(1, "JPG") == reference and stills.by_hardware() == 1 + len(times)
+    assert not camera.word(TRACE + 140) and pictures >= 2 * len(times) - 2
+    alike([camera.jpeg(n) for n in range(2, len(times) + 2)])
+    print(f"Halation paused at row {min(paused)}, first JPEG byte-identical after {len(times)} more photos", flush=True)
+
+    # With eight frames waiting, a held shutter must let the worker free a slot.
+    times, _ = stills.burst(12000, lambda shots: len(shots) >= 9)
+    assert len(times) == 9 and max(b - a for a, b in zip(times, times[1:8])) < 180, times
+    assert times[8] - times[7] > 180 and camera.word(TRACE + 80) > stills.stored, times
+    first = stills.stored + 1
+    stills.saved(len(times), 60000)
+    assert stills.by_hardware() == stills.stored
+    alike([camera.jpeg(n) for n in range(first, first + len(times))])
+    check_card(camera.media.medium())
+    print("PASS  Halation yields to shooting, resumes exactly and drains a full queue")
+
+
 def cold_burst():
     """Bursts of a Kaizen that runs alone."""
     camera = Cold()
@@ -4264,6 +4315,8 @@ if __name__ == "__main__":
             look_range()
         elif mode == "still-burst":
             still_burst()
+        elif mode == "cold-halation":
+            cold_halation()
         elif mode == "cold-burst":
             cold_burst()
         elif mode in ("burst-low", "burst-high"):

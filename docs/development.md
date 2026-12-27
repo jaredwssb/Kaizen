@@ -837,11 +837,23 @@ choices of the same row, so there is never both. A lost photo, a card that is go
 
 The emulator delivers a 34 MB frame in about 25 ms. With the motor and brake delays included,
 JPEG shots at 1/125 s start about 179 ms apart in the emulator. Real sensor readout and burst speed
-still need measurement. Until its JPEG is made each frame needs one of four places in RAM, or eight
+still need measurement. Until the card write finishes each frame needs one of four places in RAM, or eight
 when Kaizen started the camera. How long a burst goes on without a pause therefore depends on
 core 1. It makes the picture with Fuji's hardware first and shrinks that for Review and the thumbnail, instead of
 developing them from the samples. When two or more places are occupied, the worker gives the oldest
 ready photo priority for writing to the card. This frees space for the next exposure during a burst.
+
+When a look includes halation, core 0 signals capture activity to core 1. The JPEG worker
+checks every eight rows. It can pause with the next row, highlight history and partially
+processed picture in RAM while the shutter runs. Card writes and halation share this worker.
+Only a finished JPEG goes to the card. If Fuji takes control and can reuse the picture buffer,
+Kaizen rebuilds the interrupted hardware JPEG from its retained mosaic.
+
+Holding Burst gives capture priority through the short intervals between exposures. If all
+slots fill, the worker finishes a photo and writes it so another exposure can start. This
+can delay the ninth photo on a standalone boot or the fifth alongside Fuji. The delay depends
+on the scene. Run `make session-run SESSION_MODES=cold-halation` to check that an interruption
+preserves the entire JPEG byte for byte and that a held burst drains a full queue.
 
 `cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
 switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji
@@ -906,7 +918,10 @@ give "Photo not saved".
 
 Kaizen talks to the SD host as Fuji's driver does: CMD13 until the card is ready, then CMD25 with
 DMA and an automatic CMD12. Fuji started the card, and Kaizen still takes its bus address,
-size and write protection from Fuji's memory, as well as the date. Since Fuji keeps parts
+size and write protection from Fuji's memory, as well as the initial date. On returning
+from a Fuji exposure, Kaizen refreshes the time from the power controller because Fuji's
+calendar task was paused. Shots already in RAM keep their original capture times.
+Since Fuji keeps parts
 of the FAT in RAM, it has to unmount and mount the card before its next photo if Kaizen has
 written to it. That takes about 0.1 s, once, and has to happen in Fuji's UI task. From
 Kaizen's own task, the UI saw a card that was half there, said "Card error" and took no photo.

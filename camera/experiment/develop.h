@@ -44,7 +44,11 @@ struct shot {
     struct kz_dng photo;
 };
 // Both cores use this past their caches. Whole cache lines, so that nothing else is in them.
-static struct shots { struct shot each[SHOT_MOST]; uint32_t stop, taken, per_ms; } __attribute__((aligned(32))) shots_memory;
+static struct shots {
+    struct shot each[SHOT_MOST];
+    uint32_t stop, taken, per_ms;
+    uint32_t shooting, parked, restart; // core 0 requests priority, core 1 yields, Fuji invalidates the frame
+} __attribute__((aligned(32))) shots_memory;
 #define SHOTS ((volatile struct shots *)((uint32_t)&shots_memory | 0x40000000u))
 
 // Whoever develops has this in its cache, and writes it back before another core goes on.
@@ -54,6 +58,7 @@ static struct developer {
     uint16_t gains[3];
     uint32_t order;             // of the still that `light` and `gains` are for
     uint32_t picture;           // and of the one that PROCESSOR_PICTURE is of, or 0
+    uint32_t next_row, to;      // paused packed JPEG, still owns PROCESSOR_PICTURE and SHOT_LINES
     bool unrepaired, failed;    // has it ever left us without a repair, or without a picture
 } __attribute__((aligned(32))) developer;
 
@@ -137,11 +142,24 @@ static bool develop_picture(uint32_t raw, const struct kz_dng *photo, uint32_t r
     return true;
 }
 
-// The JPEG behind the tags that end at `to`, or 0. Only the first two bytes of the
-// hardware's file are in the way: they fall on the last two of the tags.
+// Only core 1 touches the filter state. A new capture can interrupt it at a
+// row boundary. The shot remains SHOT_TAKEN until its JPEG is complete.
+static bool film_yield(void)
+{
+    if (!SHOTS->shooting && !SHOTS->stop) return false;
+    SHOTS->parked = 1;
+    return true;
+}
+
+// The JPEG behind the tags that end at `to`, or 0 for fallback or a pause.
+// The first two bytes of the hardware's file fall on the last two of the tags.
 static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t order, uint32_t file, uint32_t to, uint32_t coarse)
 {
-    if (!develop_may(developer.failed)) return 0;
+    if (!develop_may(developer.failed)) {
+        developer.next_row = developer.picture = 0;
+        TRACE(35) = 0;
+        return 0;
+    }
     volatile uint8_t *seam = (volatile uint8_t *)PAST_CACHE(to - 2);
     uint8_t quantizers[2][64], kept[2];
     uint32_t room = file + JPEG_STEP - to, most = TRACE(24) ? TRACE(24) : PROCESSOR_ROOM;
@@ -155,11 +173,26 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
         unsigned x = (KZ_PHOTO_W - f.w) / 2, y = (KZ_PHOTO_H - f.h) / 2;
         uint32_t *p = (uint32_t *)PROCESSOR_PICTURE + (y * PROCESSOR_PITCH + x) / 2;
         struct film *film = &((struct sample_lines *)SHOT_LINES)->film;
-        film_chroma(p, PROCESSOR_PITCH / 2, f.w, f.h);
-        if (film->strength) film_protect(film, p, PROCESSOR_PITCH / 2, f.w, f.h);
-        unsigned next = 0;
-        for (unsigned i = 0; i < f.h; i++, p += PROCESSOR_PITCH / 2) {
+        unsigned start = developer.next_row;
+        if (!start) {
+            film_chroma(p, PROCESSOR_PITCH / 2, f.w, f.h);
+            if (film->strength) film_protect(film, p, PROCESSOR_PITCH / 2, f.w, f.h);
+        }
+        p += start * (PROCESSOR_PITCH / 2);
+        // The last completed row already loaded through start + FILM_AHEAD - 1.
+        unsigned next = start ? start + FILM_AHEAD : 0;
+        for (unsigned i = start; i < f.h; i++, p += PROCESSOR_PITCH / 2) {
             if (film->strength) {
+                if (!(i & 7)) {
+                    TRACE(35) = i;  // active row and number of mid-frame pauses for emulator checks
+                    if (i && film_yield()) {
+                        TRACE(36)++;
+                        developer.picture = order;
+                        developer.next_row = i;
+                        developer.to = to;
+                        return 0;
+                    }
+                }
                 for (; next < f.h && next <= i + FILM_AHEAD; next++)
                     film_source(film, next, f.w, p + (next - i) * (PROCESSOR_PITCH / 2), NULL, NULL);
                 film_line(film, i, f.h);
@@ -168,6 +201,8 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
         }
         develop_flush();
     }
+    developer.next_row = 0;
+    TRACE(35) = 0;
     for (; !bytes && coarse <= KZ_ENCODE_COARSEST; coarse++) {
         for (unsigned i = 0; i < 2; i++) kz_encode_quantizers(quantizers[i], i, coarse);
         bytes = processor_encode(kz_frame(photo->frame), to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
@@ -204,7 +239,8 @@ static bool develop_next(void)
     for (int i = 0; i < SHOT_MOST; i++) {
         volatile struct shot *s = &SHOTS->each[i];
         if (s->state != SHOT_TAKEN) continue;
-        if (s->order == developer.picture) there = i;
+        // A partial software JPEG also owns the line buffers and encoder.
+        if (s->order == developer.picture || (s->rows && looks[s->photo.look].halation)) there = i;
         if (s->preview < KZ_PREVIEW_H && (slot < 0 || (int32_t)(s->order - SHOTS->each[slot].order) < 0)) slot = i;
     }
     if (there >= 0) slot = there;
@@ -245,14 +281,20 @@ static bool develop_next(void)
         s->state = SHOT_READY;
         return true;
     }
+    unsigned strength = looks[photo.look].halation;
+    if (strength && film_yield()) return false;
     struct kz_frame f = kz_frame(photo.frame);
     if (!s->rows) {
-        uint8_t *to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
-                                    &developer.encoder, lines->luma[0]);
-        uint32_t seed = s->order;
-        for (unsigned i = 0; i < 6; i++) seed = seed * 257 + s->date[i];
-        film_start(&lines->film, photo.iso, seed, looks[photo.look].halation);
+        uint8_t *to = (uint8_t *)developer.to;
+        if (!developer.next_row) {
+            to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
+                               &developer.encoder, lines->luma[0]);
+            uint32_t seed = s->order;
+            for (unsigned i = 0; i < 6; i++) seed = seed * 257 + s->date[i];
+            film_start(&lines->film, photo.iso, seed, strength);
+        }
         s->bytes = to ? develop_hardware(raw, &photo, s->order, file, (uint32_t)to, s->coarse) : 0;
+        if (SHOTS->parked) return false;
         if (s->bytes) {
             s->state = SHOT_READY;
             return true;

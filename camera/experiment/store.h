@@ -300,9 +300,19 @@ static bool store_next(void)
 static void develop_work(void)
 {
     develop_flush();
-    developer.picture = 0;                  // Fuji's software can have had the hardware since
-    // Drain ready photos before JPEG processing can fill every slot in a burst.
-    while (!SHOTS->stop && ((shot_count() >= 2 && store_next()) || develop_next() || store_erase() || store_settings() || store_next())) {}
+    // Fuji can reuse the packed frame while it has control. Start that
+    // JPEG again from the retained mosaic. Review uses its own buffer.
+    if (SHOTS->restart) {
+        developer.picture = developer.next_row = 0;
+        TRACE(35) = 0;
+        SHOTS->restart = 0;
+    }
+    SHOTS->parked = 0;
+    while (!SHOTS->stop) {
+        if (shot_count() >= 2 && store_next()) continue;
+        if (!SHOTS->parked && develop_next()) continue;
+        if (!store_erase() && !store_settings() && !store_next()) break;
+    }
     develop_flush();
 }
 
@@ -322,9 +332,14 @@ static void develop_begin(uint32_t per_ms, void (*work)(void))
 #endif
 }
 
-static void develop_service(uint32_t per_ms)
+static void develop_service(uint32_t per_ms, bool shooting)
 {
-    if (!develop_busy() && store_waits()) develop_begin(per_ms, develop_work);
+    SHOTS->shooting = shooting;
+    if (develop_busy() || !store_waits()) return;
+    // Let the second core sleep until capture ends or a card write needs it.
+    if (shooting && SHOTS->parked && STORE->asked == STORE->answered &&
+        STORE->erase == STORE->erased && shot_oldest(SHOT_READY) < 0) return;
+    develop_begin(per_ms, develop_work);
 }
 
 // With both cores Kaizen's, once: what it remembers from last time.
@@ -395,6 +410,7 @@ static bool develop_pause(uint32_t per_ms)
     barrier();
     while (develop_busy())
         if (tick(&c) > 4000) return false;
+    SHOTS->restart = 1;
     return true;
 }
 

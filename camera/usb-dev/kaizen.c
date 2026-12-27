@@ -275,7 +275,11 @@ __attribute__((used)) void kz_loop(void)
         // A press can come between the still's look at the buttons and the UI's. The UI
         // must not take what it saw then for a steady press of its own later.
         if (still_busy) ui.candidate = ui.held = ui_buttons() & 12;
-        develop_service(STATE->per_ms);
+        // The short live interval between burst frames still belongs to
+        // capture. With no free slot, finish the oldest photo so we can continue.
+        bool shooting = STATE->ui && !why && (still.state != STILL_READY ||
+                        (still.goes_on && !still.battery_end && SWITCH_IS_ON && shot_free() >= 0));
+        develop_service(STATE->per_ms, shooting);
         // No photo is left behind, unless the card takes more than a minute.
         if (STATE->ui && !why && still.state == STILL_READY && still_off(tick(&now)) && (!store_waits() || now.ms - still.on > 60000))
             power_off(&ui, &exposure);
@@ -451,6 +455,9 @@ static bool session(bool again)
     STATE->returns += again;
     ui.panel = 0;
 #ifdef KZ_XE2_EMULATOR
+    // Fuji's calendar task was paused while we had the cores. On return
+    // refresh the capture-time anchor from the battery-backed clock.
+    if (again) controller_date(&now, STORE->date);
     settings_recall(STATE->per_ms);
     if (STORE->recalled == RECALL_DONE) kept_look = STORE->settings.choice[KZ_LOOK];
 #endif

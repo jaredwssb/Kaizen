@@ -50,6 +50,23 @@ static uint8_t controller_read(struct clock *c, unsigned at)
 {
     return (uint8_t)serial_send(c, &controller, &(uint16_t){ (uint16_t)(at << 8) }, 1);
 }
+
+// The power controller counts the seconds since 2000, in the camera's local time.
+static bool controller_date(struct clock *c, volatile uint8_t *date)
+{
+    enum { SECONDS = 0x41, TRIES = 5 };
+    uint8_t d[6] = { 0, 1, 1, 0, 0, 0 };
+    uint32_t seconds, low, tries = 0;
+    do {
+        seconds = low = controller_read(c, SECONDS);
+        for (unsigned i = 1; i < 4; i++) seconds |= (uint32_t)controller_read(c, SECONDS + i) << 8 * i;
+    } while (controller_read(c, SECONDS) != low && ++tries < TRIES);
+    if (tries == TRIES || seconds < c->ms / 1000 || seconds == UINT32_MAX) return false;
+    kz_date_add(d, seconds - c->ms / 1000);
+    for (unsigned i = 0; i < 6; i++) date[i] = d[i];
+    return true;
+}
+
 static void serial_write(struct clock *c, const struct serial *s, unsigned at, unsigned value)
 {
     serial_send(c, s, &(uint16_t){ (uint16_t)(0x8000 | at << 8 | value) }, 1);

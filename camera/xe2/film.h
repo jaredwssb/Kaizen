@@ -126,7 +126,7 @@ static inline unsigned film_distance(uint32_t a, uint32_t b)
 
 // Probe opposite corners of each JPEG unit. Skip flat areas, including sky.
 // Work down each column so the original line above stays in a register.
-static void film_chroma(uint32_t *p, unsigned pitch, unsigned w, unsigned h)
+static __attribute__((noinline)) void film_chroma(uint32_t *p, unsigned pitch, unsigned w, unsigned h)
 {
     for (unsigned y = 0; y < h; y += 8, p += 8 * pitch) {
         for (unsigned x = 0; x < w / 2; x += 8) {
@@ -417,7 +417,7 @@ static uint32_t film_row(const struct film *f, unsigned y)
 }
 
 // All frame widths are multiples of 16 pixels, so each group has four complete stamps.
-static void film_packed(const struct film *f, uint32_t *p, unsigned y, unsigned w)
+static __attribute__((noinline)) void film_packed(const struct film *f, uint32_t *p, unsigned y, unsigned w)
 {
     uint32_t state = film_row(f, y);
     if (f->strength) film_spill(f, w, p, NULL, NULL, NULL);
