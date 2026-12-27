@@ -115,7 +115,8 @@ static void film_effects(void)
     int previous = 0;
     for (unsigned iso = 200; iso <= 6400; iso *= 2) {
         film_start(&f, iso, 57, 0, NULL);
-        int sum = 0, energy = 0;
+        int sum = 0, energy = 0, changed = 0;
+        int64_t fourth = 0;
         for (int y = 0; y < H; y++) {
             for (int i = 0; i < W / 2; i++) pairs[i] = 0x80808080u;
             film_packed(&f, pairs, 0, y, W);
@@ -124,9 +125,15 @@ static void film_effects(void)
                 int d = (int)(pairs[i / 2] >> (8 * (i & 1)) & 255) - 128;
                 sum += d;
                 energy += d * d;
+                changed += d != 0;
+                fourth += d * d * d * d;
             }
         }
         assert(abs(sum) < W * H / 8 && energy > previous);
+        // The original sparse pattern had heavy tails and left seven pairs
+        // out of eight untouched. Guard density and standardized fourth moment.
+        assert(changed > W * H * 2 / 5 && changed <= W * H / 2);
+        assert(fourth * W * H < 6LL * energy * energy);
         previous = energy;
     }
     // A bright half-plane spills only into the adjacent dark edge.
@@ -140,7 +147,10 @@ static void film_effects(void)
     memset(red, 0, sizeof red);
     film_packed(&f, pairs, (KZ_PHOTO_W - W) / 2, 30, W);
     film_planar(&f, luma[0], blue[0], red[0], (KZ_PHOTO_W - W) / 2, 30, W);
-    assert(red[0][W / 4] > 0 && blue[0][W / 4] < 0 && !red[0][W / 4 + 20]);
+    int rim = W / 4;
+    assert(red[0][rim] > 100 && blue[0][rim] < 0);
+    assert(red[0][rim] > red[0][rim + 6] && red[0][rim + 6] > red[0][rim + 16]);
+    assert(red[0][rim + 16] > 0 && !red[0][rim + 22]);
     assert(!film_glow(144 * 100, 255) && film_add(0xff00ff00, 0x01ff01ff) == 0xff00ff00);
     for (int i = 0; i < W / 2; i++) {
         assert(luma[0][i * 2] == 2 * ((int)(pairs[i] & 255) - 128));

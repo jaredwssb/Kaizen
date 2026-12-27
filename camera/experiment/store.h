@@ -301,8 +301,8 @@ static void develop_work(void)
 {
     develop_flush();
     developer.picture = 0;                  // Fuji's software can have had the hardware since
-    // With every place taken a burst waits for the card. Otherwise a file on the card can wait.
-    while (!SHOTS->stop && ((shot_free() < 0 && store_next()) || develop_next() || store_erase() || store_settings() || store_next())) {}
+    // Drain ready photos before JPEG processing can fill every slot in a burst.
+    while (!SHOTS->stop && ((shot_count() >= 2 && store_next()) || develop_next() || store_erase() || store_settings() || store_next())) {}
     develop_flush();
 }
 

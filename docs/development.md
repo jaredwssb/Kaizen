@@ -571,10 +571,17 @@ Run `make session-run SESSION_MODES=cold-frames` to exercise both displays, both
 Review and persistence. The captures are in `build/kaizen/session/frame-*.png`.
 
 [Film processing](../camera/xe2/film.h) runs on the JPEG worker after the RAW preview is complete.
-Each exposure gets its own irregular clusters of luminance grain. The strength follows the actual
-ISO, including intermediate Auto values. Halation spreads light from highlights into adjacent darker
-areas using a 408 × 272 brightness map, two separable blur passes and warm spill. Zero strength
-skips the map. Both paths use the same bounded scratch space and leave live view and DNG data alone.
+Each exposure gets its own pattern of luminance grain. Strength and clustering increase with ISO.
+The strength interpolates between stops for Auto ISO. The reference was the normal-exposure series
+from [Richard Photo Lab](https://richardphotolab.com/blogs/post/find-your-film-stock-and-exposure-comparisons).
+In smooth midtones, the scans had fewer isolated extreme values than the original JPEGs. The new
+pattern distributes smaller changes across four times as many pixel pairs. Scanning and processing
+affect the samples, so all looks share one grain curve.
+
+The illuminated signs in [CineStill’s 800T examples](https://cinestillfilm.com/blogs/news/cinestill-800t-in-your-toolbox)
+guided the red fringe and softer outer glow. Two separable blurs at different scales share a
+408 × 272 highlight map. Warm sources contribute more and bright receiving pixels get less spill.
+Zero strength skips the map. Both paths use the same bounded scratch space and leave live view and DNG data alone.
 The hardware path works directly on packed pixel pairs before encoding. The fallback applies the
 effects to eight rows at a time.
 
@@ -821,8 +828,8 @@ JPEG shots at 1/125 s start about 179 ms apart in the emulator. Real sensor read
 still need measurement. Until its JPEG is made each frame needs one of four places in RAM, or eight
 when Kaizen started the camera. How long a burst goes on without a pause therefore depends on
 core 1. It makes the picture with Fuji's hardware first and shrinks that for Review and the thumbnail, instead of
-developing them from the samples. In the emulator that takes 83 ms per photo, 477 before. When no place is
-free it stores the oldest photo at once, so a burst goes on at the speed of the card.
+developing them from the samples. When two or more places are occupied, the worker gives the oldest
+ready photo priority for writing to the card. This frees space for the next exposure during a burst.
 
 `cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
 switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji
