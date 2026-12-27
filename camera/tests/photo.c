@@ -114,12 +114,12 @@ static void film_effects(void)
     uint32_t pairs[W / 2];
     int previous = 0;
     for (unsigned iso = 200; iso <= 6400; iso *= 2) {
-        film_start(&f, iso, 57, 0, NULL);
+        film_start(&f, iso, 57, 0);
         int sum = 0, energy = 0, changed = 0;
         int64_t fourth = 0;
         for (int y = 0; y < H; y++) {
             for (int i = 0; i < W / 2; i++) pairs[i] = 0x80808080u;
-            film_packed(&f, pairs, 0, y, W);
+            film_packed(&f, pairs, y, W);
             for (int i = 0; i < W; i++) {
                 assert(pairs[i / 2] >> 16 == 0x8080);
                 int d = (int)(pairs[i / 2] >> (8 * (i & 1)) & 255) - 128;
@@ -136,27 +136,59 @@ static void film_effects(void)
         assert(fourth * W * H < 6LL * energy * energy);
         previous = energy;
     }
-    // A bright half-plane spills only into the adjacent dark edge.
-    memset(preview, 0, sizeof preview);
-    for (int y = 0; y < KZ_PREVIEW_H; y++)
-        memset(preview + y * KZ_PREVIEW_W * 3, 255, KZ_PREVIEW_W / 2 * 3);
-    film_start(&f, 400, 57, 100, preview);
+    // Alternating false color on a neutral edge. Never soften the luma edge.
+    uint32_t edge[8][8];
+    for (unsigned y = 0; y < 8; y++)
+        for (unsigned x = 0; x < 8; x++)
+            edge[y][x] = (y & 1 ? 0xc0400000u : 0x40c00000u) | (x < 4 ? 0x1010 : 0xf0f0);
+    film_chroma(edge[0], 8, 16, 8);
+    for (unsigned y = 2; y < 6; y++)
+        for (unsigned x = 0; x < 8; x++)
+            assert(edge[y][x] == (x < 4 ? 0x80801010u : 0x8080f0f0u));
+
+    // A bright half-plane beside a midtone. Sample through the middle of the
+    // frame after the source ring has wrapped. Both encoders see the same halo.
+    film_start(&f, 400, 57, 100);
+    for (int i = 0; i < W / 2; i++) pairs[i] = i < W / 4 ? 0x8080ffffu : 0x80808080u;
+    for (int y = 0; y <= 100; y++) {
+        for (int j = y ? y + FILM_AHEAD : 0; j <= y + FILM_AHEAD; j++)
+            film_source(&f, j, W, pairs, NULL, NULL);
+        film_line(&f, y, 200);
+    }
     for (int i = 0; i < W / 2; i++) pairs[i] = 0x80808080u;
     memset(luma, 0, sizeof luma);
     memset(blue, 0, sizeof blue);
     memset(red, 0, sizeof red);
-    film_packed(&f, pairs, (KZ_PHOTO_W - W) / 2, 30, W);
-    film_planar(&f, luma[0], blue[0], red[0], (KZ_PHOTO_W - W) / 2, 30, W);
+    film_packed(&f, pairs, 100, W);
+    film_planar(&f, luma[0], blue[0], red[0], 100, W);
     int rim = W / 4;
-    assert(red[0][rim] > 100 && blue[0][rim] < 0);
+    assert(red[0][rim] > 55 && blue[0][rim] < 0);
     assert(red[0][rim] > red[0][rim + 6] && red[0][rim + 6] > red[0][rim + 16]);
-    assert(red[0][rim + 16] > 0 && !red[0][rim + 22]);
-    assert(!film_glow(144 * 100, 255) && film_add(0xff00ff00, 0x01ff01ff) == 0xff00ff00);
+    assert(red[0][rim + 18] > 0 && !red[0][rim + 32]);
+    assert(!film_glow(144 * 100, 100, 255) && film_add(0xff00ff00, 0x01ff01ff) == 0xff00ff00);
     for (int i = 0; i < W / 2; i++) {
         assert(luma[0][i * 2] == 2 * ((int)(pairs[i] & 255) - 128));
         assert(luma[0][i * 2 + 1] == 2 * ((int)(pairs[i] >> 8 & 255) - 128));
         assert(blue[0][i] == 2 * ((int)(pairs[i] >> 16 & 255) - 128));
         assert(red[0][i] == 2 * ((int)(pairs[i] >> 24) - 128));
+    }
+    // A one-pixel lamp between preview samples must survive. Its position
+    // moves exactly one sensor pixel, including across the 4:2:2 pair boundary.
+    for (int x = 101; x <= 102; x++) {
+        film_start(&f, 400, 57, 100);
+        memset(luma, 0, sizeof luma);
+        memset(red, 0, sizeof red);
+        for (int y = 0; y < H; y++) {
+            luma[0][x] = y == 32 ? 254 : 0;
+            film_source(&f, y, W, NULL, luma[0], red[0]);
+        }
+        for (int y = 0; y <= 32; y++) film_line(&f, y, H);
+        assert(f.rim.sum[FILM_GLOW + 1 + x] == 250 * FILM_RIM);
+        assert(!f.rim.sum[FILM_GLOW + 1 + x - 1] && !f.rim.sum[FILM_GLOW + 1 + x + 1]);
+        memset(blue, 0, sizeof blue);
+        film_spill(&f, W, NULL, luma[0], blue[0], red[0]);
+        assert(luma[0][x] > 0 && luma[0][x - 1] == luma[0][x + 1]);
+        assert(!luma[0][x + FILM_RIM] && !luma[0][W - 1]);
     }
 }
 

@@ -579,11 +579,16 @@ pattern distributes smaller changes across four times as many pixel pairs. Scann
 affect the samples, so all looks share one grain curve.
 
 The illuminated signs in [CineStill’s 800T examples](https://cinestillfilm.com/blogs/news/cinestill-800t-in-your-toolbox)
-guided the red fringe and softer outer glow. Two separable blurs at different scales share a
-408 × 272 highlight map. Warm sources contribute more and bright receiving pixels get less spill.
-Zero strength skips the map. Both paths use the same bounded scratch space and leave live view and DNG data alone.
-The hardware path works directly on packed pixel pairs before encoding. The fallback applies the
-effects to eight rows at a time.
+guided the red fringe and softer outer glow. Both JPEG paths detect light at each native pixel
+before grain. Warm sources contribute more and bright receiving pixels get less spill. A narrow
+triangular filter gives the red rim. Four 32-pixel box filters per axis give distant lamps a
+rounded glow. Running sums skip columns outside the light’s reach. Zero strength skips both filters.
+
+The packed path smooths chroma in high-contrast JPEG units to reduce X-Trans color fringes.
+The software fallback smooths chroma across adjacent rows. Both preserve the original luma detail,
+calculate spill separately for each pixel and share chroma only as required by JPEG 4:2:2.
+The worker uses bounded row buffers. Neither the DNG preview nor an upsampled image supplies
+the effects. Live view and the DNG stay unchanged.
 
 In Companion, open **Settings → Kaizen looks**, set halation from 0 to 100 for each look and
 choose **Export looks**. Golden Hour starts at 42 and the other six start at zero.
