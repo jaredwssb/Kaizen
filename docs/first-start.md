@@ -87,7 +87,7 @@ tried.
 ## What only the camera can tell
 
 - Whether live view's colors and brightness are right. The emulator has a scene, but no light.
-- The card's signals at 50 MHz, and how long real cards take to store a burst.
+- The card's 1.8 V transition, UHS-I tuning and fallback, and how long real cards take to store a burst.
 - How long Fuji's image hardware takes for a JPEG.
 - The wires of the eye sensor and the time the viewfinder needs.
 - A lens with contacts: its timing, and which way its rings count.

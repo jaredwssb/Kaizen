@@ -457,7 +457,7 @@ What [Fuji's software did before](../camera/experiment/cold.h) is now Kaizen's:
 1. Memory protection, caches and vectors for both cores, the clocks and pins, and the interrupt controllers. Core 1 gets a small
    loop that waits for work.
 2. The factory's data and the sensor's tables, from the flash. The LCD, the dials' converter and the date.
-3. [The card](../camera/experiment/cold_card.h), from its first command to four lines at 50 MHz, and the settings on it.
+3. [The card](../camera/experiment/cold_card.h), from its first command through four-bit bus negotiation, and the settings on it.
 4. The sensor and the hardware for the live picture.
 
 In the emulator live view is there 1.25 s after power. The boot ROM and the flash block take 1.05 s of that and Kaizen 0.2 s,
@@ -495,27 +495,33 @@ A pending erase is canceled on the first sign of removal. Each write checks the 
 For ordinary transfers a card counts as removed after 20 ms without its contact, or at once if nobody had looked for that long, and as inserted after 200 ms
 with it. In `cold-contacts` the contact opens for 4 ms again and again. A transfer waits 50 ms for it, and no photo is lost.
 
-Standalone Kaizen uses 3.3 V signaling with four data lines at 50 MHz if supported, otherwise 25 MHz.
-The resulting bus ceilings are 25 and 12.5 MB/s. In `cold-fast` both Fuji and Kaizen select the same
-clock and drive strength on the two virtual cards. If a transfer fails, Kaizen goes back to 25 MHz until the next card, and if the card has no answer to the questions it
-starts from the beginning. Four tries in all, 50 ms apart, are as many as in Fuji's driver, which stays at the same clock. In trials
-with transfers made to fail, three failures in a row cost no photo, at either clock. After four the photo is not saved, and the notice says so.
+The [standalone driver](../camera/xe2/sd_bus.h) requests 1.8 V signaling with
+ACMD41 (`0x41100000`) when it has a valid factory configuration. If the card
+accepts, CMD11 must bring all four data lines low. Kaizen stops SDCLK, switches
+the supply and host signaling, waits for settling, restarts the clock and checks
+that the lines return high. CMD6 selects the highest advertised SDR mode allowed
+by the factory limit, plus the current limit. The clock source and drive timing
+follow that mode. SDR104 needs successful CMD19 sampling within 40 attempts and
+150 ms. A failure triggers a power cycle before another attempt at SDR50 or below,
+then 3.3 V negotiation and ultimately default speed. A transfer error after
+initialization reduces the clock without changing signaling voltage mid-transfer.
+The resident build inherits Fuji's bus setup.
 
-The `cold-fast` trace also checks ACMD41. X-E2 4.11 asks for 1.8 V signaling
-(`0x41100000`), while Kaizen sends `0x40100000`. The [virtual SD host](../crates/emulator-ip/src/sdhci/host.rs)
-always clears S18A. Consequently this comparison exercises only Fuji's fallback.
-It cannot establish real write throughput.
+`make check` runs [scripted SD controller tests](../camera/tests/sd_bus.c) for the
+four SDR modes, factory limits, voltage failures, missing or unsuccessful tuning,
+card removal, write protection and fallback. The `cold-fast` trace checks that
+both Kaizen and Fuji request the voltage switch. The [virtual SD host](../crates/emulator-ip/src/sdhci/host.rs)
+always clears S18A, so the complete virtual camera exercises the 3.3 V paths at
+50 and 25 MHz. Its timing cannot establish physical card throughput.
 
 The stock X-E2 4.11 initialization routine at `0x9c005c` has a CMD11 path
 (`0x9c065c`), a speed limit from factory offset `0x2e6` (`0x9c0d38`, zero in
 this emulator), and separate SDR50 and SDR104 paths. The former selects function
 2 and clock mode 6 at `0x9c0e20`. The latter selects function 3 and mode 7 at
 `0x9c0e04`, attempts CMD19 tuning and has a mode 6 fallback at `0x9c0f5c`.
-These are firmware capabilities. Which mode a physical body and card actually
-reach remains unmeasured. Before enabling native UHS-I, model S18A, CMD11,
-line state, CMD6 selection and CMD19 success and failure. Check stock traces
-against those cases, including a safe power cycle back to 3.3 V on failure.
-A clock divider change alone cannot perform this transition.
+The switch sequence, tuning margin and sustained writes still need measurement
+on an X-E2. A successful scripted negotiation makes no claim about the physical
+clock or signal integrity.
 
 The RAM of a camera holds anything when it starts, while the emulator has the same byte everywhere. The `cold-ram` test starts with
 random contents, and with those of an earlier start. The photo is the same, bit for bit.
@@ -706,7 +712,7 @@ Limits:
 - What the sleep saves in battery life only shows on the camera. The sensor, the LCD and the image hardware need power too, and nothing is slowed down or switched off for them.
 - Next to Fuji's software and in the build for the camera, both cores still wait in loops.
 - The virtual battery only has the voltages that a test gives it. A real one drops while the shutter or the sensor needs more.
-- The virtual card takes no time, so what 50 MHz brings only shows with a real one. So does whether its signals are good enough at that clock.
+- The virtual card does not model UHS-I electrical behavior or real write latency.
 - The emulator accepts some orders and waits that a real panel, sensor or card may not.
 
 ### Dynamic range and Auto ISO of a look
@@ -915,6 +921,32 @@ instructions/s for encoding alone. This is an estimate of work, not a camera
 timing. Prefer a bounded burst followed by slower capture as slots become free.
 Even the [UHS-I bus ceiling](https://www.sdcard.org/developers/sd-standard-overview/bus-speed-default-speed-high-speed-uhs-sd-express/)
 of 104 MB/s falls short of the two larger compressed frames at that cadence.
+
+#### EXR II and deferred JPEG effects
+
+The [still capture path](../camera/experiment/still.h) writes 14-bit samples in
+16-bit words. The [input model](../crates/emulator-exr2-isp-input/src/input.rs)
+also has packed 12-bit transport. Its [reader](../crates/emulator-image-processing/src/raw.rs)
+restores scale by shifting left two bits. Dropping those bits on the four test
+mosaics would change 73.8% to 78.9% of samples. The X-E2 4.11 recording paths and
+the [verified EXR II encoder](../camera/xe2/processor.h) show JPEG compression of
+developed YCbCr. No lossless full-precision RAW encoder was identified. This
+does not rule out undocumented hardware.
+
+The `cold-compression` experiment also inserts a 32-byte APP15 marker after
+Exif in memory, checks its checksum and verifies that the JPEG decodes identically.
+It uses already finished photographs to isolate tagging and generation loss.
+The experiment leaves card contents and capture behavior unchanged. A JPEG-only
+queue could instead save a clean JPEG from the hardware, then decode, apply
+halation and grain once, rebuild the thumbnail and publish a new JPEG at idle.
+Keep the tagged original until the replacement is complete and recoverable.
+Three host encodes of the same decoded input matched byte for byte at each
+ISO. Decoding a host JPEG and encoding it again with the same tables and
+subsampling gave mean absolute changes of 0.024 to 0.177 per channel on an
+8-bit scale in this scene. The RGB host codec test does not predict EXR II
+YCbCr quality. When saving both
+files, a pending record tied to the DNG would allow one final JPEG encode without
+a separate temporary mosaic. Neither alternative is enabled in the writer.
 
 `cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
 switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji

@@ -61,11 +61,15 @@ int main(void)
 {
     static uint16_t history[6][WIDTH], row[WIDTH], decoded[WIDTH];
     static uint8_t packed[LIMIT];
-    unsigned bytes = 0, peak = 0;
+    unsigned bytes = 0, peak = 0, low_bits = 0, above_12 = 0;
     for (unsigned y = 0; y < HEIGHT; y++) {
         uint16_t *above = history[y % 6];
         if (fread(row, sizeof row, 1, stdin) != 1) return 1;
-        for (unsigned i = 0; i < WIDTH; i++) peak |= row[i];
+        for (unsigned i = 0; i < WIDTH; i++) {
+            peak |= row[i];
+            low_bits += (row[i] & 3) != 0;
+            above_12 += row[i] > 4095;
+        }
         unsigned n = encode_row(packed, row, above);
         if (n > LIMIT || decode_row(decoded, packed, above) != n || memcmp(row, decoded, sizeof row)) return 2;
         memcpy(above, decoded, sizeof row);
@@ -74,6 +78,8 @@ int main(void)
     if (getchar() != EOF || ferror(stdin)) return 3;
     printf("14-bit eligible %s, predictive %u bytes, %.2f bits/site, %.1f MB/s at 179 ms\n",
            peak < 16384 ? "yes" : "no", bytes, 8.0 * bytes / (WIDTH * HEIGHT), bytes / 179000.0);
+    printf("12-bit reduction would change %.1f%% of samples, %.1f%% exceed 4095 before scaling\n",
+           100.0 * low_bits / (WIDTH * HEIGHT), 100.0 * above_12 / (WIDTH * HEIGHT));
     return 0;
 }
 #endif

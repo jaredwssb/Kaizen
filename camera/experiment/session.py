@@ -2127,6 +2127,46 @@ def cold_long():
     print("PASS  The camera rests during a long exposure, which gets the right light")
 
 
+def probe_pending_jpeg(jpeg, source):
+    """Offline marker and second-generation control. Never replace a photograph on the card."""
+    import zlib
+    import numpy as np
+    # KZQ1 offsets for look, strength, ISO, grain seed, date and the compiled recipe.
+    # Leave APP1 first for Exif readers. The 32 bytes also preserve DMA alignment.
+    assert jpeg[:4] == b"\xff\xd8\xff\xe1"
+    at = 4 + int.from_bytes(jpeg[4:6], "big")
+    payload = b"KZFX" + bytes((1, 3, source[50], source[107])) + source[40:42] + source[16:20] + source[24:30]
+    payload += struct.pack("<I", zlib.crc32(source[100:232]))
+    tag = b"\xff\xef\x00\x1e" + payload + struct.pack("<I", zlib.crc32(payload))
+    assert len(tag) == 32
+    marked = jpeg[:at] + tag + jpeg[at:]
+    original = Image.open(BytesIO(jpeg))
+    tagged = Image.open(BytesIO(marked))
+    assert marked[:at] + marked[at + len(tag):] == jpeg and tagged.getexif() == original.getexif()
+    recovered = next(data for name, data in tagged.applist if name == "APP15")
+    assert recovered[:-4] == payload and zlib.crc32(recovered[:-4]) == int.from_bytes(recovered[-4:], "little")
+    assert np.array_equal(np.asarray(original), np.asarray(tagged))
+    # An RGB decode/re-encode with the same JPEG tables and no effects is a
+    # control for generation loss. The EXR II uses a different YCbCr path.
+    def encode(photo):
+        output = BytesIO()
+        photo.save(output, format="JPEG", quality="keep")
+        return output.getvalue()
+
+    second = encode(tagged)
+    assert second == encode(tagged) == encode(original)
+    print(f"APP15 +{len(tag)} bytes, pixels unchanged. Three encodes of identical input matched byte for byte.")
+    # A third generation keeps the host encoder constant across the two passes.
+    for label in ("camera to host", "host to host"):
+        decoded = Image.open(BytesIO(second))
+        difference = ImageChops.difference(original, decoded)
+        mean = sum(ImageStat.Stat(difference).mean) / 3
+        changed = np.any(np.asarray(difference), axis=2)
+        print(f"{label}: {changed.mean():.1%} of pixels changed, mean absolute error {mean:.3f}/255 per channel", flush=True)
+        if label == "camera to host":
+            original, second = decoded, encode(decoded)
+
+
 def cold_compression():
     """Measure lossless coding on actual queue payloads without changing the camera writer."""
     with TemporaryDirectory() as directory:
@@ -2156,7 +2196,8 @@ def cold_compression():
             print(f"ISO {iso}: ", end="", flush=True)
             subprocess.run([probe], input=source[512:], check=True)
             stills.saved(1)
-        print("PASS  Four complete pending mosaics reconstructed byte for byte")
+            probe_pending_jpeg(stills.read(n, "JPG"), source)
+        print("PASS  Four mosaics reconstructed exactly and tagged JPEGs decoded unchanged")
 
 
 def cold_fast():
@@ -2186,7 +2227,7 @@ def cold_fast():
         # The virtual card always declines 1.8 V. Identical CMD6 traffic
         # therefore tells us nothing about Fuji's faster UHS-I modes.
         print(f"{kind.__name__} ACMD41 {conditions[-1]:#x}, S18R {conditions[-1] >> 24 & 1}", flush=True)
-        assert conditions[-1] == (0x41100000 if kind is Camera else 0x40100000)
+        assert conditions[-1] == 0x41100000
         # The first six is for the four lines. What the boot ROM did before does not count.
         said = said[len(said) - 1 - said[::-1].index(2):]
         return camera, said, divider(writes), [value for _, at, value in writes if at == PADS][-1] >> 6 & 0xfff
