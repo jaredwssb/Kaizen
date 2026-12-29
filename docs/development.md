@@ -613,7 +613,14 @@ only if every pixel in it and its neighbors rejects spill. These checks preserve
 filter at native resolution, including the outermost tap of a light across a tile boundary.
 The [host test](../camera/tests/photo.c) compares the result with a full scan.
 
-The packed path smooths chroma in high-contrast JPEG units to reduce X-Trans color fringes.
+The packed path checks luma contrast within and across
+16 × 8 units. In units with an edge it bounds chroma by samples on either side of
+the edge, two pixel pairs away horizontally and four to five rows away vertically.
+The horizontal pass finishes before the vertical one reads across a unit boundary.
+Only Cb and Cr change. The filter runs in place with no frame-sized scratch buffer.
+A staged photo gets this correction while the camera is idle, before halation and grain, so
+it costs a burst nothing. A look without halation is corrected as it is developed. There a held
+burst that has filled more than a quarter of the RAM slots corrects only the hardest edges.
 The software fallback smooths chroma across adjacent rows. Both preserve the original luma detail,
 calculate spill separately for each pixel and share chroma only as required by JPEG 4:2:2.
 The worker uses bounded row buffers. Neither the DNG preview nor an upsampled image supplies

@@ -201,7 +201,8 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
         struct film *film = &((struct sample_lines *)SHOT_LINES)->film;
         unsigned start = developer.next_row;
         if (!start) {
-            film_chroma(p, pitch / 2, f.w, f.h);
+            // Full color correction, until a held burst takes more than a quarter of the slots.
+            film_chroma(p, pitch / 2, f.w, f.h, SHOTS->shooting && shot_count() > SHOT_MOST / 4);
             if (film->strength) film_protect(film, p, pitch / 2, f.w, f.h);
         }
         p += start * (pitch / 2);

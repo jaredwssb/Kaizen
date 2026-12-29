@@ -99,8 +99,7 @@ static inline uint32_t film_add(uint32_t pair, uint32_t delta)
 #endif
 }
 
-// Reject alternating color from the X-Trans reconstruction. Average chroma
-// along each axis with weights 1:2:2:2:1, keeping both lumas intact.
+// Work on packed bytes. Only the upper two (Cb and Cr) are written back.
 static inline uint32_t film_average(uint32_t a, uint32_t b)
 {
 #ifdef __ARM_FEATURE_DSP
@@ -110,8 +109,10 @@ static inline uint32_t film_average(uint32_t a, uint32_t b)
 #endif
 }
 
-static inline unsigned film_distance(uint32_t a, uint32_t b)
+static inline unsigned film_luma_distance(uint32_t a, uint32_t b)
 {
+    a &= 65535;
+    b &= 65535;
 #ifdef __ARM_FEATURE_DSP
     return __usad8(a, b);
 #else
@@ -124,50 +125,100 @@ static inline unsigned film_distance(uint32_t a, uint32_t b)
 #endif
 }
 
-// Probe opposite corners of each JPEG unit. Skip flat areas, including sky.
-// Work down each column so the original line above stays in a register.
-static __attribute__((noinline)) void film_chroma(uint32_t *p, unsigned pitch, unsigned w, unsigned h)
+// Bound a color spike by the colors on either side of the edge. Saturated
+// byte subtraction keeps the channels independent, including at 0 and 255.
+static inline uint32_t film_excess(uint32_t a, uint32_t b)
 {
+#ifdef __ARM_FEATURE_DSP
+    return __uqsub8(a, b);
+#else
+    uint32_t out = 0;
+    for (unsigned i = 0; i < 32; i += 8) {
+        unsigned x = (uint8_t)(a >> i), y = (uint8_t)(b >> i);
+        if (x > y) out |= (x - y) << i;
+    }
+    return out;
+#endif
+}
+
+static inline uint32_t film_bound(uint32_t here, uint32_t a, uint32_t b)
+{
+    uint32_t delta = film_excess(a, b), lo = a - delta, hi = b + delta;
+    return here + film_excess(lo, here) - film_excess(here, hi);
+}
+
+// X-Trans false color can occupy two or three rows beside a hard edge.
+// Sample across it in both directions, using the original lumas throughout.
+// All still frames consist of whole 16 x 8 JPEG units.
+static void film_chroma_vertical(uint32_t *q, unsigned pitch, unsigned y, unsigned h)
+{
+    for (unsigned k = 0; k < 8; k++) {
+        uint32_t *v = q + k;
+        uint32_t a = y ? *(v - pitch) : *v, b = y ? *(v - 2 * pitch) : a;
+        uint32_t c = y ? *(v - 3 * pitch) : a, d = y ? *(v - 4 * pitch) : a;
+        uint32_t e = y ? *(v - 5 * pitch) : a;
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#endif
+        for (unsigned j = 0; j < 8; j++) {
+            v = q + k + j * pitch;
+            uint32_t here = *v, below = y + j + 1 < h ? v[pitch] : here;
+            uint32_t near = y + j + 4 < h ? v[4 * pitch] : below;
+            uint32_t far = y + j + 5 < h ? v[5 * pitch] : near;
+            uint32_t smooth = film_average(here, film_average(a, below));
+            uint32_t color = film_bound(smooth, film_average(d, e), film_average(near, far));
+            *v = (here & 65535) | (color & 0xffff0000u);
+            e = d;
+            d = c;
+            c = b;
+            b = a;
+            a = here;
+        }
+    }
+}
+
+// Save the selected columns for one strip. Delay its vertical pass until
+// the next strip has clean horizontal neighbors, without probing it twice.
+// `quick` corrects only the hardest edges, for a burst that is filling the RAM.
+static __attribute__((noinline)) void film_chroma(uint32_t *p, unsigned pitch, unsigned w, unsigned h, bool quick)
+{
+    uint16_t columns[2][KZ_PHOTO_W / 16];
+    unsigned previous = 0, across = quick ? 176 : 112, inside = quick ? 90 : 52;
     for (unsigned y = 0; y < h; y += 8, p += 8 * pitch) {
+        unsigned current = 0, strip = y / 8 % 2;
+        const uint32_t *top = y ? p - 2 * pitch : p;
+        const uint32_t *bottom = p + (y + 8 < h ? 9 : 7) * pitch;
         for (unsigned x = 0; x < w / 2; x += 8) {
             uint32_t *q = p + x;
-            if (film_distance(q[0], q[7 * pitch + 7]) + film_distance(q[7], q[7 * pitch]) < 224) continue;
+            // Cross the unit boundaries, including a step exactly at a seam.
+            unsigned l = x ? x - 1 : 0, r = x + 8 < w / 2 ? x + 8 : x + 7;
+            unsigned contrast = film_luma_distance(top[l], bottom[r]) + film_luma_distance(top[r], bottom[l]);
+            if (contrast < across && film_luma_distance(q[3 * pitch + 3], top[l]) < inside &&
+                (quick || film_luma_distance(q[4 * pitch + 5], bottom[r]) < inside)) continue;
+            columns[strip][current++] = (uint16_t)x;
             for (unsigned j = 0; j < 8; j++) {
                 uint32_t *row = q + j * pitch;
-                uint32_t left = x ? row[-1] : row[0];
-                uint32_t outer = x ? row[-2] : left;
+                uint32_t left = x ? row[-1] : row[0], outer = x ? row[-2] : left;
 #ifdef __clang__
 #pragma clang loop unroll(full)
 #endif
                 for (unsigned k = 0; k < 8; k++) {
                     uint32_t here = row[k], right = x + k + 1 < w / 2 ? row[k + 1] : here;
                     uint32_t far = x + k + 2 < w / 2 ? row[k + 2] : right;
-                    uint32_t smooth = film_average(film_average(left, right), film_average(here, film_average(outer, far)));
+                    uint32_t smooth = film_average(here, film_average(left, right));
+                    uint32_t c = film_bound(smooth, outer, far);
+                    row[k] = (here & 65535) | (c & 0xffff0000u);
                     outer = left;
-                    row[k] = (here & 65535) | (smooth & 0xffff0000u);
                     left = here;
                 }
             }
-            for (unsigned k = 0; k < 8; k++) {
-                uint32_t *v = q + k;
-                uint32_t here = *v, above = y ? *(v - pitch) : here;
-                uint32_t outer = y ? *(v - 2 * pitch) : above;
-#ifdef __clang__
-#pragma clang loop unroll(full)
-#endif
-                for (unsigned j = 0; j < 8; j++) {
-                    v = q + k + j * pitch;
-                    uint32_t below = y + j + 1 < h ? v[pitch] : here;
-                    uint32_t far = y + j + 2 < h ? v[2 * pitch] : below;
-                    uint32_t smooth = film_average(film_average(above, below), film_average(here, film_average(outer, far)));
-                    outer = above;
-                    *v = (here & 65535) | (smooth & 0xffff0000u);
-                    above = here;
-                    here = below;
-                }
-            }
         }
+        for (unsigned i = 0; i < previous; i++)
+            film_chroma_vertical(p - 8 * pitch + columns[strip ^ 1][i], pitch, y - 8, h);
+        previous = current;
     }
+    for (unsigned i = 0; i < previous; i++)
+        film_chroma_vertical(p - 8 * pitch + columns[(h / 8 - 1) % 2][i], pitch, h - 8, h);
 }
 
 // Both lumas must be at least 208 to reject all reflected light.

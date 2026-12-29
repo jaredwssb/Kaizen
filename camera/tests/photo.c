@@ -187,10 +187,34 @@ static void film_effects(void)
     for (unsigned y = 0; y < 8; y++)
         for (unsigned x = 0; x < 8; x++)
             edge[y][x] = (y & 1 ? 0xc0400000u : 0x40c00000u) | (x < 4 ? 0x1010 : 0xf0f0);
-    film_chroma(edge[0], 8, 16, 8);
+    film_chroma(edge[0], 8, 16, 8, false);
     for (unsigned y = 2; y < 6; y++)
         for (unsigned x = 0; x < 8; x++)
             assert(edge[y][x] == (x < 4 ? 0x80801010u : 0x8080f0f0u));
+
+    // Red and green bands at a JPEG boundary, both orientations. Each
+    // block alone has uniform brightness. Keep both lumas and row padding.
+    uint32_t seam[16][18];
+    for (unsigned vertical = 0; vertical < 2; vertical++) {
+        for (unsigned y = 0; y < 16; y++)
+            for (unsigned x = 0; x < 18; x++) {
+                unsigned k = vertical ? x : y;
+                uint32_t tint = k == 7 ? 0xff000000u : k == 8 ? 0x00ff0000u : 0x80800000u;
+                seam[y][x] = x >= 16 ? 0xface1234 : tint | (k < 8 ? 0x1820 : 0xefe0);
+            }
+        film_chroma(seam[0], 18, 32, 16, vertical);
+        for (unsigned y = 0; y < 16; y++)
+            for (unsigned x = 0; x < 18; x++) {
+                unsigned k = vertical ? x : y;
+                assert(seam[y][x] == (x >= 16 ? 0xface1234u : k < 8 ? 0x80801820u : 0x8080efe0u));
+            }
+    }
+    // A real color stripe with no brightness edge must survive.
+    for (unsigned y = 0; y < 8; y++)
+        for (unsigned x = 0; x < 8; x++) edge[y][x] = x == 3 ? 0xe0307070u : 0x40907070u;
+    film_chroma(edge[0], 8, 16, 8, false);
+    for (unsigned y = 0; y < 8; y++)
+        for (unsigned x = 0; x < 8; x++) assert(edge[y][x] == (x == 3 ? 0xe0307070u : 0x40907070u));
 
     // A bright half-plane beside a midtone. Sample through the middle of the
     // frame after the source ring has wrapped. Both encoders see the same halo.

@@ -2055,14 +2055,18 @@ def cold():
     assert photo.getexif()[306].startswith("2026:10:11 02:13"), photo.getexif()[306]      # the virtual camera's clock
     camera.key(890, 6)
     verify(camera.screen(1, "cold-review"), photo)
-    # The shutter button leads back to the live picture, and its photo is complete before the camera is off.
+    # The shutter button leads back to the live picture, and its photo is on the card before the camera is off.
+    # Halation waits for the next start.
     stills.taken()
     seconds = power_off(camera)
     print(f"Off after {seconds:.2f} s", flush=True)
     check_card(camera.media.medium())
+    assert "KZFX0002.DNG" in camera.names() and "DSCF0002.JPG" not in camera.names()
     again = Cold(camera)
     assert again.field("committed") == 2 and again.files == 2 and again.started < 1400
     stills = Stills(again)
+    stills.saved(1)  # its DNG counted when it was staged
+    assert not any(name.startswith("KZFX") for name in again.names())
     stills.take(3, ("JPG", "DNG"))
     for number in (1, 2, 3):
         again.jpeg(number)
