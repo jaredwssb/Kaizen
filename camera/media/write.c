@@ -174,12 +174,17 @@ static bool same(const uint8_t *, const char *, unsigned);
 static uint32_t number(const uint8_t *, unsigned);
 static void pending_entry(struct walk *to, const uint8_t *e, uint32_t sector, unsigned offset, bool straight)
 {
-    if (e[11] & DIRECTORY || !same(e + 8, "KZQ", 3) || !same(e, "DSCF", 4)) return;
+    if (e[11] & DIRECTORY) return;
+    enum kz_source source;
+    if (same(e, "KZFX", 4) && same(e + 8, "JPG", 3)) source = KZ_MARKED_JPEG;
+    else if (same(e, "KZFX", 4) && same(e + 8, "DNG", 3)) source = KZ_MARKED_DNG;
+    else if (same(e, "DSCF", 4) && same(e + 8, "KZQ", 3)) source = KZ_MOSAIC;
+    else return;
     uint32_t n = number(e + 4, 4);
     if (!n) return;
     to->pending++;
     if (!to->job.number || n < to->job.number)
-        to->job = (struct kz_pending){ 0, n, sector, offset, first_of(e), get(e + 28, 4), straight };
+        to->job = (struct kz_pending){ 0, n, sector, offset, first_of(e), get(e + 28, 4), straight, source };
 }
 
 // The entries of a file stay within a sector, which the card writes as a whole or not at all.
@@ -466,7 +471,7 @@ enum kz_written kz_stage_begin(struct kz_writer *w, uint32_t *next, uint32_t out
     return result;
 }
 
-enum kz_written kz_write_file(struct kz_writer *w, uint32_t n, const char *extension, const uint8_t *data, uint32_t bytes)
+static enum kz_written write_named(struct kz_writer *w, uint32_t n, const char *extension, const uint8_t *data, uint32_t bytes, bool staged)
 {
     uint8_t entry[ENTRY];
     struct walk to;
@@ -485,13 +490,23 @@ enum kz_written kz_write_file(struct kz_writer *w, uint32_t n, const char *exten
     uint32_t first = w->runs[0].first;
     w->last = n;
     if (!take_room(w, count) || !walk(w, w->place, &to, see_photo, &last)) return KZ_CARD_LOST;
-    entry_name(entry, "DSCF0000   ");
+    entry_name(entry, staged ? "KZFX0000   " : "DSCF0000   ");
     for (unsigned i = 7; i > 3; i--, n /= 10) entry[i] = (uint8_t)('0' + n % 10);
     for (unsigned i = 0; i < 3; i++) entry[8 + i] = (uint8_t)extension[i];
     entry[11] = ARCHIVE;
     stamp(w, entry, first);
     store_le(entry + 28, 4, bytes);
     return enter(w, &to, entry);
+}
+
+enum kz_written kz_write_file(struct kz_writer *w, uint32_t n, const char *extension, const uint8_t *data, uint32_t bytes)
+{
+    return write_named(w, n, extension, data, bytes, false);
+}
+
+enum kz_written kz_stage_file(struct kz_writer *w, uint32_t n, bool dng, const uint8_t *data, uint32_t bytes)
+{
+    return write_named(w, n, dng ? "DNG" : "JPG", data, bytes, true);
 }
 
 // Search Fuji folders in DCF order, including older folders after number rollover.
@@ -540,7 +555,7 @@ static unsigned queue_runs(struct kz_writer *w, const struct kz_pending *p)
     return runs;
 }
 
-bool kz_pending_read(struct kz_writer *w, struct kz_pending *p, uint8_t *data, uint32_t bytes)
+bool kz_pending_find(struct kz_writer *w, struct kz_pending *p)
 {
     struct walk in;
     uint32_t dcim[2] = { 0 }, folder[4] = { 99, 1000 };
@@ -558,7 +573,18 @@ bool kz_pending_read(struct kz_writer *w, struct kz_pending *p, uint8_t *data, u
     }
     *p = in.job;
     p->folder = folder[1];
-    if (!bytes || bytes % KZ_SECTOR || p->bytes != bytes) return false;
+    return true;
+}
+
+bool kz_pending_read(struct kz_writer *w, struct kz_pending *p, uint8_t *data, uint32_t bytes)
+{
+    return kz_pending_find(w, p) && (!p->number || (bytes == p->bytes && kz_pending_load(w, p, data, bytes)));
+}
+
+bool kz_pending_load(struct kz_writer *w, const struct kz_pending *p, uint8_t *data, uint32_t capacity)
+{
+    if (!p->bytes || p->bytes > capacity || capacity % KZ_SECTOR) return false;
+    uint32_t bytes = ((p->bytes - 1) / KZ_SECTOR + 1) * KZ_SECTOR;
     unsigned runs = queue_runs(w, p);
     for (unsigned i = 0; i < runs; i++) {
         uint32_t n = w->runs[i].count * w->volume.per_cluster;
@@ -579,7 +605,7 @@ bool kz_pending_open(struct kz_writer *w, const struct kz_pending *p, uint32_t *
     if (!mount(w) || !walk(w, (uint32_t[2]){ w->volume.root, 0 }, &in, see_photos, dcim) || !dcim[0] ||
         !walk(w, dcim, &in, next_folder, folder) || folder[1] != p->folder ||
         !walk(w, folder + 2, &in, outputs, files) || in.job.number != p->number ||
-        in.job.first != p->first || in.job.bytes != p->bytes || in.job.straight != p->straight ||
+        in.job.source != p->source || in.job.first != p->first || in.job.bytes != p->bytes || in.job.straight != p->straight ||
         in.job.sector != p->sector || in.job.offset != p->offset) return false;
     w->folder = p->folder;
     w->place[0] = folder[2];
@@ -608,6 +634,23 @@ bool kz_pending_finish(struct kz_writer *w, const struct kz_pending *p, uint32_t
     if (!runs) return false;
     uint8_t *block = look(w, p->sector, p->sector + 1);
     if (!block) return false;
+    if (p->source == KZ_MARKED_DNG) {
+        // The staged DNG is the final RAW. Rename in one sector after JPEG publication.
+        if (stored & 2) return false;
+        uint8_t *entry = block + p->offset;
+        if (w->volume.ex) {
+            uint8_t *name = entry + 2 * ENTRY + 2;
+            for (unsigned i = 0; i < 4; i++) name[2 * i] = (uint8_t)"DSCF"[i];
+            uint16_t hash = 0, sum = 0;
+            for (unsigned i = 0; i < 24; i++) hash = kz_ex_sum(hash, name[i]);
+            store_le(entry + ENTRY + 4, 2, hash);
+            for (unsigned i = 0; i < KZ_EX_SET; i++)
+                if (i < 2 || i > 3) sum = kz_ex_sum(sum, entry[i]);
+            store_le(entry + 2, 2, sum);
+        } else for (unsigned i = 0; i < 4; i++) entry[i] = (uint8_t)"DSCF"[i];
+        changed(w, p->sector);
+        return flush(w);
+    }
     // Remove the name first. Even a power loss while returning clusters cannot
     // leave a visible file pointing at space the next capture can reuse.
     if (w->volume.ex) {

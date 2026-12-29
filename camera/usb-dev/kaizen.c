@@ -64,6 +64,8 @@ void *memset(void *to, int v, size_t n)
 void __aeabi_memclr(void *to, size_t n) { memset(to, 0, n); }
 void __aeabi_memclr4(void *to, size_t n) { memset(to, 0, n); }
 void __aeabi_memclr8(void *to, size_t n) { memset(to, 0, n); }
+void __aeabi_memcpy(void *to, const void *from, size_t n) { memcpy(to, from, n); }
+void __aeabi_memcpy8(void *to, const void *from, size_t n) { memcpy(to, from, n); }
 void __aeabi_memcpy4(void *to, const void *from, size_t n) { memcpy(to, from, n); }
 
 /* Run fn on Kaizen's own stack. A crash comes back here too, with the stack emptied. */

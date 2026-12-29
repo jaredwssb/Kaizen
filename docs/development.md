@@ -865,32 +865,34 @@ core 1. It makes the picture with Fuji's hardware first and shrinks that for Rev
 developing them from the samples. When two or more places are occupied, the worker gives the oldest
 ready photo priority for writing to the card. This frees space for the next exposure during a burst.
 
-For JPEG or JPEG plus DNG with halation, core 1 first saves a temporary
-`DSCFnnnn.KZQ` in the photo's own DCIM folder. It holds the original 4992 × 3300
-sensor mosaic and one sector with the capture settings, date, grain seed and look.
-The file reserves the photo number. As soon as the directory entry is on the card,
-capture can reuse the RAM slot. DNG alone and looks without halation use the direct path.
+When a look has halation, core 1 saves a readable source in the photo's DCIM folder.
+The `KZFX` prefix reserves its number and lets Kaizen find pending work without opening
+every JPEG. Capture can reuse the RAM slot as soon as the directory entry is on the card.
 
-When shooting and saving are idle, Kaizen loads one pending source and runs the usual
-native-resolution development and JPEG encoder. It can pause at eight-row boundaries
-for another burst. It removes the source only after all requested files have directory
-entries. Review can show a developed preview or a completed photo. A source still
-waiting on the card has no preview.
+- JPEG alone gets a clean, cropped `KZFXnnnn.JPG` from the EXR II. A 32-byte APP15
+  segment after Exif records the version, crop, look, strength, ISO, time, grain seed,
+  recipe checksum and a checksum tied to the folder and number. At idle, core 1 decodes
+  it to native 4:2:2 in a free slot, applies the film effects once and encodes
+  `DSCFnnnn.JPG`. The final file keeps the original Exif and clean thumbnail and
+  drops APP15. Only then can Kaizen remove the source.
+- JPEG plus DNG gets one `KZFXnnnn.DNG` with the capture record in unused padding
+  between preview and sensor data. At idle, core 1 develops the JPEG directly from
+  the repaired mosaic. Once the JPEG is on the card, Kaizen renames that same DNG
+  to `DSCFnnnn.DNG`. The record stays in the padding and the rename ends the job.
+- DNG alone and looks without halation use the direct path. With the image hardware
+  disabled, deferred jobs still use the older `DSCFnnnn.KZQ` mosaic format.
+  If staging fails, Kaizen tries to save directly from RAM.
 
-At startup and after card insertion Kaizen searches Fuji folders in number order.
-An interrupted photo starts again from its mosaic. If a final file already exists,
-its size and first sector must match before Kaizen accepts it. An incompatible
-recipe or damaged header stops processing and leaves the source on the card.
-Finish the queue before changing the compiled looks. As with other card writes,
-power loss during allocation or cleanup can leave orphaned clusters.
+The filter yields at eight-row boundaries. A paused JPEG retains its own pixels,
+while a DNG can regenerate a displaced frame from its mosaic. On startup or card
+insertion Kaizen searches Fuji folders in number order. It checks an existing output's
+size and first sector before accepting it. A damaged tag or incompatible recipe stops
+the queue and leaves the source on the card. Finish the queue before changing looks.
+Power loss during allocation or cleanup can still leave orphaned clusters.
 
-Each source costs 32,947,712 bytes. Sustaining one exposure every 179 ms requires
-about 184 MB/s of writes before filesystem overhead. Slower cards can still fill
-the RAM slots. Staging checks for space for the final files as well. If staging
-fails, the camera tries to develop and save the photo directly from RAM.
-
-Run `make session-run SESSION_MODES=cold-halation` to check byte-identical output
-after interruption and recovery of nine pending exposures after a simulated power loss.
+Run `make session-run SESSION_MODES="cold-halation cold-roundtrip"` for burst interruption,
+power loss, JPEG quality and damaged metadata. The emulator recovered nine tagged
+JPEGs after power loss and preserved the paired DNG byte for byte across a restart.
 
 #### Lossless queue experiment
 
@@ -898,7 +900,7 @@ Run `make session-run SESSION_MODES="cold-fast cold-compression"`. The
 [offline probe](../camera/experiment/queue_probe.c) predicts each sample from
 the same site six rows earlier, then packs signed differences in groups of 32.
 It verifies the reconstruction of every sensor word, including the margins.
-The production queue stays uncompressed. On one virtual X-E2 scene at 1/125 s,
+The DNG mosaic stays uncompressed. On one virtual X-E2 scene at 1/125 s,
 the results below exclude the 512-byte header and filesystem traffic.
 
 | ISO | Packed MB | MB/s required at 179 ms/frame |
@@ -933,20 +935,25 @@ the [verified EXR II encoder](../camera/xe2/processor.h) show JPEG compression o
 developed YCbCr. No lossless full-precision RAW encoder was identified. This
 does not rule out undocumented hardware.
 
-The `cold-compression` experiment also inserts a 32-byte APP15 marker after
-Exif in memory, checks its checksum and verifies that the JPEG decodes identically.
-It uses already finished photographs to isolate tagging and generation loss.
-The experiment leaves card contents and capture behavior unchanged. A JPEG-only
-queue could instead save a clean JPEG from the hardware, then decode, apply
-halation and grain once, rebuild the thumbnail and publish a new JPEG at idle.
-Keep the tagged original until the replacement is complete and recoverable.
-Three host encodes of the same decoded input matched byte for byte at each
-ISO. Decoding a host JPEG and encoding it again with the same tables and
-subsampling gave mean absolute changes of 0.024 to 0.177 per channel on an
-8-bit scale in this scene. The RGB host codec test does not predict EXR II
-YCbCr quality. When saving both
-files, a pending record tied to the DNG would allow one final JPEG encode without
-a separate temporary mosaic. Neither alternative is enabled in the writer.
+The `cold-roundtrip` control builds the same camera program with film operations
+disabled. Both JPEG passes and the intermediate decode run on the emulated EXR II.
+Pillow compares the decoded RGB images and verifies that removing APP15 alone
+changes no pixel. A 4095/4096 scaler step displaced edges on repeat encoding.
+An exact 4096/4096 step raised PSNR from 35.32 to 49.51 dB on the initial check.
+
+| ISO | Pending JPEG (MB) | MB/s at 179 ms | Mean absolute channel error out of 255 | PSNR (dB) |
+| --- | ---: | ---: | ---: | ---: |
+| 200 | 2.75 | 15.4 | 0.252 | 52.17 |
+| 800 | 3.86 | 21.6 | 0.388 | 49.42 |
+| 3200 | 5.03 | 28.1 | 0.596 | 46.56 |
+| 6400 | 5.13 | 28.7 | 0.783 | 45.34 |
+
+These are 4896 × 3264 frames of one virtual scene. At ISO 6400 the four other
+crops measured 45.18 to 45.86 dB. The rates count only the initial write, before
+filesystem overhead and card stalls. The former 32.95 MB mosaic needed 184 MB/s
+at this cadence. A 34.28 MB paired DNG still needs about 192 MB/s. Idle JPEG
+processing adds a read and a final write. Actual card speed, JPEG quality and
+codec timing on a physical X-E2 remain unmeasured.
 
 `cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
 switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji
@@ -980,8 +987,8 @@ shutter or to 2 to have Fuji take the photos, which is what the camera build doe
    focus, get new values first. Fuji's own
    [hardware](../camera/xe2/processor.h) repairs the samples and makes the picture: the still processor turns the
    RAW samples into 4:2:2 pixels, and the scaler hands those to the JPEG encoder. Kaizen
-   writes their registers itself, in Fuji's order and with Fuji's values, but with its own
-   look, white balance and quantizers, at about quality 95 of common software. If a file
+   programs these blocks in Fuji's order, using its own look, white balance, exact 1:1
+   scaler step and quantizers at about quality 95 of common software. If a file
    gets longer than 8 MB, only the encoder runs again, with coarser steps.
    Without the hardware, core 1 does the same work, eight lines at a time, with the
    [arithmetic](../camera/xe2/develop.h) of Kaizen's DNG view and its own
@@ -1026,9 +1033,10 @@ half-press without an answer after the dial had gone from 1/4 s to T and B.
 
 `still-hardware-low` and `-high` record every register write of the three blocks while
 Fuji and then Kaizen take a photo with the same settings. At ISO 200 to 6400 in whole
-stops, with six looks and all three dynamic ranges, only the white balance, the quantizers and the places
-in RAM differ among the 1,172 registers, at the start of the still processor and of the
-encoder. Noise reduction and sharpening depend on the ISO, so the values for these six
+stops, with six looks and all three dynamic ranges, the tests compare 1,172 registers
+at the start of the still processor and first encode. Kaizen chooses its own white balance,
+quantizers, 1:1 scaler step and addresses in RAM. A second encode must use the decoder's
+output address and the tight pitch of the saved frame. Noise reduction and sharpening depend on the ISO, so the values for these six
 steps are in a table; between them Kaizen takes the nearest. With a wider range, seven of these registers
 follow the sensor's lower ISO and the others the photo's.
 

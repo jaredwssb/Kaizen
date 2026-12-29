@@ -1,5 +1,5 @@
 // X-E2 4.11 emulator only. Kaizen's photos go on the card without Fuji's software. Core 1
-// stages pending mosaics first, then develops and saves photos. Review reads the card on core 0 in between.
+// stages pending photographs first, then develops and saves photos. Review reads the card on core 0 in between.
 #include "../media/calendar.h"
 #include "../media/write.h"
 #define CARD_IS_IN (!(PORT(12) >> 7 & 1))
@@ -254,8 +254,8 @@ static void store_recall(void)
     develop_flush();
 }
 
-// One sector in the unused preview area, immediately followed by the untouched
-// DMA mosaic. Version 1 uses the X-E2 little-endian ABI. Keep the selected
+// One sector between the preview and mosaic. DNG pairs keep the repaired
+// samples. The software fallback queues the untouched sensor data. Version 1 uses the X-E2 little-endian ABI. Keep the selected
 // recipe too, so a changed look table cannot silently change an old photograph.
 enum { QUEUE_AT = KZ_DNG_RAW - KZ_SECTOR, QUEUE_BYTES = KZ_DNG_BYTES - QUEUE_AT };
 struct queue_header {
@@ -289,6 +289,111 @@ static bool queue_valid(const struct queue_header *h)
     return true;
 }
 
+// APP15 follows Exif. The 32-byte segment preserves the encoder's alignment.
+// The directory prefix indexes pending files. Validate the tag as well before
+// treating anything on a removable card as our own source.
+struct effect_tag {
+    uint8_t marker[8], version, frame, look, strength;
+    uint16_t iso;
+    uint8_t date[6];
+    uint32_t seed, recipe, check;
+};
+_Static_assert(sizeof(struct effect_tag) == 32, "APP15 size");
+_Static_assert(KZ_DNG_HEADER + 3 * KZ_PREVIEW_W * KZ_PREVIEW_H <= QUEUE_AT, "DNG padding");
+static uint32_t effect_sum(const void *data, unsigned bytes, uint32_t sum)
+{
+    const uint8_t *p = data;
+    while (bytes--) sum = sum * 257 + *p++;
+    return sum;
+}
+static const uint8_t effect_marker[8] = { 255, 239, 0, 30, 'K', 'Z', 'F', 'X' };
+
+static bool paused_jpeg(void)
+{
+    for (unsigned i = 0; i < SHOT_MOST; i++)
+        if (SHOTS->each[i].state == SHOT_TAKEN && SHOTS->each[i].queued == JPEG_QUEUE &&
+            SHOTS->each[i].order == developer.picture) return true;
+    return false;
+}
+
+// A paused JPEG owns its decoded pixels in its own slot. The shared ISP
+// output is free for new captures. A paused RAW can rebuild it from the DNG.
+static uint32_t stage_picture(unsigned slot, volatile struct shot *s, uint32_t n)
+{
+    uint32_t raw = shot_raw(slot), file = shot_jpeg(slot);
+    struct kz_dng photo = s->photo;
+    uint32_t paused = paused_jpeg() ? developer.picture : 0;
+    if (!paused) developer.next_row = 0;
+    if (!s->repaired) {
+        develop_flush();
+        develop_repair(raw, &photo);
+        s->repaired = 1;
+    }
+    bool ok = develop_picture(raw, &photo, file);
+    developer.picture = paused;
+    if (!ok) return 0;
+    char date[19];
+    kz_date_text(date, writer.date);
+    if (s->files == 2) {
+        kz_dng_header((uint8_t *)raw, &photo);
+        kz_dng_date((uint8_t *)raw, date);
+        for (uint32_t i = KZ_DNG_HEADER + 3 * KZ_PREVIEW_W * KZ_PREVIEW_H; i < KZ_DNG_RAW; i += 4)
+            *(uint32_t *)(raw + i) = 0;
+        develop_flush();
+        return KZ_DNG_BYTES;
+    }
+    struct sample_lines *lines = (struct sample_lines *)SHOT_LINES;
+    uint8_t *to = kz_photo_exif((uint8_t *)file, (uint8_t *)(file + JPEG_STEP), &photo,
+                                (const uint8_t *)(raw + KZ_DNG_HEADER), &developer.encoder, lines->luma[0]);
+    if (!to) return 0;
+    kz_photo_date((uint8_t *)file, date);
+    const struct look *recipe = &looks[photo.look];
+    struct effect_tag tag = { .version = 1, .frame = photo.frame, .look = photo.look, .strength = recipe->halation,
+        .iso = photo.iso, .seed = s->seed, .recipe = effect_sum(recipe, sizeof *recipe, 0) };
+    for (unsigned i = 0; i < 8; i++) tag.marker[i] = effect_marker[i];
+    for (unsigned i = 0; i < 6; i++) tag.date[i] = writer.date[i];
+    tag.check = effect_sum(&tag, sizeof tag - 4, writer.folder * 10000 + n);
+    for (unsigned i = 0; i < sizeof tag; i++) *to++ = ((const uint8_t *)&tag)[i];
+    struct kz_frame f = kz_frame(photo.frame);
+    uint32_t from = PROCESSOR_PICTURE + (KZ_PHOTO_H - f.h) * PROCESSOR_PITCH + KZ_PHOTO_W - f.w;
+    uint32_t bytes = encode_picture(f, from, PROCESSOR_PITCH, file, (uint32_t)to, 0, false);
+    for (unsigned i = bytes; i & 511; i++) *(volatile uint8_t *)PAST_CACHE(file + i) = 0;
+    return bytes;
+}
+
+static bool load_jpeg(unsigned slot, volatile struct shot *s)
+{
+    uint32_t raw = shot_raw(slot), file = shot_jpeg(slot), bytes = pending.bytes;
+    const uint8_t *p = (const uint8_t *)file;
+    if (bytes < 64 || p[0] != 255 || p[1] != 216 || p[2] != 255 || p[3] != 225 ||
+        p[bytes - 2] != 255 || p[bytes - 1] != 217) return false;
+    unsigned at = 4 + 256 * p[4] + p[5];
+    struct effect_tag tag;
+    if (at < 4098 || at % 16 != 2 || at + sizeof tag >= bytes) return false;
+    for (unsigned i = 0; i < sizeof tag; i++) ((uint8_t *)&tag)[i] = p[at + i];
+    for (unsigned i = 0; i < 8; i++) if (tag.marker[i] != effect_marker[i]) return false;
+    if (tag.version != 1 || !tag.iso || tag.frame >= KZ_FRAMES || tag.look >= sizeof looks / sizeof *looks ||
+        !tag.strength || tag.strength != looks[tag.look].halation ||
+        tag.recipe != effect_sum(&looks[tag.look], sizeof *looks, 0) ||
+        tag.check != effect_sum(&tag, sizeof tag - 4, pending.folder * 10000 + pending.number)) return false;
+    struct kz_frame f = kz_frame(tag.frame);
+    struct kz_stream stream = { .memory = p, .pos = KZ_SECTOR, .remaining = bytes };
+    struct kz_jpeg *j = (struct kz_jpeg *)raw;
+    if (!kz_jpeg_open(j, &stream) || j->width != f.w || j->height != f.h ||
+        j->parts != 3 || j->across != 2 || j->down != 1 || !develop_may(developer.failed)) return false;
+    develop_flush();
+    if (!processor_decode(file, bytes, raw + KZ_DNG_RAW, f.w * f.h * 2u, SHOTS->per_ms)) return false;
+    TRACE(39)++;
+    s->photo = (struct kz_dng){ .frame = tag.frame, .iso = tag.iso, .look = tag.look };
+    s->marker = at;
+    s->seed = tag.seed;
+    s->queued = JPEG_QUEUE;
+    s->repaired = 1;
+    s->preview = KZ_PREVIEW_H;
+    for (unsigned i = 0; i < 6; i++) s->date[i] = tag.date[i];
+    return true;
+}
+
 static bool store_stage(void)
 {
     int slot = shot_oldest(SHOT_STAGE);
@@ -298,8 +403,19 @@ static bool store_stage(void)
     STORE->storing = 1;
     store_open(&c, s->date);
     uint32_t n;
-    enum kz_written result = STORE->locked ? KZ_CARD_LOST : kz_stage_begin(&writer, &n, JPEG_STEP + (s->files == 2 ? KZ_DNG_BYTES : 0));
-    if (!result) {
+    bool native = develop_may(developer.failed);
+    enum kz_written result = STORE->locked ? KZ_CARD_LOST :
+        kz_stage_begin(&writer, &n, JPEG_STEP + (!native && s->files == 2 ? KZ_DNG_BYTES : 0));
+    uint32_t bytes = QUEUE_BYTES;
+    if (!result && native) {
+        STORE->storing = 0;
+        barrier();  // Review can claim the codecs while we are only writing the card.
+        if (SHOTS->stop) return true;
+        bytes = stage_picture((unsigned)slot, s, n);
+        STORE->storing = 1;
+        if (!bytes) result = KZ_CARD_LOST;
+    }
+    if (!result && (!native || s->files == 2)) {
         uint32_t at = shot_raw(slot) + QUEUE_AT;
         develop_flush();
         struct queue_header *h = (struct queue_header *)PAST_CACHE(at);
@@ -315,7 +431,13 @@ static bool store_stage(void)
         h->recipe = looks[h->photo.look];
         h->check = queue_check(h);
         barrier();
-        result = kz_write_file(&writer, n, "KZQ", (const uint8_t *)at, QUEUE_BYTES);
+        if (!native) result = kz_write_file(&writer, n, "KZQ", (const uint8_t *)at, QUEUE_BYTES);
+    }
+    if (!result && native) {
+        barrier();
+        result = kz_stage_file(&writer, n, s->files == 2,
+                               (const uint8_t *)(s->files == 2 ? shot_raw(slot) : shot_jpeg(slot)), bytes);
+        if (!result && s->files == 2) TRACE(20)++;
     }
     if (!result) {
         if (n < STORE->last) STORE->answered--;
@@ -342,18 +464,36 @@ static bool store_load(void)
     STORE->storing = 1;
     store_open(&c, STORE->date);
     pending_generation = writer_generation;
-    uint32_t at = shot_raw(slot) + QUEUE_AT;
+    uint32_t raw = shot_raw(slot), at = raw + QUEUE_AT;
     develop_flush();
-    bool ok = kz_pending_read(&writer, &pending, (uint8_t *)at, QUEUE_BYTES);
+    bool ok = kz_pending_find(&writer, &pending);
+    if (ok && pending.number) {
+        bool jpeg = pending.source == KZ_MARKED_JPEG, dng = pending.source == KZ_MARKED_DNG;
+        uint32_t capacity = jpeg ? JPEG_STEP : dng ? KZ_DNG_BYTES : QUEUE_BYTES;
+        ok = (jpeg || pending.bytes == capacity) && kz_pending_load(&writer, &pending,
+             (uint8_t *)(jpeg ? shot_jpeg(slot) : dng ? raw : at), capacity);
+    }
     develop_flush();
     const struct queue_header *h = (const struct queue_header *)PAST_CACHE(at);
-    if (ok && pending.number && queue_valid(h) && pending_generation == STORE->generation) {
+    STORE->storing = 0;
+    if (ok && pending.number && pending.source == KZ_MARKED_JPEG) {
+        barrier();
+        if (SHOTS->stop) return true;    // leave SHOT_LOADING for the next service
+        ok = load_jpeg((unsigned)slot, s);
+    } else if (ok && pending.number && (ok = queue_valid(h))) {
         s->photo = h->photo;
         s->files = h->files;
         s->seed = h->seed;
-        s->number = pending.number;
-        s->queued = 1;
+        s->queued = pending.source == KZ_MARKED_DNG ? DNG_QUEUE : MOSAIC_QUEUE;
+        if (s->queued == DNG_QUEUE) {
+            ok = h->files == 2;
+            s->repaired = 1;
+            s->preview = KZ_PREVIEW_H;
+        }
         for (unsigned i = 0; i < 6; i++) s->date[i] = h->date[i];
+    }
+    if (ok && pending.number && pending_generation == STORE->generation) {
+        s->number = pending.number;
         TRACE(38)++;
         barrier();
         s->state = SHOT_TAKEN;
@@ -371,7 +511,15 @@ static bool store_load(void)
 // The oldest still that is developed. False if there is none, or if it has to wait.
 static bool store_next(void)
 {
-    int slot = shot_oldest(SHOT_READY);
+    int slot = shot_oldest(SHOT_FAILED);
+    if (slot >= 0) {
+        STORE->scan = 0;
+        STORE->notice = KZ_NOT_SAVED;
+        TRACE(21) = STILL_CARD;
+        SHOTS->each[slot].state = SHOT_STORED;
+        return true;
+    }
+    slot = shot_oldest(SHOT_READY);
     if (slot < 0 || STORE->leave) return false;
     volatile struct shot *s = &SHOTS->each[slot];
     uint32_t raw = shot_raw((unsigned)slot), jpeg = shot_jpeg((unsigned)slot), files = s->files, bytes = s->bytes, n = 0;
@@ -380,7 +528,7 @@ static bool store_next(void)
     STORE->storing = 1;
     store_open(&c, s->date);
     kz_date_text(date, writer.date);
-    kz_dng_date((uint8_t *)PAST_CACHE(raw), date);
+    if (s->queued != JPEG_QUEUE) kz_dng_date((uint8_t *)PAST_CACHE(raw), date);
     if (files != 1) {
         kz_photo_date((uint8_t *)PAST_CACHE(jpeg), date);
         for (uint32_t i = bytes; i & (KZ_SECTOR - 1) && i < JPEG_STEP; i++) *(volatile uint8_t *)PAST_CACHE(jpeg + i) = 0;
@@ -400,7 +548,7 @@ static bool store_next(void)
         s->number = n;
     }
     for (unsigned kind = 0; !result && kind < 2; kind++) {
-        if (files == !kind) continue;     // 0 is the JPEG alone, 1 the DNG alone
+        if (files == !kind || (kind && s->queued == DNG_QUEUE)) continue;     // 0 is the JPEG alone, 1 the DNG alone
         uint32_t at = kind ? raw : jpeg, size = kind ? KZ_DNG_BYTES : bytes;
         if (s->stored & 1u << kind) {
             if (s->queued && !kz_pending_matches(&writer, n, kind, (const uint8_t *)PAST_CACHE(at), size)) result = KZ_CARD_LOST;
@@ -416,7 +564,7 @@ static bool store_next(void)
         s->stored |= 1u << kind;
         TRACE(20)++;
     }
-    if (s->queued && !result && !kz_pending_finish(&writer, &pending, files == 2 ? 3 : 1)) result = KZ_CARD_LOST;
+    if (s->queued && !result && !kz_pending_finish(&writer, &pending, files == 2 && s->queued != DNG_QUEUE ? 3 : 1)) result = KZ_CARD_LOST;
     if (result && STORE->leave) {           // later, from its beginning
         STORE->storing = 0;
         return false;
@@ -439,8 +587,10 @@ static void develop_work(void)
     // Fuji can reuse the packed frame while it has control. Start that
     // JPEG again from the retained mosaic. Review uses its own buffer.
     if (SHOTS->restart) {
-        developer.picture = developer.next_row = 0;
-        TRACE(35) = 0;
+        if (!paused_jpeg()) {
+            developer.picture = developer.next_row = 0;
+            TRACE(35) = 0;
+        }
         SHOTS->restart = 0;
     }
     SHOTS->parked = 0;

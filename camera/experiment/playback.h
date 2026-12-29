@@ -196,7 +196,7 @@ static bool playback_scan(struct ui *u)
         int next = -1;
         for (int i = 0; i < SHOT_MOST; i++) {
             volatile struct shot *s = &SHOTS->each[i];
-            if ((s->state == SHOT_TAKEN || s->state == SHOT_READY) && s->preview == KZ_PREVIEW_H && s->order > last &&
+            if (s->queued != JPEG_QUEUE && (s->state == SHOT_TAKEN || s->state == SHOT_READY) && s->preview == KZ_PREVIEW_H && s->order > last &&
                 (next < 0 || s->order < SHOTS->each[next].order)) next = i;
         }
         if (next < 0) break;

@@ -132,7 +132,7 @@ card-run: $(OUT)/arm/card.elf
 REFERENCE_ROOT ?= ../mod-source
 SESSION := $(OUT)/session
 SESSION_MODES ?= jpeg raw both sequence review review-shapes review-others brightness settings restart long preview auto-iso metering metering-scenes light-changes look-range handoff timers electronic burst-low burst-high \
-	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-burst still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-long cold-burst cold-halation cold-fast cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-prepare cold-finder cold-frames cold-lens cold-focus cold-focus-zoom cold-focus-steps \
+	still still-shutter still-shutter-slow still-endless still-review still-jpeg still-hardware-low still-hardware-high still-repair still-burst still-long still-press still-leave still-off off still-card still-failure still-locked cold cold-card cold-long cold-burst cold-halation cold-roundtrip cold-fast cold-crash cold-flash cold-balance cold-power cold-exfat cold-erase cold-prepare cold-finder cold-frames cold-lens cold-focus cold-focus-zoom cold-focus-steps \
 	cold-first cold-ram cold-broken cold-retry cold-swap cold-contacts cold-safety cold-faults
 .PHONY: prism-run prism-build
 prism-build:

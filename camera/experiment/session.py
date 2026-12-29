@@ -1388,31 +1388,34 @@ def cold_halation():
     times, _ = stills.burst(12000, lambda shots: len(shots) >= 9)
     assert len(times) == 9 and max(b - a for a, b in zip(times, times[1:])) < 180, times
     assert camera.word(TRACE + 80) == stills.stored and camera.word(TRACE + 148) == stills.stored + len(times)
-    assert sorted(n for n in camera.names() if n.endswith(".KZQ")) == [
-        f"DSCF{i:04}.KZQ" for i in range(first, first + len(times))]
+    assert sorted(n for n in camera.names() if n.startswith("KZFX")) == [
+        f"KZFX{i:04}.JPG" for i in range(first, first + len(times))]
     longest = max(b - a for a, b in zip(times, times[1:]))
-    print(f"Nine pending mosaics on card, longest burst interval {longest:.2f} ms", flush=True)
+    print(f"Nine pending JPEGs on card, longest burst interval {longest:.2f} ms", flush=True)
     camera = Cold(previous=camera)
     stills = Stills(camera)
     stills.saved(len(times), 60000)
     assert camera.word(TRACE + 152) == len(times) and stills.by_hardware() == len(times)
-    assert not any(n.endswith(".KZQ") for n in camera.names())
+    assert camera.word(TRACE + 156) == len(times)
+    assert not any(n.startswith("KZFX") or n.endswith(".KZQ") for n in camera.names())
     alike([camera.jpeg(n) for n in range(first, first + len(times))])
     check_card(camera.media.medium())
     del stills, camera
 
-    # Cut power after publication of the JPEG but before the DNG directory entry.
+    # Lose RAM after the paired RAW lands. The same data becomes the final DNG.
     camera, stills = setup()
     camera.setup("both")
     stills.taken(60)
     camera.advance(15000, lambda: camera.word(TRACE + 80) == 1)
-    assert "DSCF0001.KZQ" in camera.names() and "DSCF0001.DNG" not in camera.names()
-    jpg = stills.read(1, "JPG")
+    assert "DSCF0001.JPG" not in camera.names() and "DSCF0001.KZQ" not in camera.names()
+    raw = camera.media.medium().read("DCIM/100_FUJI/KZFX0001.DNG")
+    assert len(raw) == 0x146000 + 4992 * 3300 * 2
     camera = Cold(previous=camera)
     stills = Stills(camera)
     stills.saved(1)
-    assert "DSCF0001.KZQ" not in camera.names() and stills.read(1, "JPG") == jpg
-    assert len(stills.read(1, "DNG")) == 0x146000 + 4992 * 3300 * 2
+    assert "KZFX0001.DNG" not in camera.names() and stills.read(1, "DNG") == raw
+    assert stills.by_hardware() == 1 and not camera.word(TRACE + 156)
+    assert camera.jpeg(1).size == (4896, 3264)
     check_card(camera.media.medium())
     print("PASS  Halation yields to shooting and recovers nine sources and an interrupted pair")
 
@@ -1645,20 +1648,37 @@ def still_hardware(high):
         assert not seen["omitted"]
         return seen["transactions"]
 
-    def settings(seen):
-        """The registers at both starts for the full picture, and the quantizers' number."""
+    def settings(seen, deferred=False):
+        """Compare the ISP and each full-size encode. A tagged shot also uses the decoder."""
         now, found, uploads = {}, [], 0
+        retry = False
         for one in seen:
             at, value = one["address"], one["value"]
             if one["operation"] != "write":
+                if at == 0xfff62024 and value & 0x20 and found and 0xfff62100 in found[-1]:
+                    retry = True
                 continue
             now[at] = value
             uploads = 0 if at == 0xfff62084 and value == 0x100 else uploads + (at == 0xfff6208c)
             if (at, value) == (0xfff40004, 1) or (at, value) == (0xfff62000, 5) and now[0xfff62044] == 0xcc01320:
                 part = (0xfff30000, 0xfff47000) if at == 0xfff40004 else (0xfff62000, 0xfff66000)
                 found.append({a: v for a, v in now.items() if part[0] <= a < part[1]})
-        assert len(found) == 2 and uploads == 32
-        return found
+                if at == 0xfff62000:
+                    assert uploads == 32
+                    if retry:
+                        # A full output buffer retries the same pixels with coarser tables.
+                        assert found[-2][0xfff62100] == found[-1][0xfff62100]
+                        assert found[-2][0xfff6208c] != found[-1][0xfff6208c]
+                        found.pop()
+                        retry = False
+        assert len(found) == 2 + deferred, [(f.get(0xfff62100), f.get(0xfff6208c)) for f in found]
+        if deferred:
+            assert now[0xfff63100] == found[2][0xfff62100]  # decoder output feeds final encoder
+            assert found[2][0xfff65014] == 4896
+            for a, value in found[1].items():
+                if a not in (0xfff62100, 0xfff6210c, 0xfff65010, 0xfff65014):
+                    assert found[2][a] == value, hex(a)
+        return found[:2]
 
     own = {0xfff38054, 0xfff38058, 0xfff40050, 0xfff6208c, 0xfff6210c}  # white balance, RAW, quantizers, file
     number, before = 1, (0, 0)
@@ -1675,10 +1695,18 @@ def still_hardware(high):
         fuji = written(lambda: camera.shutter(True))
         stills.native(True)
         kaizen = written(lambda: stills.take(number + 1, ("JPG",)))
+        extra = sum(one["operation"] == "write" and one["address"] == 0xfff63000 and one["value"] & 1
+                    for one in kaizen)
+        assert extra in (0, 1), extra
+        ours_starts = settings(kaizen, bool(extra))
         assert stills.by_hardware() == (number + 1) // 2
-        for theirs, ours in zip(settings(fuji), settings(kaizen)):
+        for theirs, ours in zip(settings(fuji), ours_starts):
             different = {f"{a:x}": (theirs.get(a), ours.get(a)) for a in theirs.keys() | ours.keys()
                          if a not in own and theirs.get(a) != ours.get(a)}
+            for a in (0xfff65038, 0xfff6503c):
+                if a in ours:
+                    assert ours[a] == 4096 and theirs[a] in (4095, 4096)
+                    different.pop(f"{a:x}", None)
             assert not different, different
         # The clocks are as they were, and nothing of it reaches Fuji's software later.
         for at in clocks:
@@ -1687,7 +1715,7 @@ def still_hardware(high):
         assert not [one for one in kaizen if one["address"] < clocks[0] and one["pc"] > 0x3f0000]
         tags = camera.jpeg(number + 1).getexif().get_ifd(34665)
         assert tags[34855] == camera.jpeg(number).getexif().get_ifd(34665)[34855] == iso
-        print(f"ISO {iso}: {len(settings(kaizen)[0]) + len(settings(kaizen)[1])} registers like Fuji's", flush=True)
+        print(f"ISO {iso}: checked {sum(map(len, ours_starts))} registers and {1 + extra} JPEG pass(es)", flush=True)
         number += 2
     print("PASS  Fuji's hardware gets from Kaizen what it gets from Fuji")
 
@@ -2127,44 +2155,78 @@ def cold_long():
     print("PASS  The camera rests during a long exposure, which gets the right light")
 
 
-def probe_pending_jpeg(jpeg, source):
-    """Offline marker and second-generation control. Never replace a photograph on the card."""
-    import zlib
-    import numpy as np
-    # KZQ1 offsets for look, strength, ISO, grain seed, date and the compiled recipe.
-    # Leave APP1 first for Exif readers. The 32 bytes also preserve DMA alignment.
-    assert jpeg[:4] == b"\xff\xd8\xff\xe1"
-    at = 4 + int.from_bytes(jpeg[4:6], "big")
-    payload = b"KZFX" + bytes((1, 3, source[50], source[107])) + source[40:42] + source[16:20] + source[24:30]
-    payload += struct.pack("<I", zlib.crc32(source[100:232]))
-    tag = b"\xff\xef\x00\x1e" + payload + struct.pack("<I", zlib.crc32(payload))
-    assert len(tag) == 32
-    marked = jpeg[:at] + tag + jpeg[at:]
-    original = Image.open(BytesIO(jpeg))
-    tagged = Image.open(BytesIO(marked))
-    assert marked[:at] + marked[at + len(tag):] == jpeg and tagged.getexif() == original.getexif()
-    recovered = next(data for name, data in tagged.applist if name == "APP15")
-    assert recovered[:-4] == payload and zlib.crc32(recovered[:-4]) == int.from_bytes(recovered[-4:], "little")
-    assert np.array_equal(np.asarray(original), np.asarray(tagged))
-    # An RGB decode/re-encode with the same JPEG tables and no effects is a
-    # control for generation loss. The EXR II uses a different YCbCr path.
-    def encode(photo):
-        output = BytesIO()
-        photo.save(output, format="JPEG", quality="keep")
-        return output.getvalue()
-
-    second = encode(tagged)
-    assert second == encode(tagged) == encode(original)
-    print(f"APP15 +{len(tag)} bytes, pixels unchanged. Three encodes of identical input matched byte for byte.")
-    # A third generation keeps the host encoder constant across the two passes.
-    for label in ("camera to host", "host to host"):
-        decoded = Image.open(BytesIO(second))
-        difference = ImageChops.difference(original, decoded)
-        mean = sum(ImageStat.Stat(difference).mean) / 3
-        changed = np.any(np.asarray(difference), axis=2)
-        print(f"{label}: {changed.mean():.1%} of pixels changed, mean absolute error {mean:.3f}/255 per channel", flush=True)
-        if label == "camera to host":
-            original, second = decoded, encode(decoded)
+def cold_roundtrip():
+    """Use both emulated EXR II codecs, bypassing only the film operations."""
+    with TemporaryDirectory() as directory:
+        program = Path(directory) / "roundtrip.bin"
+        subprocess.run([sys.executable, ROOT / "camera/usb-dev/build.py", "--linked=0x398000",
+                        "-DKZ_ROUNDTRIP=1", ROOT / "camera/experiment/cold.c", program], check=True)
+        camera = Cold(fast=True, program=program)
+        camera.advance(900)
+        camera.quick_menu(0)
+        camera.dial(2)
+        camera.key(100)
+        camera.advance(500)
+        camera.speed("125")
+        stills = Stills(camera)
+        previous = 0
+        sizes = [(4896, 3264)] * 4 + [(2448, 3264), (3264, 3264), (4896, 2224), (4896, 1808)]
+        for n, size in enumerate(sizes, 1):
+            if n <= 4:
+                choice = (1, 3, 5, 6)[n - 1]
+                camera.quick_menu(1)
+                camera.dial(choice - previous)
+                previous = choice
+            else:
+                camera.quick_menu(3)
+                camera.dial(1)
+            camera.key(100)
+            camera.advance(500)
+            stills.taken(60)
+            camera.advance(5000, lambda: camera.word(TRACE + 148) == n)
+            name = f"KZFX{n:04}.JPG"
+            source = camera.media.medium().read("DCIM/100_FUJI/" + name)
+            at = 4 + int.from_bytes(source[4:6], "big")
+            tag = source[at:at + 32]
+            assert tag[:9] == bytes.fromhex("ff ef 00 1e") + b"KZFX" + bytes([1])
+            iso = int.from_bytes(tag[12:14], "little")
+            original = Image.open(BytesIO(source))
+            clean = Image.open(BytesIO(source[:at] + source[at + 32:]))
+            assert not ImageChops.difference(original, clean).getbbox()
+            stills.saved(1)
+            assert name not in camera.names() and camera.word(TRACE + 156) == stills.by_hardware() == n
+            final = stills.read(n, "JPG")
+            assert source[:at] == final[:at] and final[at:at + 8] != tag[:8]
+            result = Image.open(BytesIO(final))
+            assert result.size == original.size == size
+            stats = ImageStat.Stat(ImageChops.difference(original, result))
+            mae = sum(stats.mean) / 3
+            mse = sum(x * x for x in stats.rms) / 3
+            psnr = 10 * math.log10(255 ** 2 / mse) if mse else math.inf
+            print(f"ISO {iso}, {size}, {len(source)} bytes, MAE {mae:.3f}/255, PSNR {psnr:.2f} dB", flush=True)
+            assert mae < 1 and psnr > 42
+        check_card(camera.media.medium())
+        # Alter the seed without fixing the checksum. A reboot must leave the source intact.
+        stills.taken(60)
+        camera.advance(5000, lambda: camera.word(TRACE + 148) == 9)
+        medium = camera.media.medium()
+        path = "DCIM/100_FUJI/KZFX0009.JPG"
+        source = medium.read(path)
+        at = 4 + int.from_bytes(source[4:6], "big") + 20
+        offset = at % 512
+        block = source[at - offset:at - offset + 512]
+        sector, = [i for i, data in medium.sparse_sectors().items() if data == block]
+        damaged = bytearray(block)
+        damaged[offset] ^= 1
+        medium.write_sectors(sector, bytes(damaged))
+        camera.media.set_inserted(False)
+        camera.b.native.card_insert(camera.media.name, medium, True, False)
+        camera = Cold(previous=camera)
+        camera.advance(500)
+        assert camera.media.medium().read(path) == source[:at] + bytes([source[at] ^ 1]) + source[at + 1:]
+        assert "DSCF0009.JPG" not in camera.names() and not camera.word(TRACE + 156)
+        assert camera.noticed()
+        print("PASS  Native JPEG round trip, all frame sizes, four ISO settings and corrupt-tag recovery")
 
 
 def cold_compression():
@@ -2180,6 +2242,7 @@ def cold_compression():
         camera.key(100)
         camera.advance(500)
         camera.speed("125")
+        camera.setup("both")
         stills = Stills(camera)
         previous = 0
         for n, choice in enumerate((1, 3, 5, 6), 1):
@@ -2190,14 +2253,13 @@ def cold_compression():
             camera.advance(500)
             stills.taken(60)
             camera.advance(4000, lambda: camera.word(TRACE + 148) == n)
-            source = stills.read(n, "KZQ")
+            source = camera.media.medium().read(f"DCIM/100_FUJI/KZFX{n:04}.DNG")[0x146000 - 512:]
             assert source[:8] == b"KZQ1\x01\0\0\0" and len(source) == 512 + 4992 * 3300 * 2
             iso, = struct.unpack_from("<H", source, 40)
             print(f"ISO {iso}: ", end="", flush=True)
             subprocess.run([probe], input=source[512:], check=True)
-            stills.saved(1)
-            probe_pending_jpeg(stills.read(n, "JPG"), source)
-        print("PASS  Four mosaics reconstructed exactly and tagged JPEGs decoded unchanged")
+            stills.saved(2)
+        print("PASS  Four mosaics reconstructed exactly")
 
 
 def cold_fast():
@@ -4456,6 +4518,8 @@ if __name__ == "__main__":
             cold_card()
         elif mode == "cold-long":
             cold_long()
+        elif mode == "cold-roundtrip":
+            cold_roundtrip()
         elif mode == "cold-compression":
             cold_compression()
         elif mode == "cold-fast":

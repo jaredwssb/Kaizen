@@ -38,12 +38,17 @@ enum kz_written kz_write_begin(struct kz_writer *w, uint32_t *number);
 enum kz_written kz_stage_begin(struct kz_writer *w, uint32_t *number, uint32_t output_bytes);
 // Adds DSCF and this number with an extension such as "JPG". The rest of the data's last sector is written too.
 enum kz_written kz_write_file(struct kz_writer *w, uint32_t number, const char *extension, const uint8_t *data, uint32_t bytes);
-// DSCFnnnn.KZQ holds a sector-aligned source until its final files exist.
+// KZFXnnnn.JPG or .DNG is readable while pending. KZQ is the original mosaic queue.
+enum kz_written kz_stage_file(struct kz_writer *w, uint32_t n, bool dng, const uint8_t *data, uint32_t bytes);
+enum kz_source { KZ_MOSAIC, KZ_MARKED_JPEG, KZ_MARKED_DNG };
 // A successful search with number zero means there is no work.
 struct kz_pending {
     uint32_t folder, number, sector, offset, first, bytes;
     bool straight;
+    enum kz_source source;
 };
+bool kz_pending_find(struct kz_writer *w, struct kz_pending *p);
+bool kz_pending_load(struct kz_writer *w, const struct kz_pending *p, uint8_t *data, uint32_t capacity);
 bool kz_pending_read(struct kz_writer *w, struct kz_pending *p, uint8_t *data, uint32_t bytes);
 bool kz_pending_open(struct kz_writer *w, const struct kz_pending *p, uint32_t *stored);
 // Check a pre-existing output against the regenerated header before accepting it.

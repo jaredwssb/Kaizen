@@ -1,7 +1,8 @@
 // X-E2 4.11 emulator only. Core 1 develops stills from capture RAM or from
-// pending mosaics on the card (store.h). Fuji's hardware makes the JPEG.
+// pending photographs on the card (store.h). Fuji's hardware makes the JPEG.
 // Without it, or if it fails, core 1 works it out itself.
 #include "../media/photo.h"
+#include "../media/baseline.h"
 #include "../xe2/develop.h"
 #include "../xe2/processor.h"
 #include "../xe2/film.h"
@@ -32,12 +33,14 @@ _Static_assert(SHOT_STEP >= KZ_DNG_BYTES && SHOT_LINES + sizeof(struct sample_li
 _Static_assert((KZ_RAW_TOP + KZ_CROP_Y) % 6 == 0 && KZ_CROP_X % 6 == 0, "develop_cell() and develop_row() need that");
 
 enum still_failure { STILL_FINE, STILL_BUSY, STILL_UNKNOWN, STILL_COMMAND, STILL_NO_FRAME, STILL_CARD, STILL_SHUTTER, STILL_CRASH };
-enum shot_state { SHOT_NONE, SHOT_STAGE, SHOT_LOADING, SHOT_TAKEN, SHOT_READY, SHOT_STORED /* Review may still show it from here */ };
+enum shot_source { DIRECT, MOSAIC_QUEUE, JPEG_QUEUE, DNG_QUEUE };
+enum shot_state { SHOT_NONE, SHOT_STAGE, SHOT_LOADING, SHOT_TAKEN, SHOT_READY, SHOT_FAILED, SHOT_STORED /* Review may still show it from here */ };
 struct shot {
     uint32_t state, order;      // enum shot_state and a unique sequence for each use of a slot
-    uint32_t seed, queued;      // original capture sequence and whether the mosaic came from the card
+    uint32_t seed, queued;      // original capture sequence and enum shot_source
     uint32_t files;             // as in kz_preferences
     uint32_t repaired, preview, rows;   // done so far
+    uint32_t marker;             // APP15 offset, also the start of the final JPEG tables
     uint32_t coarse, bytes;     // the JPEG
     uint32_t number, stored;    // on the card, once that begins, and which files: 1 the JPEG, 2 the DNG
     uint8_t date[6];
@@ -58,7 +61,7 @@ static struct developer {
     uint16_t gains[3];
     uint32_t order;             // of the still that `light` and `gains` are for
     uint32_t picture;           // and of the one that PROCESSOR_PICTURE is of, or 0
-    uint32_t next_row, to;      // paused packed JPEG, still owns PROCESSOR_PICTURE and SHOT_LINES
+    uint32_t next_row, to;      // paused filter owns its input pixels and SHOT_LINES
     bool unrepaired, failed;    // has it ever left us without a repair, or without a picture
 } __attribute__((aligned(32))) developer;
 
@@ -151,37 +154,60 @@ static bool film_yield(void)
     return true;
 }
 
-// The JPEG behind the tags that end at `to`, or 0 for fallback or a pause.
-// The first two bytes of the hardware's file fall on the last two of the tags.
-static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t order, uint32_t file, uint32_t to, uint32_t coarse)
+static uint32_t encode_picture(struct kz_frame f, uint32_t from, unsigned pitch, uint32_t file,
+                               uint32_t to, uint32_t coarse, bool final)
 {
-    if (!develop_may(developer.failed)) {
-        developer.next_row = developer.picture = 0;
-        TRACE(35) = 0;
-        return 0;
-    }
     volatile uint8_t *seam = (volatile uint8_t *)PAST_CACHE(to - 2);
     uint8_t quantizers[2][64], kept[2];
     uint32_t room = file + JPEG_STEP - to, most = TRACE(24) ? TRACE(24) : PROCESSOR_ROOM;
     int32_t bytes = 0;
     develop_flush();
     for (unsigned i = 0; i < 2; i++) kept[i] = seam[i];
-    if (developer.picture != order && !processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms)) bytes = -1;
+    for (; !bytes && coarse <= KZ_ENCODE_COARSEST; coarse++) {
+        for (unsigned i = 0; i < 2; i++) kz_encode_quantizers(quantizers[i], i, coarse);
+        bytes = processor_encode(f, from, pitch, to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
+    }
+    for (unsigned i = 0; i < 2; i++) seam[i] = kept[i];
+    barrier();
+    // Whatever it says, a file ends with its mark.
+    if (bytes > 4 && (seam[bytes - 2] != 0xff || seam[bytes - 1] != 0xd9)) bytes = -1;
+    if (bytes < 0) developer.failed = true;
+    if (bytes <= 4) return 0;
+    if (final) TRACE(23)++;
+    return to - 2 + (uint32_t)bytes - file;
+}
+
+// The JPEG behind the tags that end at `to`, or 0 for fallback or a pause.
+// The first two bytes of the hardware's file fall on the last two of the tags.
+static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint32_t order, uint32_t file, uint32_t to, uint32_t coarse, bool jpeg)
+{
+    if (!develop_may(developer.failed)) {
+        developer.next_row = developer.picture = 0;
+        TRACE(35) = 0;
+        return 0;
+    }
+    struct kz_frame f = kz_frame(photo->frame);
+    unsigned x = (KZ_PHOTO_W - f.w) / 2, y = (KZ_PHOTO_H - f.h) / 2;
+    unsigned pitch = jpeg ? f.w : PROCESSOR_PITCH;
+    uint32_t from = jpeg ? raw + KZ_DNG_RAW : PROCESSOR_PICTURE + 2 * (y * pitch + x);
+    if (!jpeg && developer.picture != order && !processor_develop(raw + KZ_DNG_RAW, photo, SHOTS->per_ms)) {
+        developer.failed = true;
+        return 0;
+    }
     developer.picture = 0;
-    if (!bytes) {
-        struct kz_frame f = kz_frame(photo->frame);
-        unsigned x = (KZ_PHOTO_W - f.w) / 2, y = (KZ_PHOTO_H - f.h) / 2;
-        uint32_t *p = (uint32_t *)PROCESSOR_PICTURE + (y * PROCESSOR_PITCH + x) / 2;
+#ifndef KZ_ROUNDTRIP
+    {
+        uint32_t *p = (uint32_t *)from;
         struct film *film = &((struct sample_lines *)SHOT_LINES)->film;
         unsigned start = developer.next_row;
         if (!start) {
-            film_chroma(p, PROCESSOR_PITCH / 2, f.w, f.h);
-            if (film->strength) film_protect(film, p, PROCESSOR_PITCH / 2, f.w, f.h);
+            film_chroma(p, pitch / 2, f.w, f.h);
+            if (film->strength) film_protect(film, p, pitch / 2, f.w, f.h);
         }
-        p += start * (PROCESSOR_PITCH / 2);
+        p += start * (pitch / 2);
         // The last completed row already loaded through start + FILM_AHEAD - 1.
         unsigned next = start ? start + FILM_AHEAD : 0;
-        for (unsigned i = start; i < f.h; i++, p += PROCESSOR_PITCH / 2) {
+        for (unsigned i = start; i < f.h; i++, p += pitch / 2) {
             if (film->strength) {
                 if (!(i & 7)) {
                     TRACE(35) = i;  // active row and number of mid-frame pauses for emulator checks
@@ -194,7 +220,7 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
                     }
                 }
                 for (; next < f.h && next <= i + FILM_AHEAD; next++)
-                    film_source(film, next, f.w, p + (next - i) * (PROCESSOR_PITCH / 2), NULL, NULL);
+                    film_source(film, next, f.w, p + (next - i) * (pitch / 2), NULL, NULL);
                 film_line(film, i, f.h);
             }
             film_packed(film, p, y + i, f.w);
@@ -203,18 +229,10 @@ static uint32_t develop_hardware(uint32_t raw, const struct kz_dng *photo, uint3
     }
     developer.next_row = 0;
     TRACE(35) = 0;
-    for (; !bytes && coarse <= KZ_ENCODE_COARSEST; coarse++) {
-        for (unsigned i = 0; i < 2; i++) kz_encode_quantizers(quantizers[i], i, coarse);
-        bytes = processor_encode(kz_frame(photo->frame), to - 2, room > most ? most : room, quantizers, SHOTS->per_ms);
-    }
-    for (unsigned i = 0; i < 2; i++) seam[i] = kept[i];
-    barrier();
-    // Whatever it says, a file ends with its mark.
-    if (bytes > 4 && (seam[bytes - 2] != 0xff || seam[bytes - 1] != 0xd9)) bytes = -1;
-    if (bytes < 0) developer.failed = true;
-    if (bytes <= 4) return 0;
-    TRACE(23)++;
-    return to - 2 + (uint32_t)bytes - file;
+#else
+    (void)order;
+#endif
+    return encode_picture(f, from, pitch, file, to, coarse, true);
 }
 
 static void develop_preview(uint32_t raw, unsigned y, unsigned look)
@@ -250,7 +268,7 @@ static bool develop_next(void)
     if (s->queued && film_yield()) return false;
     struct kz_dng photo = s->photo;
     uint32_t raw = shot_raw(slot), file = shot_jpeg(slot);
-    if (developer.order != s->order) {
+    if (s->queued != JPEG_QUEUE && developer.order != s->order) {
         develop_flush();                    // the sensor's data is new, but not in the cache
         kz_dng_gains(&photo, developer.gains);
         develop_start(&developer.light, &looks[photo.look], photo.stops, developer.gains);
@@ -288,16 +306,21 @@ static bool develop_next(void)
     if (!s->rows) {
         uint8_t *to = (uint8_t *)developer.to;
         if (!developer.next_row) {
-            to = kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
+            to = s->queued == JPEG_QUEUE ? (uint8_t *)(file + s->marker) :
+                 kz_photo_exif((uint8_t *)file, end, &photo, (const uint8_t *)raw + KZ_DNG_HEADER,
                                &developer.encoder, lines->luma[0]);
             uint32_t seed = s->seed;
             for (unsigned i = 0; i < 6; i++) seed = seed * 257 + s->date[i];
             film_start(&lines->film, photo.iso, seed, strength);
         }
-        s->bytes = to ? develop_hardware(raw, &photo, s->order, file, (uint32_t)to, s->coarse) : 0;
+        s->bytes = to ? develop_hardware(raw, &photo, s->order, file, (uint32_t)to, s->coarse, s->queued == JPEG_QUEUE) : 0;
         if (SHOTS->parked) return false;
         if (s->bytes) {
             s->state = SHOT_READY;
+            return true;
+        }
+        if (s->queued == JPEG_QUEUE) {
+            s->state = SHOT_FAILED;        // never interpret decoded YCbCr as a sensor mosaic
             return true;
         }
         if (lines->film.strength) film_reset(&lines->film);

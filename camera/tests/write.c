@@ -435,6 +435,35 @@ static void queue_test(const uint8_t *data, bool ex, bool fragmented)
     assert(kz_pending_read(&w, &p, copy, SIZE) && !p.number);
     assert((ex ? ex_check() : check()) == lost && files == 3);
     if (!ex) assert(at(card + (PART + 1) * 512 + 488, 4) == 65000 - (used - 4));
+    // Restart after publishing the JPEG but failing to retire the tagged file.
+    for (unsigned dng = 0; dng < 2; dng++) {
+        uint32_t bytes = dng ? SIZE : SIZE - 137;
+        start(0);
+        assert(!kz_stage_begin(&w, &n, 5000) && n == 2 + dng);
+        assert(!kz_stage_file(&w, n, dng, data, bytes));
+        start(0);
+        assert(kz_pending_find(&w, &p) && p.number == n && p.bytes == bytes);
+        assert(p.source == (dng ? KZ_MARKED_DNG : KZ_MARKED_JPEG));
+        assert(!kz_pending_load(&w, &p, copy, SIZE - 512));
+        assert(kz_pending_load(&w, &p, copy, SIZE) && !memcmp(copy, data, bytes));
+        assert(kz_pending_open(&w, &p, &stored) && !stored);
+        assert(!kz_pending_finish(&w, &p, 1));
+        assert(!kz_write_file(&w, n, "JPG", data + 512, 5000));
+        allowed = writes;
+        assert(!kz_pending_finish(&w, &p, 1));
+        start(0);
+        assert(kz_pending_open(&w, &p, &stored) && stored == 1);
+        assert(kz_pending_matches(&w, n, 0, data + 512, 5000));
+        assert(kz_pending_finish(&w, &p, 1));
+        start(0);
+        assert(kz_pending_find(&w, &p) && !p.number);
+        assert((ex ? ex_check() : check()) == lost && files == (dng ? 6 : 4));
+        if (dng) {
+            unsigned i = 0;
+            while (i < files && strcmp(names[i], ex ? "DSCF0003.DN" : "DSCF0003DNG")) i++;
+            assert(i < files && (ex ? ex_holds(i, data) : holds(i, data)));
+        }
+    }
 }
 
 // Returns how many cards were pulled out.
