@@ -495,11 +495,27 @@ A pending erase is canceled on the first sign of removal. Each write checks the 
 For ordinary transfers a card counts as removed after 20 ms without its contact, or at once if nobody had looked for that long, and as inserted after 200 ms
 with it. In `cold-contacts` the contact opens for 4 ms again and again. A transfer waits 50 ms for it, and no photo is lost.
 
-A card that offers 50 MHz gets it, and any other one 25, by the same questions as from Fuji's software and with the factory's
-strengths for the card's signals. The `cold-fast` test compares what both send to a card of each kind, and the clock they go on
-with. If a transfer fails, Kaizen goes back to 25 MHz until the next card, and if the card has no answer to the questions it
+Standalone Kaizen uses 3.3 V signaling with four data lines at 50 MHz if supported, otherwise 25 MHz.
+The resulting bus ceilings are 25 and 12.5 MB/s. In `cold-fast` both Fuji and Kaizen select the same
+clock and drive strength on the two virtual cards. If a transfer fails, Kaizen goes back to 25 MHz until the next card, and if the card has no answer to the questions it
 starts from the beginning. Four tries in all, 50 ms apart, are as many as in Fuji's driver, which stays at the same clock. In trials
 with transfers made to fail, three failures in a row cost no photo, at either clock. After four the photo is not saved, and the notice says so.
+
+The `cold-fast` trace also checks ACMD41. X-E2 4.11 asks for 1.8 V signaling
+(`0x41100000`), while Kaizen sends `0x40100000`. The [virtual SD host](../crates/emulator-ip/src/sdhci/host.rs)
+always clears S18A. Consequently this comparison exercises only Fuji's fallback.
+It cannot establish real write throughput.
+
+The stock X-E2 4.11 initialization routine at `0x9c005c` has a CMD11 path
+(`0x9c065c`), a speed limit from factory offset `0x2e6` (`0x9c0d38`, zero in
+this emulator), and separate SDR50 and SDR104 paths. The former selects function
+2 and clock mode 6 at `0x9c0e20`. The latter selects function 3 and mode 7 at
+`0x9c0e04`, attempts CMD19 tuning and has a mode 6 fallback at `0x9c0f5c`.
+These are firmware capabilities. Which mode a physical body and card actually
+reach remains unmeasured. Before enabling native UHS-I, model S18A, CMD11,
+line state, CMD6 selection and CMD19 success and failure. Check stock traces
+against those cases, including a safe power cycle back to 3.3 V on failure.
+A clock divider change alone cannot perform this transition.
 
 The RAM of a camera holds anything when it starts, while the emulator has the same byte everywhere. The `cold-ram` test starts with
 random contents, and with those of an earlier start. The photo is the same, bit for bit.
@@ -869,6 +885,36 @@ fails, the camera tries to develop and save the photo directly from RAM.
 
 Run `make session-run SESSION_MODES=cold-halation` to check byte-identical output
 after interruption and recovery of nine pending exposures after a simulated power loss.
+
+#### Lossless queue experiment
+
+Run `make session-run SESSION_MODES="cold-fast cold-compression"`. The
+[offline probe](../camera/experiment/queue_probe.c) predicts each sample from
+the same site six rows earlier, then packs signed differences in groups of 32.
+It verifies the reconstruction of every sensor word, including the margins.
+The production queue stays uncompressed. On one virtual X-E2 scene at 1/125 s,
+the results below exclude the 512-byte header and filesystem traffic.
+
+| ISO | Packed MB | MB/s required at 179 ms/frame |
+| --- | ---: | ---: |
+| 200 | 14.56 | 81.3 |
+| 800 | 16.61 | 92.8 |
+| 3200 | 20.73 | 115.8 |
+| 6400 | 21.67 | 121.1 |
+
+All four inputs fit 14 bits. Simple 14-bit packing would take 28.83 MB and
+161 MB/s. Incompressible input can expand to 33.46 MB with the block codec.
+Actual sensor noise and scene texture can change the results considerably.
+
+For a CPU cost estimate, compile `encode_row` alone with Clang
+`--target=armv7r-none-eabi -mcpu=cortex-r4 -marm -mfloat-abi=soft -O3 -ffreestanding -DARM_PROBE`.
+Counting ARM instructions in Unicorn 2.1.4 by executed block size on rows
+`137 + 271*i` for i from 0 through 11 gave 25.85 to 28.15 instructions per site.
+Extrapolating to 16,473,600 sites at 179 ms/frame gives 2.38 to 2.59 billion
+instructions/s for encoding alone. This is an estimate of work, not a camera
+timing. Prefer a bounded burst followed by slower capture as slots become free.
+Even the [UHS-I bus ceiling](https://www.sdcard.org/developers/sd-standard-overview/bus-speed-default-speed-high-speed-uhs-sd-express/)
+of 104 MB/s falls short of the two larger compressed frames at that cadence.
 
 `cold-burst` holds the button with Kaizen alone, for JPEG and for both files, without the image hardware, at B and T, with the power
 switch and with the card pulled. `still-burst` does it next to Fuji's software, then Fn2, and has Fuji

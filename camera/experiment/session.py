@@ -2127,6 +2127,38 @@ def cold_long():
     print("PASS  The camera rests during a long exposure, which gets the right light")
 
 
+def cold_compression():
+    """Measure lossless coding on actual queue payloads without changing the camera writer."""
+    with TemporaryDirectory() as directory:
+        probe = Path(directory) / "queue-probe"
+        subprocess.run(["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror",
+                        Path(__file__).with_name("queue_probe.c"), "-o", probe], check=True)
+        camera = Cold()
+        camera.advance(900)
+        camera.quick_menu(0)
+        camera.dial(2)
+        camera.key(100)
+        camera.advance(500)
+        camera.speed("125")
+        stills = Stills(camera)
+        previous = 0
+        for n, choice in enumerate((1, 3, 5, 6), 1):
+            camera.quick_menu(1)
+            camera.dial(choice - previous)
+            camera.key(100)
+            previous = choice
+            camera.advance(500)
+            stills.taken(60)
+            camera.advance(4000, lambda: camera.word(TRACE + 148) == n)
+            source = stills.read(n, "KZQ")
+            assert source[:8] == b"KZQ1\x01\0\0\0" and len(source) == 512 + 4992 * 3300 * 2
+            iso, = struct.unpack_from("<H", source, 40)
+            print(f"ISO {iso}: ", end="", flush=True)
+            subprocess.run([probe], input=source[512:], check=True)
+            stills.saved(1)
+        print("PASS  Four complete pending mosaics reconstructed byte for byte")
+
+
 def cold_fast():
     """50 MHz for a card that offers it, and 25 for another one: what Fuji's software and Kaizen say to both, and with
     which clock and signals they go on."""
@@ -2139,14 +2171,22 @@ def cold_fast():
     def seen(kind, fast):
         camera = kind(fast=fast, watched=((HOST, HOST + 0x40), (PADS, PADS + 4)))
         writes = written(camera.b)
-        said, argument = [], 0
+        said, conditions, argument = [], [], 0
         for _, at, value in writes:
             if at == HOST + 8:
                 argument = value
             elif at == HOST + 0xa:              # Fuji writes it in halves, the lower one first
                 argument |= value << 16
-            elif at in (HOST + 0xc, HOST + 0xe) and value >> (24 if at == HOST + 0xc else 8) & 63 == 6:
-                said.append(argument)
+            elif at in (HOST + 0xc, HOST + 0xe):
+                command = value >> (24 if at == HOST + 0xc else 8) & 63
+                if command == 6:
+                    said.append(argument)
+                elif command == 41:
+                    conditions.append(argument)
+        # The virtual card always declines 1.8 V. Identical CMD6 traffic
+        # therefore tells us nothing about Fuji's faster UHS-I modes.
+        print(f"{kind.__name__} ACMD41 {conditions[-1]:#x}, S18R {conditions[-1] >> 24 & 1}", flush=True)
+        assert conditions[-1] == (0x41100000 if kind is Camera else 0x40100000)
         # The first six is for the four lines. What the boot ROM did before does not count.
         said = said[len(said) - 1 - said[::-1].index(2):]
         return camera, said, divider(writes), [value for _, at, value in writes if at == PADS][-1] >> 6 & 0xfff
@@ -4375,6 +4415,8 @@ if __name__ == "__main__":
             cold_card()
         elif mode == "cold-long":
             cold_long()
+        elif mode == "cold-compression":
+            cold_compression()
         elif mode == "cold-fast":
             cold_fast()
         elif mode == "cold-crash":
